@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% block title %}Jobs &amp; Vault{% endblock %}
+{% block heading %}Jobs, Patch Chains &amp; Artifact Vault{% endblock %}
+
+{% block content %}
+<!-- Saved Job Templates & Quick Run -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Reusable Job Templates</h3>
+        <div class="card-subtitle">Windows/Linux OS Updates, Package Deploys, QBD MSP Chains, and Scripts.</div>
+      </div>
+    </div>
+    {% if job_templates %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Template</th><th>Strategy</th><th style="text-align:right;">Run Now</th></tr></thead>
+        <tbody>
+          {% for t in job_templates %}
+          <tr>
+            <td>
+              <div style="font-weight:650;">{{ t.name }}</div>
+              <div class="subtext">{{ t.job_type }} &middot; OS: {{ t.os_filter }}{% if t.snapshot_before_run %} &middot; Auto-Snapshot{% endif %}</div>
+            </td>
+            <td><span class="badge badge-muted">{{ t.rollout_strategy }}</span></td>
+            <td style="text-align:right;">
+              <form method="post" action="/jobs/templates/{{ t.id }}/run" style="display:inline-flex;gap:6px;align-items:center;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <select name="network_id" style="width:120px;padding:5px 8px;font-size:12px;">
+                  <option value="">All active</option>
+                  {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+                </select>
+                <button type="submit" class="btn btn-primary btn-sm">Run</button>
+              </form>
+              <form method="post" action="/jobs/templates/{{ t.id }}/delete" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-ghost btn-sm">&#10005;</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">Create reusable templates on the right for 1-click and scheduled runs.</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Create Job Template</h3></div>
+    <form method="post" action="/jobs/templates/create" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="form-row">
+        <div class="field"><label class="field-label">Template Name</label><input type="text" name="name" placeholder="Monthly Windows Updates" required /></div>
+        <div class="field">
+          <label class="field-label">Job Type</label>
+          <select name="job_type">
+            <option value="os_update">OS Update (Win Trampoline / Linux)</option>
+            <option value="patch_chain">Ordered Patch Chain (e.g. QBD MSP)</option>
+            <option value="package">Single Package (MSI/MSP/EXE/DEB/RPM)</option>
+            <option value="script">Custom Script (PowerShell / Bash)</option>
+            <option value="inventory">Fleet Inventory Scan</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Target OS</label>
+          <select name="os_filter"><option value="any">Any</option><option value="windows">Windows</option><option value="linux">Linux</option></select>
+        </div>
+        <div class="field">
+          <label class="field-label">Rollout Strategy</label>
+          <select name="rollout_strategy"><option value="parallel">Parallel</option><option value="canary">Canary First (Pause Gate)</option><option value="serial">Serial (One by One)</option></select>
+        </div>
+        <div class="field">
+          <label class="field-label">Reboot Policy</label>
+          <select name="reboot_policy"><option value="never">Never Auto-Reboot</option><option value="if_required">Reboot if Required</option></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Artifact (for Package jobs)</label>
+          <select name="artifact_id">
+            <option value="">— Optional —</option>
+            {% for a in artifacts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.kind }})</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Patch Chain (for Chain jobs)</label>
+          <select name="chain_id">
+            <option value="">— Optional —</option>
+            {% for c in chains %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="field"><label class="field-label">Script Body / Silent Install Args (optional)</label><textarea name="script" rows="2" placeholder="Write-Output 'Hello from Lux'"></textarea></div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+        <div style="display:flex;gap:14px;flex-wrap:wrap;">
+          <label class="check-label"><input type="checkbox" name="uso_refresh" value="1" checked /> USO UI refresh</label>
+          <label class="check-label"><input type="checkbox" name="snapshot_before_run" value="1" /> Proxmox pre-patch snapshot</label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Save Template</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Durable Artifact Vault & Ordered Patch Chains -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Durable Artifact Vault</h3>
+        <div class="card-subtitle">SHA-256 verified files staged over SFTP or HTTPS (zero SMB).</div>
+      </div>
+      <form method="post" action="/vault/reindex">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn btn-sm">Re-index /data/vault</button>
+      </form>
+    </div>
+    <div class="card-body">
+      <form method="post" action="/vault/upload" enctype="multipart/form-data" style="margin-bottom:16px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">File (.msp, .msi, .exe, .deb, .ps1...)</label><input type="file" name="file" required /></div>
+          <div class="field"><label class="field-label">Version Tag (optional)</label><input type="text" name="version_tag" placeholder="R22" /></div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Upload to Vault</button>
+      </form>
+      {% if artifacts %}
+      <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>Artifact</th><th>Version</th><th>Size</th><th>SHA-256</th><th></th></tr></thead>
+          <tbody>
+            {% for a in artifacts %}
+            <tr>
+              <td style="font-weight:500;">{{ a.filename }} <span class="badge badge-muted">{{ a.kind }}</span></td>
+              <td class="mono subtext">{{ a.version_tag or '—' }}</td>
+              <td class="subtext">{{ a.size_bytes|human_bytes }}</td>
+              <td class="mono subtext">{{ a.sha256[:12] }}...</td>
+              <td>
+                <form method="post" action="/vault/{{ a.id }}/delete">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-ghost btn-sm">&#10005;</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <div class="subtext">Drop files into <span class="mono">/data/vault</span> and click Re-index, or upload above.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Ordered Patch Chains (e.g. QBD MSP)</h3>
+        <div class="card-subtitle">Idempotent sequential chains that skip steps already installed.</div>
+      </div>
+    </div>
+    <div class="card-body">
+      <form method="post" action="/chains/create" style="margin-bottom:16px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Chain Name</label><input type="text" name="name" placeholder="QBD-MSP-Chain" required /></div>
+          <div class="field"><label class="field-label">Version Probe Slug</label><input type="text" name="probe_slug" value="qbd" /></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label class="check-label"><input type="checkbox" name="stop_services" value="1" checked /> Stop/Restart QBD services</label>
+          <button type="submit" class="btn btn-primary btn-sm">Create Chain</button>
+        </div>
+      </form>
+      {% for c in chains %}
+      <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong>{{ c.name }}</strong>
+          <span class="badge badge-info">{{ c.steps|length }} step(s)</span>
+        </div>
+        {% for s in c.steps %}
+          <div class="subtext mono" style="margin:3px 0;">#{{ s.step_order }} &rarr; {{ s.target_version }} ({{ s.artifact.filename }})</div>
+        {% endfor %}
+        {% if artifacts %}
+        <form method="post" action="/chains/{{ c.id }}/steps/add" style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="number" name="step_order" value="{{ c.steps|length + 1 }}" style="width:60px;" />
+          <input type="text" name="target_version" placeholder="R22" style="width:80px;" required />
+          <select name="artifact_id" style="flex:1;min-width:140px;">
+            {% for a in artifacts %}<option value="{{ a.id }}">{{ a.filename }}</option>{% endfor %}
+          </select>
+          <button type="submit" class="btn btn-sm">+ Step</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<!-- Ad-hoc Run & Recent Runs -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Quick Ad-Hoc Run</h3></div>
+    <form method="post" action="/jobs/adhoc" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="field">
+        <label class="field-label">Select Target Hosts</label>
+        <select name="host_ids" multiple size="4" required>
+          {% for h in hosts %}<option value="{{ h.id }}">{{ h.hostname }} ({{ h.os_family }}{% if h.remote_instance %} — {{ h.remote_instance.name }}{% endif %})</option>{% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Action</label>
+          <select name="job_type"><option value="script">Run Script</option><option value="inventory">Inventory Scan</option><option value="os_update">OS Updates</option></select>
+        </div>
+        <div class="field">
+          <label class="field-label">Strategy</label>
+          <select name="rollout_strategy"><option value="parallel">Parallel</option><option value="canary">Canary First</option><option value="serial">Serial</option></select>
+        </div>
+      </div>
+      <div class="field"><label class="field-label">Script (PowerShell on Windows / sh on Linux)</label><textarea name="script" rows="3" placeholder="hostname"></textarea></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <label class="check-label"><input type="checkbox" name="snapshot_before_run" value="1" /> Proxmox pre-patch snapshot</label>
+        <button type="submit" class="btn btn-primary btn-sm">Launch Run</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Recent Runs</h3></div>
+    {% if runs %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Job</th><th>Status</th><th>Summary</th><th>By</th></tr></thead>
+        <tbody>
+          {% for r in runs %}
+          <tr>
+            <td><a href="/runs/{{ r.id }}" class="host-link">{{ r.job_name }}</a><div class="subtext mono">{{ r.id[:8] }}</div></td>
+            <td><span class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'paused_canary' %}badge-info{% else %}badge-warn{% endif %}">{{ r.status }}</span></td>
+            <td class="subtext mono">{{ r.summary.get('succeeded', 0) }}/{{ r.summary.get('total', 0) }} OK</td>
+            <td class="subtext">{{ r.triggered_by }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">No job runs recorded yet.</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

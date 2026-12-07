@@ -1,0 +1,24 @@
+services:
+  lux:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lux
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      LUX_DATA_DIR: /data
+      LUX_VAULT_DIR: /data/vault
+      LUX_BRANDING_DIR: /data/branding
+      LUX_DOWNLOADS_DIR: /app/downloads
+      LUX_DATABASE_URL: sqlite+aiosqlite:////data/lux.db
+    volumes:
+      - lux_data:/data
+      # Optional: bind-mount an existing package / MSP archive directory directly into /data/vault
+      # - ./my-msp-archive:/data/vault/archive:ro
+
+volumes:
+  lux_data:

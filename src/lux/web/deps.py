@@ -1,0 +1,195 @@
+"""Web UI runtime dependencies, templates, auth, CSRF, and branding context injection."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fastapi import HTTPException, Request
+from fastapi.responses import RedirectResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from lux import __version__
+from lux.branding.service import THEME_PRESETS, BrandingConfig, load_branding
+from lux.config import Settings
+from lux.db.models import AppSetting, AuditEvent, Host, PendingApproval, RemoteInstance
+from lux.runners.orchestrator import JobOrchestrator
+from lux.scheduler.cron import BackgroundScheduler
+from lux.security.auth import LoginRateLimiter, OneTimeSecretStore, SessionSigner, hash_password
+from lux.security.vault import SecretVault, generate_master_key
+from lux.transport.agent_hub import AgentGateway
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+STATIC_DIR = Path(__file__).parent / "static"
+
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+
+def _human_bytes(num: int | float | None) -> str:
+    if not num:
+        return "0 B"
+    val = float(num)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if val < 1024:
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024
+    return f"{val:.1f} PB"
+
+
+def _human_uptime(sec: int | None) -> str:
+    if not sec:
+        return "—"
+    days, rem = divmod(int(sec), 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    if days > 0:
+        return f"{days}d {hours}h"
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{mins}m"
+
+
+templates.env.filters["human_bytes"] = _human_bytes
+templates.env.filters["human_uptime"] = _human_uptime
+
+
+@dataclass
+class AppRuntime:
+    settings: Settings
+    engine: AsyncEngine
+    session_factory: async_sessionmaker[AsyncSession]
+    vault: SecretVault
+    signer: SessionSigner
+    rate_limiter: LoginRateLimiter
+    one_time_secrets: OneTimeSecretStore
+    agent_gateway: AgentGateway
+    orchestrator: JobOrchestrator
+    scheduler: BackgroundScheduler | None = None
+
+
+def build_runtime(settings: Settings, engine: AsyncEngine, session_factory: async_sessionmaker[AsyncSession]) -> AppRuntime:
+    master_key = settings.master_key.strip()
+    if not master_key or master_key.startswith("CHANGE_ME"):
+        # Persist an auto-generated master key in data dir for frictionless first boot if env omitted
+        key_file = settings.data_dir / ".master.key"
+        settings.ensure_directories()
+        if key_file.is_file():
+            master_key = key_file.read_text(encoding="utf-8").strip()
+        else:
+            master_key = generate_master_key()
+            key_file.write_text(master_key, encoding="utf-8")
+
+    vault = SecretVault(master_key)
+    session_secret = settings.session_secret.strip() or vault.derived_session_secret
+    signer = SessionSigner(session_secret)
+    agent_gateway = AgentGateway()
+    orchestrator = JobOrchestrator(session_factory, settings, vault, agent_gateway)
+
+    return AppRuntime(
+        settings=settings,
+        engine=engine,
+        session_factory=session_factory,
+        vault=vault,
+        signer=signer,
+        rate_limiter=LoginRateLimiter(),
+        one_time_secrets=OneTimeSecretStore(),
+        agent_gateway=agent_gateway,
+        orchestrator=orchestrator,
+    )
+
+
+async def ensure_initial_admin_password(session: AsyncSession, settings: Settings) -> None:
+    row = await session.get(AppSetting, "admin_password_hash")
+    if row and row.value:
+        return
+    initial = settings.admin_password.strip()
+    if not initial or initial.startswith("CHANGE_ME"):
+        initial = "admin"
+    session.add(AppSetting(key="admin_password_hash", value=hash_password(initial)))
+    await session.commit()
+
+
+def get_runtime(request: Request) -> AppRuntime:
+    return request.app.state.runtime
+
+
+def get_current_admin(request: Request) -> str | None:
+    rt = get_runtime(request)
+    header_name = rt.settings.trusted_auth_header.strip()
+    if header_name:
+        fwd = request.headers.get(header_name, "").strip()
+        if fwd:
+            return fwd
+    cookie = request.cookies.get("lux_session")
+    return rt.signer.verify_session_cookie(cookie)
+
+
+def require_admin_or_redirect(request: Request) -> str | RedirectResponse:
+    user = get_current_admin(request)
+    if not user:
+        return RedirectResponse(url="/login", status_code=303)
+    return user
+
+
+def csrf_marker_for(request: Request, username: str) -> str:
+    cookie = request.cookies.get("lux_session") or username
+    return cookie[:24]
+
+
+def require_csrf(request: Request, form_token: str | None, username: str) -> None:
+    rt = get_runtime(request)
+    if not rt.signer.verify_csrf_token(form_token, csrf_marker_for(request, username)):
+        raise HTTPException(status_code=403, detail="Invalid or expired CSRF token.")
+
+
+async def record_audit(
+    session: AsyncSession,
+    *,
+    actor: str,
+    action: str,
+    target: str = "",
+    status: str = "ok",
+    summary: str = "",
+) -> None:
+    session.add(AuditEvent(actor=actor, action=action, target=target, status=status, summary=summary))
+    await session.commit()
+
+
+async def render_page(
+    request: Request,
+    session: AsyncSession,
+    template_name: str,
+    context: dict[str, Any],
+    *,
+    active_nav: str = "fleet",
+    username: str = "admin",
+):
+    rt = get_runtime(request)
+    branding: BrandingConfig = await load_branding(session, rt.settings)
+    pending_approvals = (
+        await session.execute(select(func.count(PendingApproval.id)).where(PendingApproval.status == "pending"))
+    ).scalar_one()
+    discovered_count = (
+        await session.execute(select(func.count(Host.id)).where(Host.status == "discovered"))
+    ).scalar_one()
+    instances = (await session.execute(select(RemoteInstance).order_by(RemoteInstance.name))).scalars().all()
+
+    base_ctx = {
+        "request": request,
+        "version": __version__,
+        "branding": branding,
+        "theme_presets": THEME_PRESETS,
+        "active_nav": active_nav,
+        "username": username,
+        "csrf_token": rt.signer.create_csrf_token(csrf_marker_for(request, username)),
+        "pending_approvals_count": pending_approvals,
+        "discovered_count": discovered_count,
+        "remote_instances": instances,
+        "flash_ok": request.query_params.get("ok", ""),
+        "flash_err": request.query_params.get("err", ""),
+    }
+    base_ctx.update(context)
+    return templates.TemplateResponse(request=request, name=template_name, context=base_ctx)

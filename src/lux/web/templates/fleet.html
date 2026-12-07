@@ -1,0 +1,262 @@
+{% extends "base.html" %}
+{% block title %}Fleet Matrix{% endblock %}
+{% block heading %}Fleet Matrix{% endblock %}
+
+{% block topbar_actions %}
+  <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('add-host-modal').showModal()">+ Add Host</button>
+{% endblock %}
+
+{% block content %}
+<div class="kpi-grid">
+  <div class="kpi-card">
+    <div class="kpi-label">Managed Hosts</div>
+    <div class="kpi-value">{{ kpis.total }}</div>
+    <div class="kpi-sub">{{ kpis.windows }} Windows &middot; {{ kpis.linux }} Linux</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Pending Updates</div>
+    <div class="kpi-value" style="color:{% if kpis.pending_hosts > 0 %}var(--warn){% else %}var(--ok){% endif %};">{{ kpis.pending_total }}</div>
+    <div class="kpi-sub">across {{ kpis.pending_hosts }} host(s)</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Reboot Required</div>
+    <div class="kpi-value" style="color:{% if kpis.reboot_required > 0 %}var(--danger){% else %}var(--ok){% endif %};">{{ kpis.reboot_required }}</div>
+    <div class="kpi-sub">pending restart</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Compiled Agents Online</div>
+    <div class="kpi-value">{{ kpis.agents_online }}</div>
+    <div class="kpi-sub">live push/pull stream</div>
+  </div>
+</div>
+
+<!-- Multi-Instance Federation Switcher -->
+<div class="pill-bar">
+  <a href="/?instance=all&os_filter={{ filter_os }}&q={{ filter_q }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
+    All Instances
+  </a>
+  <a href="/?instance=local&os_filter={{ filter_os }}&q={{ filter_q }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
+    <span class="dot dot-ok"></span> {{ branding.instance_name }} (Local)
+  </a>
+  {% for inst in remote_instances %}
+  <a href="/?instance={{ inst.slug }}&os_filter={{ filter_os }}&q={{ filter_q }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
+    <span class="dot {% if inst.status == 'online' %}dot-ok{% elif inst.status == 'stale' %}dot-warn{% else %}dot-danger{% endif %}"></span>
+    {{ inst.name }}
+  </a>
+  {% endfor %}
+  <a href="/settings?tab=instances" class="pill" style="border-style:dashed;">+ Link Instance</a>
+</div>
+
+<!-- Filter Bar -->
+<div class="card">
+  <div class="card-header">
+    <form method="get" action="/" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;width:100%;">
+      <input type="hidden" name="instance" value="{{ filter_instance }}" />
+      <input id="fleet-search" type="text" name="q" value="{{ filter_q }}" placeholder="Search hostname, IP, OS, tag, or QBD badge... (press /)" style="max-width:340px;" />
+      <select name="os_filter" style="max-width:140px;" onchange="this.form.submit()">
+        <option value="all" {% if filter_os == 'all' %}selected{% endif %}>All OS</option>
+        <option value="windows" {% if filter_os == 'windows' %}selected{% endif %}>Windows</option>
+        <option value="linux" {% if filter_os == 'linux' %}selected{% endif %}>Linux</option>
+      </select>
+      <label class="check-label">
+        <input type="checkbox" name="attention" value="1" {% if filter_attention == '1' %}checked{% endif %} onchange="this.form.submit()" />
+        Needs attention
+      </label>
+      <button type="submit" class="btn btn-sm">Filter</button>
+      {% if filter_q or filter_os != 'all' or filter_attention == '1' %}
+        <a href="/?instance={{ filter_instance }}" class="btn btn-ghost btn-sm">Reset</a>
+      {% endif %}
+    </form>
+  </div>
+
+  {% if hosts %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Host</th>
+          <th>Site / Transport</th>
+          <th>OS &amp; Build</th>
+          <th>Updates</th>
+          <th>Facts &amp; Apps</th>
+          <th>Disk</th>
+          <th style="text-align:right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for h in hosts %}
+        <tr>
+          <td>
+            <div style="display:flex;align-items:center;gap:9px;">
+              <span class="dot {% if h.status == 'offline' %}dot-danger{% elif h.reboot_required %}dot-warn{% else %}dot-ok{% endif %}"></span>
+              <div>
+                <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
+                <div class="subtext mono">{{ h.address }}{% if h.domain_or_workgroup %} &middot; {{ h.domain_or_workgroup }}{% endif %}</div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+              {% if h.remote_instance %}
+                <span class="badge" style="background:rgba(59,130,246,0.14);color:{{ h.remote_instance.badge_color }};">{{ h.remote_instance.name }}</span>
+              {% elif h.network %}
+                <span class="badge badge-muted">{{ h.network.name }}</span>
+              {% else %}
+                <span class="badge badge-muted">{{ branding.instance_name }}</span>
+              {% endif %}
+              <span class="subtext">
+                {% if h.transport_mode == 'agent' %}
+                  Agent {% if h.agent_online %}<span style="color:var(--ok);">&#9679; live</span>{% else %}offline{% endif %}
+                {% elif h.transport_mode == 'hybrid' %}
+                  Hybrid (Agent + SSH)
+                {% else %}
+                  SSH :{{ h.ssh_port }}
+                {% endif %}
+              </span>
+            </div>
+          </td>
+          <td>
+            <div style="font-weight:500;">{{ h.os_version_summary or (h.os_family|title) }}</div>
+            <div class="subtext">
+              Uptime {{ h.uptime_seconds|human_uptime }}
+              {% for t in (h.tags or [])[:3] %}<span class="badge badge-muted" style="margin-left:4px;">{{ t }}</span>{% endfor %}
+            </div>
+          </td>
+          <td>
+            {% if h.pending_updates_count > 0 %}
+              <span class="badge badge-warn">{{ h.pending_updates_count }} pending</span>
+            {% else %}
+              <span class="badge badge-ok">Up to date</span>
+            {% endif %}
+            {% if h.reboot_required %}
+              <div style="margin-top:4px;"><span class="badge badge-danger">Reboot required</span></div>
+            {% endif %}
+          </td>
+          <td>
+            {% for f in h.facts %}
+              <span class="badge {% if f.status == 'ok' %}badge-info{% elif f.status in ('warning','drift') %}badge-warn{% else %}badge-danger{% endif %}" style="margin:2px 2px 2px 0;">
+                {{ f.summary_badge or f.probe_slug }}
+              </span>
+            {% else %}
+              <span class="subtext">—</span>
+            {% endfor %}
+          </td>
+          <td>
+            {% if h.disk_max_used_pct is not none %}
+              <span class="meter"><span class="meter-fill {% if h.disk_max_used_pct >= 90 %}danger{% elif h.disk_max_used_pct >= 80 %}warn{% endif %}" style="width:{{ h.disk_max_used_pct }}%;"></span></span>
+              <span class="mono subtext">{{ h.disk_max_used_pct }}%</span>
+            {% else %}
+              <span class="subtext">—</span>
+            {% endif %}
+          </td>
+          <td style="text-align:right;white-space:nowrap;">
+            <form method="post" action="/hosts/{{ h.id }}/scan" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-sm">Scan</button>
+            </form>
+            <form method="post" action="/hosts/{{ h.id }}/update" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-sm btn-primary">Patch</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <p style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:6px;">No hosts match this view yet</p>
+    <p style="margin-bottom:16px;">Add a Windows or Linux host over OpenSSH, enroll a compiled agent, scan a CIDR range, or link a remote instance.</p>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+      <button type="button" class="btn btn-primary" onclick="document.getElementById('add-host-modal').showModal()">+ Add Host</button>
+      <a href="/networks" class="btn">Configure Networks &amp; Agents</a>
+      <a href="/settings?tab=instances" class="btn">Link Remote Instance</a>
+    </div>
+  </div>
+  {% endif %}
+</div>
+
+<!-- Add Host Modal -->
+<dialog id="add-host-modal" class="modal">
+  <div class="card-header">
+    <h3 class="card-title">Add Managed Host</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+  </div>
+  <form method="post" action="/hosts/add" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">Hostname</label>
+        <input type="text" name="hostname" placeholder="ws-01" required />
+      </div>
+      <div class="field">
+        <label class="field-label">IP Address or FQDN</label>
+        <input type="text" name="address" placeholder="192.0.2.10" required />
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">OS Family</label>
+        <select name="os_family">
+          <option value="windows">Windows</option>
+          <option value="linux">Linux</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">Transport Mode</label>
+        <select name="transport_mode">
+          <option value="ssh">Agentless OpenSSH</option>
+          <option value="hybrid">Hybrid (Agent + SSH)</option>
+          <option value="agent">Compiled Agent Only</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">SSH Port</label>
+        <input type="number" name="ssh_port" value="22" />
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">Network / Zone</label>
+        <select name="network_id">
+          <option value="">— None (Global Default) —</option>
+          {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">Explicit Credential Override</label>
+        <select name="credential_id">
+          <option value="">— Inherit Network / Global —</option>
+          {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }} ({{ c.kind }})</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">Proxmox Server (Optional)</label>
+        <select name="proxmox_server_id">
+          <option value="">— Bare Metal / None —</option>
+          {% for p in proxmox_servers %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">Proxmox Node</label>
+        <input type="text" name="proxmox_node" placeholder="pve1" />
+      </div>
+      <div class="field">
+        <label class="field-label">VMID</label>
+        <input type="text" name="proxmox_vmid" placeholder="105" />
+      </div>
+    </div>
+    <div class="field">
+      <label class="field-label">Tags (comma-separated)</label>
+      <input type="text" name="tags" placeholder="qbd, workgroup, canary" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px;">
+      <button type="button" class="btn" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="btn btn-primary">Save Host</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

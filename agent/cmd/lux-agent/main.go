@@ -1,0 +1,151 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+
+	"github.com/hutchins79/lux/agent/internal/client"
+	"github.com/hutchins79/lux/agent/internal/config"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Printf("%s v%s\nUsage: %s <enroll|run|install|uninstall|version> [flags]\n",
+			config.DefaultDisplayName, config.Version, os.Args[0])
+		os.Exit(1)
+	}
+
+	subcmd := os.Args[1]
+	switch subcmd {
+	case "version":
+		fmt.Printf("%s %s (%s/%s)\n", config.DefaultServiceName, config.Version, runtime.GOOS, runtime.GOARCH)
+
+	case "enroll":
+		fs := flag.NewFlagSet("enroll", flag.ExitOnError)
+		server := fs.String("server", "", "Base URL of the Lux control plane")
+		token := fs.String("token", "", "Enrollment token generated in the Lux UI")
+		svcName := fs.String("service-name", config.DefaultServiceName, "White-label service identifier")
+		dispName := fs.String("display-name", config.DefaultDisplayName, "White-label display name")
+		insecure := fs.Bool("insecure", false, "Skip TLS verification (self-signed lab certs)")
+		cfgPath := fs.String("config", "", "Custom config path")
+		_ = fs.Parse(os.Args[2:])
+		if *server == "" || *token == "" {
+			log.Fatal("--server and --token are required")
+		}
+		cfg, err := client.Enroll(*server, *token, *svcName, *dispName, *insecure)
+		if err != nil {
+			log.Fatalf("enrollment failed: %v", err)
+		}
+		target := *cfgPath
+		if target == "" {
+			target = config.DefaultConfigPath(*svcName)
+		}
+		if err := config.Save(target, cfg); err != nil {
+			log.Fatalf("failed to save config: %v", err)
+		}
+		fmt.Printf("Enrolled successfully (host_id=%s). Config written to %s\n", cfg.HostID, target)
+
+	case "run":
+		fs := flag.NewFlagSet("run", flag.ExitOnError)
+		svcName := fs.String("service-name", config.DefaultServiceName, "Service identifier")
+		cfgPath := fs.String("config", "", "Custom config path")
+		_ = fs.Parse(os.Args[2:])
+		target := *cfgPath
+		if target == "" {
+			target = config.DefaultConfigPath(*svcName)
+		}
+		cfg, err := config.Load(target)
+		if err != nil {
+			log.Fatalf("failed to load config %s: %v", target, err)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		log.Printf("Starting %s v%s (server=%s host_id=%s)", cfg.DisplayName, config.Version, cfg.ServerURL, cfg.HostID)
+		client.New(cfg).RunLoop(ctx)
+
+	case "install":
+		fs := flag.NewFlagSet("install", flag.ExitOnError)
+		svcName := fs.String("service-name", config.DefaultServiceName, "Service identifier")
+		dispName := fs.String("display-name", config.DefaultDisplayName, "Display name")
+		_ = fs.Parse(os.Args[2:])
+		if err := installService(*svcName, *dispName); err != nil {
+			log.Fatalf("install failed: %v", err)
+		}
+		fmt.Printf("Service '%s' installed and started.\n", *svcName)
+
+	case "uninstall":
+		fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
+		svcName := fs.String("service-name", config.DefaultServiceName, "Service identifier")
+		_ = fs.Parse(os.Args[2:])
+		if err := uninstallService(*svcName); err != nil {
+			log.Fatalf("uninstall failed: %v", err)
+		}
+		fmt.Printf("Service '%s' removed.\n", *svcName)
+
+	default:
+		log.Fatalf("unknown command: %s", subcmd)
+	}
+}
+
+func installService(svcName, dispName string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	exe, _ = filepath.Abs(exe)
+
+	if runtime.GOOS == "windows" {
+		binCmd := fmt.Sprintf("\"%s\" run --service-name \"%s\"", exe, svcName)
+		_ = exec.Command("sc.exe", "stop", svcName).Run()
+		_ = exec.Command("sc.exe", "delete", svcName).Run()
+		if out, err := exec.Command("sc.exe", "create", svcName, "binPath=", binCmd, "start=", "auto", "DisplayName=", dispName).CombinedOutput(); err != nil {
+			return fmt.Errorf("sc create failed: %v (%s)", err, string(out))
+		}
+		_ = exec.Command("sc.exe", "failure", svcName, "reset=", "86400", "actions=", "restart/5000/restart/15000/restart/30000").Run()
+		if out, err := exec.Command("sc.exe", "start", svcName).CombinedOutput(); err != nil {
+			return fmt.Errorf("sc start failed: %v (%s)", err, string(out))
+		}
+		return nil
+	}
+
+	unit := fmt.Sprintf(`[Unit]
+Description=%s
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s run --service-name %s
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`, dispName, exe, svcName)
+	unitPath := filepath.Join("/etc/systemd/system", svcName+".service")
+	if err := os.WriteFile(unitPath, []byte(unit), 0o644); err != nil {
+		return err
+	}
+	if err := exec.Command("systemctl", "daemon-reload").Run(); err != nil {
+		return err
+	}
+	return exec.Command("systemctl", "enable", "--now", svcName+".service").Run()
+}
+
+func uninstallService(svcName string) error {
+	if runtime.GOOS == "windows" {
+		_ = exec.Command("sc.exe", "stop", svcName).Run()
+		return exec.Command("sc.exe", "delete", svcName).Run()
+	}
+	_ = exec.Command("systemctl", "disable", "--now", svcName+".service").Run()
+	_ = os.Remove(filepath.Join("/etc/systemd/system", svcName+".service"))
+	return exec.Command("systemctl", "daemon-reload").Run()
+}

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en" data-default-theme="{{ branding.theme_default }}" style="{{ branding.inline_css_vars() }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}{{ branding.brand_name }}{% endblock %} — {{ branding.brand_name }}</title>
+  {% if branding.favicon_url %}
+  <link rel="icon" href="{{ branding.favicon_url }}" />
+  {% endif %}
+  <script>
+    (function(){
+      var def = "{{ branding.theme_default }}";
+      var m = def;
+      try { m = localStorage.getItem("lux-theme-mode") || def; } catch(e) {}
+      var r = (m === "light" || m === "dark") ? m : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", r);
+      document.documentElement.setAttribute("data-theme-mode", m);
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/lux.css" />
+  {% if branding.custom_css_url %}
+  <link rel="stylesheet" href="{{ branding.custom_css_url }}" />
+  {% endif %}
+  <script src="/static/lux.js" defer></script>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <a href="/" class="brand-header">
+      {% if branding.logo_light_url or branding.logo_dark_url %}
+        {% if branding.logo_light_url %}
+          <img src="{{ branding.logo_light_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_dark_url %}logo-light-only{% endif %}" />
+        {% endif %}
+        {% if branding.logo_dark_url %}
+          <img src="{{ branding.logo_dark_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_light_url %}logo-dark-only{% endif %}" />
+        {% endif %}
+      {% else %}
+        <div class="brand-mark">{{ branding.brand_name[:1]|upper }}</div>
+        <div>
+          <div class="brand-title">{{ branding.brand_name }}</div>
+          <div class="brand-sub">{{ branding.tagline }}</div>
+        </div>
+      {% endif %}
+    </a>
+
+    <div class="nav-section-label">Operations</div>
+    <nav class="nav-list">
+      <a href="/" class="nav-item {% if active_nav == 'fleet' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          Fleet Matrix
+        </span>
+      </a>
+      <a href="/jobs" class="nav-item {% if active_nav == 'jobs' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          Jobs &amp; Vault
+        </span>
+      </a>
+      <a href="/schedules" class="nav-item {% if active_nav == 'schedules' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          Schedules
+        </span>
+      </a>
+      <a href="/software" class="nav-item {% if active_nav == 'software' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+          Software Audit
+        </span>
+      </a>
+    </nav>
+
+    <div class="nav-section-label">Infrastructure</div>
+    <nav class="nav-list">
+      <a href="/networks" class="nav-item {% if active_nav == 'networks' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="12" y1="8" x2="5" y2="16"/><line x1="12" y1="8" x2="19" y2="16"/></svg>
+          Networks &amp; Agents
+        </span>
+        {% if discovered_count > 0 %}<span class="nav-badge">{{ discovered_count }}</span>{% endif %}
+      </a>
+      <a href="/settings?tab=instances" class="nav-item {% if active_nav == 'settings' and active_tab == 'instances' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          Instances
+        </span>
+        {% if remote_instances %}<span class="nav-badge">{{ remote_instances|length + 1 }}</span>{% endif %}
+      </a>
+      <a href="/settings" class="nav-item {% if active_nav == 'settings' and active_tab != 'instances' %}active{% endif %}">
+        <span class="nav-left">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Settings
+        </span>
+        {% if pending_approvals_count > 0 %}<span class="nav-badge">{{ pending_approvals_count }}</span>{% endif %}
+      </a>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="instance-chip">
+        <span class="dot dot-ok"></span>
+        <span>{{ branding.instance_name }}</span>
+      </div>
+      <form method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn btn-ghost btn-sm" style="width:100%;">Sign out ({{ username }})</button>
+      </form>
+      {% if branding.footer_text %}
+        <div class="powered-by">{{ branding.footer_text }}</div>
+      {% elif not branding.hide_powered_by %}
+        <div class="powered-by">Powered by Lux v{{ version }}</div>
+      {% endif %}
+    </div>
+  </aside>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <div class="topbar-title">{% block heading %}{{ branding.brand_name }}{% endblock %}</div>
+      <div class="topbar-actions">
+        {% block topbar_actions %}{% endblock %}
+        <div class="theme-toggle" title="Theme">
+          <button type="button" class="theme-btn" data-set-theme="light" onclick="luxSetTheme('light')">Light</button>
+          <button type="button" class="theme-btn" data-set-theme="dark" onclick="luxSetTheme('dark')">Dark</button>
+          <button type="button" class="theme-btn" data-set-theme="system" onclick="luxSetTheme('system')">Auto</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="content">
+      {% if flash_ok %}
+        <div class="flash flash-ok">{{ flash_ok }}</div>
+      {% endif %}
+      {% if flash_err %}
+        <div class="flash flash-err">{{ flash_err }}</div>
+      {% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+</body>
+</html>

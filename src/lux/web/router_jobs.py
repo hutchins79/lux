@@ -1,0 +1,549 @@
+"""Web UI routes for Job Templates, Artifact Vault, Ordered Patch Chains, Live SSE Runs, and Schedules."""
+
+from __future__ import annotations
+
+from urllib.parse import quote_plus
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from lux.db.models import (
+    Artifact,
+    Host,
+    JobRun,
+    JobTemplate,
+    Network,
+    PatchChain,
+    PatchChainStep,
+    Schedule,
+)
+from lux.runners.patch_chain import index_vault_directory, infer_artifact_kind, infer_version_tag
+from lux.scheduler.cron import compute_next_run
+from lux.transport.ssh_client import compute_file_sha256
+from lux.web.deps import (
+    get_runtime,
+    record_audit,
+    render_page,
+    require_admin_or_redirect,
+    require_csrf,
+)
+
+router = APIRouter()
+
+
+@router.get("/jobs")
+async def jobs_page(request: Request):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+
+    async with rt.session_factory() as session:
+        templates_list = (await session.execute(select(JobTemplate).order_by(JobTemplate.name))).scalars().all()
+        artifacts = (await session.execute(select(Artifact).order_by(Artifact.uploaded_at.desc()))).scalars().all()
+        chains = (
+            await session.execute(
+                select(PatchChain)
+                .options(selectinload(PatchChain.steps).selectinload(PatchChainStep.artifact))
+                .order_by(PatchChain.name)
+            )
+        ).scalars().all()
+        hosts = (
+            await session.execute(
+                select(Host)
+                .options(selectinload(Host.remote_instance))
+                .where(Host.status.in_(("active", "offline")))
+                .order_by(Host.hostname)
+            )
+        ).scalars().all()
+        networks = (await session.execute(select(Network).order_by(Network.name))).scalars().all()
+        runs = (await session.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(25))).scalars().all()
+
+        return await render_page(
+            request,
+            session,
+            "jobs.html",
+            {
+                "job_templates": templates_list,
+                "artifacts": artifacts,
+                "chains": chains,
+                "hosts": hosts,
+                "networks": networks,
+                "runs": runs,
+            },
+            active_nav="jobs",
+            username=auth,
+        )
+
+
+@router.post("/jobs/templates/create")
+async def create_job_template(
+    request: Request,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    description: str = Form(""),
+    job_type: str = Form(...),
+    os_filter: str = Form("any"),
+    rollout_strategy: str = Form("parallel"),
+    max_concurrency: int = Form(4),
+    snapshot_before_run: str = Form(""),
+    snapshot_retention: int = Form(2),
+    reboot_policy: str = Form("never"),
+    uso_refresh: str = Form("1"),
+    security_only: str = Form(""),
+    artifact_id: str = Form(""),
+    install_args: str = Form(""),
+    chain_id: str = Form(""),
+    script: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    cfg = {
+        "reboot_policy": reboot_policy,
+        "uso_refresh": uso_refresh == "1",
+        "security_only": security_only == "1",
+        "artifact_id": artifact_id,
+        "install_args": install_args.strip(),
+        "chain_id": chain_id,
+        "script": script,
+    }
+    async with rt.session_factory() as session:
+        session.add(
+            JobTemplate(
+                name=name.strip(),
+                description=description.strip(),
+                job_type=job_type,
+                os_filter=os_filter,
+                config=cfg,
+                snapshot_before_run=snapshot_before_run == "1",
+                snapshot_retention=max(1, snapshot_retention),
+                rollout_strategy=rollout_strategy,
+                max_concurrency=max(1, max_concurrency),
+            )
+        )
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Failed to create template: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="job_template_created", target=name.strip())
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Job template {name.strip()} saved.')}", status_code=303)
+
+
+@router.post("/jobs/templates/{template_id}/run")
+async def run_job_template(
+    request: Request,
+    template_id: str,
+    csrf_token: str = Form(...),
+    host_ids: list[str] = Form(default=[]),
+    network_id: str = Form(""),
+    tag: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    selector: dict = {}
+    if host_ids:
+        selector["host_ids"] = host_ids
+    if network_id:
+        selector["network_ids"] = [network_id]
+    if tag.strip():
+        selector["tags"] = [tag.strip()]
+
+    try:
+        run_id = await rt.orchestrator.start_from_template(template_id, target_selector=selector, triggered_by=auth)
+        return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    except Exception as exc:
+        return RedirectResponse(url=f"/jobs?err={quote_plus(str(exc))}", status_code=303)
+
+
+@router.post("/jobs/templates/{template_id}/delete")
+async def delete_job_template(request: Request, template_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        row = await session.get(JobTemplate, template_id)
+        if row:
+            await session.delete(row)
+            await session.commit()
+    return RedirectResponse(url=f"/jobs?ok={quote_plus('Template deleted.')}", status_code=303)
+
+
+@router.post("/jobs/adhoc")
+async def run_adhoc_job(
+    request: Request,
+    csrf_token: str = Form(...),
+    host_ids: list[str] = Form(default=[]),
+    job_type: str = Form("script"),
+    script: str = Form(""),
+    rollout_strategy: str = Form("parallel"),
+    snapshot_before_run: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    if not host_ids:
+        return RedirectResponse(url=f"/jobs?err={quote_plus('Select at least one target host.')}", status_code=303)
+    run_id = await rt.orchestrator.create_and_start_run(
+        host_ids=host_ids,
+        job_type=job_type,
+        job_name=f"Ad-hoc {job_type}",
+        config={"script": script, "uso_refresh": True},
+        triggered_by=auth,
+        rollout_strategy=rollout_strategy,
+        snapshot_before_run=snapshot_before_run == "1",
+    )
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
+@router.post("/vault/upload")
+async def upload_artifact(
+    request: Request,
+    csrf_token: str = Form(...),
+    file: UploadFile = File(...),
+    name: str = Form(""),
+    version_tag: str = Form(""),
+    notes: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    filename = (file.filename or "artifact.bin").replace("\\", "/").split("/")[-1]
+    rt.settings.vault_dir.mkdir(parents=True, exist_ok=True)
+    dest = rt.settings.vault_dir / filename
+    content = await file.read()
+    dest.write_bytes(content)
+    sha = compute_file_sha256(dest)
+
+    async with rt.session_factory() as session:
+        art_name = name.strip() or dest.stem
+        session.add(
+            Artifact(
+                name=art_name,
+                filename=filename,
+                rel_path=filename,
+                sha256=sha,
+                size_bytes=len(content),
+                kind=infer_artifact_kind(filename),
+                version_tag=version_tag.strip() or infer_version_tag(filename),
+                notes=notes.strip(),
+            )
+        )
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Upload failed: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="artifact_uploaded", target=art_name, summary=f"sha256={sha[:12]}")
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Artifact {filename} staged in vault.')}", status_code=303)
+
+
+@router.post("/vault/reindex")
+async def reindex_vault(request: Request, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        added = await index_vault_directory(session, rt.settings.vault_dir)
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Vault indexed: {added} new artifact(s) discovered.')}", status_code=303)
+
+
+@router.post("/vault/{artifact_id}/delete")
+async def delete_artifact(request: Request, artifact_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        art = await session.get(Artifact, artifact_id)
+        if art:
+            await session.delete(art)
+            await session.commit()
+    return RedirectResponse(url=f"/jobs?ok={quote_plus('Artifact removed from index.')}", status_code=303)
+
+
+@router.post("/chains/create")
+async def create_patch_chain(
+    request: Request,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    probe_slug: str = Form("qbd"),
+    description: str = Form(""),
+    stop_services: str = Form("1"),
+    check_active_users: str = Form("1"),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        session.add(
+            PatchChain(
+                name=name.strip(),
+                probe_slug=probe_slug.strip() or "qbd",
+                description=description.strip(),
+                pre_hooks={"stop_services": stop_services == "1", "check_active_users": check_active_users == "1"},
+            )
+        )
+        await session.commit()
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Patch chain {name.strip()} created.')}", status_code=303)
+
+
+@router.post("/chains/{chain_id}/steps/add")
+async def add_chain_step(
+    request: Request,
+    chain_id: str,
+    csrf_token: str = Form(...),
+    step_order: int = Form(...),
+    target_version: str = Form(...),
+    artifact_id: str = Form(...),
+    install_args: str = Form("REINSTALL=ALL REINSTALLMODE=omus /qn /norestart"),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        session.add(
+            PatchChainStep(
+                chain_id=chain_id,
+                step_order=step_order,
+                target_version=target_version.strip(),
+                artifact_id=artifact_id,
+                install_args=install_args.strip(),
+            )
+        )
+        await session.commit()
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Added step {target_version.strip()} to chain.')}", status_code=303)
+
+
+@router.post("/chains/{chain_id}/delete")
+async def delete_chain(request: Request, chain_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        row = await session.get(PatchChain, chain_id)
+        if row:
+            await session.delete(row)
+            await session.commit()
+    return RedirectResponse(url=f"/jobs?ok={quote_plus('Patch chain deleted.')}", status_code=303)
+
+
+@router.get("/runs/{run_id}")
+async def run_detail_page(request: Request, run_id: str):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        run = (
+            await session.execute(
+                select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id)
+            )
+        ).scalar_one_or_none()
+        if not run:
+            raise HTTPException(status_code=404, detail="Job run not found.")
+        return await render_page(
+            request,
+            session,
+            "run_detail.html",
+            {"run": run},
+            active_nav="jobs",
+            username=auth,
+        )
+
+
+@router.get("/runs/{run_id}/stream")
+async def run_sse_stream(request: Request, run_id: str):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    rt = get_runtime(request)
+    return StreamingResponse(rt.orchestrator.subscribe(run_id), media_type="text/event-stream")
+
+
+@router.post("/runs/{run_id}/canary/approve")
+async def approve_canary_run(request: Request, run_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    get_runtime(request).orchestrator.approve_canary(run_id)
+    return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Canary approved; rolling remaining hosts.')}", status_code=303)
+
+
+@router.post("/runs/{run_id}/canary/cancel")
+async def cancel_canary_run(request: Request, run_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    get_runtime(request).orchestrator.cancel_canary(run_id)
+    return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Rollout halted at canary gate.')}", status_code=303)
+
+
+@router.get("/runs/{run_id}/transcript.txt")
+async def download_run_transcript(request: Request, run_id: str):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        run = (
+            await session.execute(
+                select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id)
+            )
+        ).scalar_one_or_none()
+        if not run:
+            raise HTTPException(status_code=404, detail="Job run not found.")
+        lines = [
+            f"Job: {run.job_name} ({run.job_type}) | Run ID: {run.id}",
+            f"Status: {run.status} | Triggered by: {run.triggered_by}",
+            f"Started: {run.started_at} | Finished: {run.finished_at}",
+            "=" * 72,
+        ]
+        for r in run.results:
+            lines.append(
+                f"\n--- Host: {r.hostname} | Transport: {r.transport_used} | Status: {r.status} "
+                f"| Exit: {r.exit_code} | Credential: {r.credential_used} | Snapshot: {r.snapshot_name or 'none'} ---"
+            )
+            if r.stdout_log:
+                lines.append(r.stdout_log.rstrip())
+            if r.stderr_log:
+                lines.append("[STDERR]\n" + r.stderr_log.rstrip())
+        return PlainTextResponse(
+            "\n".join(lines),
+            headers={"Content-Disposition": f"attachment; filename=run-{run_id[:8]}.txt"},
+        )
+
+
+@router.get("/schedules")
+async def schedules_page(request: Request):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        schedules = (
+            await session.execute(select(Schedule).options(selectinload(Schedule.job_template)).order_by(Schedule.name))
+        ).scalars().all()
+        templates_list = (await session.execute(select(JobTemplate).order_by(JobTemplate.name))).scalars().all()
+        networks = (await session.execute(select(Network).order_by(Network.name))).scalars().all()
+        return await render_page(
+            request,
+            session,
+            "schedules.html",
+            {
+                "schedules": schedules,
+                "job_templates": templates_list,
+                "networks": networks,
+                "default_tz": rt.settings.default_timezone,
+            },
+            active_nav="schedules",
+            username=auth,
+        )
+
+
+@router.post("/schedules/create")
+async def create_schedule(
+    request: Request,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    job_template_id: str = Form(...),
+    cron_expr: str = Form(...),
+    timezone: str = Form("UTC"),
+    network_id: str = Form(""),
+    tag: str = Form(""),
+    os_family: str = Form("any"),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    try:
+        next_at = compute_next_run(cron_expr.strip(), timezone.strip() or "UTC")
+    except Exception as exc:
+        return RedirectResponse(url=f"/schedules?err={quote_plus(f'Invalid cron expression: {exc}')}", status_code=303)
+
+    selector: dict = {}
+    if network_id:
+        selector["network_ids"] = [network_id]
+    if tag.strip():
+        selector["tags"] = [tag.strip()]
+    if os_family in ("windows", "linux"):
+        selector["os_family"] = os_family
+
+    async with rt.session_factory() as session:
+        session.add(
+            Schedule(
+                name=name.strip(),
+                job_template_id=job_template_id,
+                target_selector=selector,
+                cron_expr=cron_expr.strip(),
+                timezone=timezone.strip() or "UTC",
+                is_enabled=True,
+                next_run_at=next_at,
+            )
+        )
+        await session.commit()
+        await record_audit(session, actor=auth, action="schedule_created", target=name.strip())
+    return RedirectResponse(url=f"/schedules?ok={quote_plus(f'Schedule {name.strip()} created.')}", status_code=303)
+
+
+@router.post("/schedules/{schedule_id}/toggle")
+async def toggle_schedule(request: Request, schedule_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        row = await session.get(Schedule, schedule_id)
+        if row:
+            row.is_enabled = not row.is_enabled
+            if row.is_enabled:
+                row.next_run_at = compute_next_run(row.cron_expr, row.timezone)
+            await session.commit()
+    return RedirectResponse(url="/schedules", status_code=303)
+
+
+@router.post("/schedules/{schedule_id}/delete")
+async def delete_schedule(request: Request, schedule_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        row = await session.get(Schedule, schedule_id)
+        if row:
+            await session.delete(row)
+            await session.commit()
+    return RedirectResponse(url=f"/schedules?ok={quote_plus('Schedule deleted.')}", status_code=303)

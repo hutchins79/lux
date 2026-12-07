@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Run {{ run.id[:8] }}{% endblock %}
+{% block heading %}Live Run Console: {{ run.job_name }}{% endblock %}
+
+{% block topbar_actions %}
+  <a href="/runs/{{ run.id }}/transcript.txt" class="btn btn-sm">Download Transcript</a>
+{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">{{ run.job_name }} <span class="badge badge-muted">{{ run.job_type }}</span></h3>
+      <div class="card-subtitle mono">Run {{ run.id }} &middot; Strategy: {{ run.rollout_strategy }} &middot; Triggered by: {{ run.triggered_by }}</div>
+    </div>
+    <span id="run-status-pill" class="badge {% if run.status == 'succeeded' %}badge-ok{% elif run.status == 'failed' %}badge-danger{% elif run.status == 'paused_canary' %}badge-info{% else %}badge-warn{% endif %}">
+      {{ run.status }}
+    </span>
+  </div>
+
+  <div id="canary-banner" style="{% if run.status != 'paused_canary' %}display:none;{% endif %}padding:14px 20px;background:var(--info-bg);border-bottom:1px solid var(--border-subtle);display:{% if run.status == 'paused_canary' %}flex{% else %}none{% endif %};justify-content:space-between;align-items:center;gap:12px;">
+    <div><strong>Canary Gate Passed:</strong> Inspect the canary host output below before proceeding to the remaining fleet.</div>
+    <div style="display:flex;gap:8px;">
+      <form method="post" action="/runs/{{ run.id }}/canary/approve">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn btn-primary btn-sm">Approve Remaining Hosts</button>
+      </form>
+      <form method="post" action="/runs/{{ run.id }}/canary/cancel">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn btn-danger btn-sm">Halt Rollout</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+{% for r in run.results %}
+<div class="card" id="card-{{ r.id }}">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">{{ r.hostname }}</h3>
+      <div class="card-subtitle mono">
+        Transport: {{ r.transport_used }}
+        {% if r.credential_used %} &middot; Cred: {{ r.credential_used }}{% endif %}
+        {% if r.snapshot_name %} &middot; Snapshot: {{ r.snapshot_name }}{% endif %}
+      </div>
+    </div>
+    <span id="status-{{ r.id }}" class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'skipped' %}badge-muted{% else %}badge-warn{% endif %}">
+      {{ r.status }}{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}
+    </span>
+  </div>
+  <div class="card-body">
+    <div id="term-{{ r.id }}" class="terminal">{{ r.stdout_log }}{% if r.stderr_log %}<span class="err">{{ r.stderr_log }}</span>{% endif %}</div>
+  </div>
+</div>
+{% endfor %}
+
+{% if run.status in ('queued', 'running', 'paused_canary') %}
+<script>
+(function(){
+  const es = new EventSource("/runs/{{ run.id }}/stream");
+  es.addEventListener("log", (ev) => {
+    const d = JSON.parse(ev.data);
+    const el = document.getElementById("term-" + d.result_id);
+    if (!el) return;
+    if (d.stream === "stderr") {
+      const span = document.createElement("span");
+      span.className = "err";
+      span.textContent = d.line;
+      el.appendChild(span);
+    } else {
+      el.appendChild(document.createTextNode(d.line));
+    }
+    el.scrollTop = el.scrollHeight;
+  });
+  es.addEventListener("host_started", (ev) => {
+    const d = JSON.parse(ev.data);
+    const pill = document.getElementById("status-" + d.result_id);
+    if (pill) { pill.textContent = "running"; pill.className = "badge badge-warn"; }
+  });
+  es.addEventListener("host_finished", (ev) => {
+    const d = JSON.parse(ev.data);
+    const pill = document.getElementById("status-" + d.result_id);
+    if (pill) {
+      pill.textContent = d.status + (d.exit_code !== undefined ? " (exit " + d.exit_code + ")" : "");
+      pill.className = "badge " + (d.status === "succeeded" ? "badge-ok" : "badge-danger");
+    }
+  });
+  es.addEventListener("canary_paused", () => {
+    const b = document.getElementById("canary-banner");
+    if (b) b.style.display = "flex";
+    const rp = document.getElementById("run-status-pill");
+    if (rp) { rp.textContent = "paused_canary"; rp.className = "badge badge-info"; }
+  });
+  es.addEventListener("run_finished", (ev) => {
+    const d = JSON.parse(ev.data);
+    const rp = document.getElementById("run-status-pill");
+    if (rp) {
+      rp.textContent = d.status;
+      rp.className = "badge " + (d.status === "succeeded" ? "badge-ok" : (d.status === "failed" ? "badge-danger" : "badge-warn"));
+    }
+    es.close();
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

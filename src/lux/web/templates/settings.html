@@ -1,0 +1,523 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block heading %}Settings &amp; Configuration{% endblock %}
+
+{% block content %}
+<div class="tabs">
+  <a href="/settings?tab=branding" class="tab {% if active_tab == 'branding' %}active{% endif %}">Branding &amp; White-Label</a>
+  <a href="/settings?tab=instances" class="tab {% if active_tab == 'instances' %}active{% endif %}">Instances &amp; Federation</a>
+  <a href="/settings?tab=credentials" class="tab {% if active_tab == 'credentials' %}active{% endif %}">Credentials &amp; SSH Keys</a>
+  <a href="/settings?tab=alerts" class="tab {% if active_tab == 'alerts' %}active{% endif %}">Alerts (Telegram / Email)</a>
+  <a href="/settings?tab=ai" class="tab {% if active_tab == 'ai' %}active{% endif %}">
+    AI Agent Portal &amp; API {% if pending_approvals_count %}<span class="nav-badge" style="margin-left:5px;">{{ pending_approvals_count }}</span>{% endif %}
+  </a>
+  <a href="/settings?tab=system" class="tab {% if active_tab == 'system' %}active{% endif %}">System &amp; Audit</a>
+</div>
+
+{% if revealed %}
+<div class="card" style="border-color:var(--accent);">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">One-Time Secret Generated: {{ revealed.label }}</h3>
+      <div class="card-subtitle">Copy and store this now — it will never be displayed again.</div>
+    </div>
+    <button type="button" class="btn btn-sm btn-primary" onclick="luxCopy(this, 'revealed-secret')">Copy Token</button>
+  </div>
+  <div class="card-body">
+    <div id="revealed-secret" class="code-box">{{ revealed.token }}</div>
+    {% if revealed.hub_url %}
+    <div style="margin-top:12px;">
+      <div class="field-label">Remote Spoke Push Endpoint (for zero-inbound-port Work LAN relay)</div>
+      <div class="code-box">POST {{ revealed.hub_url }}  (Authorization: Bearer &lt;token&gt;)</div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<!-- TAB 1: BRANDING & WHITE-LABEL -->
+{% if active_tab == 'branding' %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">White-Label Identity &amp; Theme</h3>
+        <div class="card-subtitle">Customize every user-facing name, color, alert prefix, and agent service name.</div>
+      </div>
+    </div>
+    <form method="post" action="/settings/branding" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" id="branding_theme_preset" name="theme_preset" value="{{ branding.theme_preset }}" />
+      <div class="form-row">
+        <div class="field"><label class="field-label">Product / Brand Name</label><input type="text" name="brand_name" value="{{ branding.brand_name }}" required /></div>
+        <div class="field"><label class="field-label">Tagline</label><input type="text" name="tagline" value="{{ branding.tagline }}" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">This Instance Name (for Federation)</label><input type="text" name="instance_name" value="{{ branding.instance_name }}" required /></div>
+        <div class="field"><label class="field-label">Login Screen Headline</label><input type="text" name="login_headline" value="{{ branding.login_headline }}" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">Custom Footer Text</label><input type="text" name="footer_text" value="{{ branding.footer_text }}" placeholder="© 2026 Your Company" /></div>
+        <div class="field"><label class="field-label">Support Link (optional)</label><input type="url" name="support_url" value="{{ branding.support_url }}" placeholder="https://support.example.com" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">Compiled Agent Service Name</label><input type="text" name="agent_service_name" value="{{ branding.agent_service_name }}" /></div>
+        <div class="field"><label class="field-label">Compiled Agent Display Name</label><input type="text" name="agent_display_name" value="{{ branding.agent_display_name }}" /></div>
+      </div>
+
+      <div class="field">
+        <label class="field-label">Curated Accent Presets</label>
+        <div class="preset-grid">
+          {% for key, p in theme_presets.items() %}
+          <button type="button" class="preset-swatch" onclick="luxApplyPreset('{{ key }}', '{{ p.accent }}')">
+            <span class="preset-dot" style="background:{{ p.accent }};"></span> {{ p.label }}
+          </button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Accent Color (Hex)</label>
+          <input type="text" id="branding_accent_color" name="accent_color" value="{{ branding.accent_color }}" pattern="#[0-9a-fA-F]{6}" />
+        </div>
+        <div class="field">
+          <label class="field-label">Default Theme Mode</label>
+          <select name="theme_default">
+            <option value="system" {% if branding.theme_default == 'system' %}selected{% endif %}>System Auto</option>
+            <option value="light" {% if branding.theme_default == 'light' %}selected{% endif %}>Light</option>
+            <option value="dark" {% if branding.theme_default == 'dark' %}selected{% endif %}>Dark</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+        <label class="check-label"><input type="checkbox" name="hide_powered_by" value="1" {% if branding.hide_powered_by %}checked{% endif %} /> Hide "Powered by Lux" badge</label>
+        <button type="submit" class="btn btn-primary">Save White-Label Settings</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Logos, Favicon &amp; Custom CSS</h3>
+        <div class="card-subtitle">Upload separate Light &amp; Dark mode logos or inject an agency override stylesheet.</div>
+      </div>
+    </div>
+    <div class="card-body">
+      {% for slot, label, current in [
+        ('logo_light', 'Light Mode Logo (SVG/PNG)', branding.logo_light_file),
+        ('logo_dark', 'Dark Mode Logo (SVG/PNG)', branding.logo_dark_file),
+        ('favicon', 'Browser Favicon (SVG/PNG/ICO)', branding.favicon_file),
+        ('custom_css', 'Custom Override Stylesheet (.css)', 'custom.css' if branding.has_custom_css else '')
+      ] %}
+      <form method="post" action="/settings/branding/asset" enctype="multipart/form-data" style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="slot" value="{{ slot }}" />
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <label class="field-label" style="margin:0;">{{ label }}</label>
+          {% if current %}<span class="badge badge-ok">{{ current }}</span>{% else %}<span class="subtext">Default</span>{% endif %}
+        </div>
+        <div style="display:flex;gap:8px;">
+          <input type="file" name="file" required />
+          <button type="submit" class="btn btn-sm">Upload</button>
+        </div>
+      </form>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<!-- TAB 2: MULTI-INSTANCE FEDERATION -->
+{% elif active_tab == 'instances' %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Linked Remote Instances</h3>
+        <div class="card-subtitle">Combine Work LAN, Branch, and Home installs into this single dashboard.</div>
+      </div>
+    </div>
+    {% if instances %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Instance</th><th>Mode</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
+        <tbody>
+          {% for i in instances %}
+          <tr>
+            <td>
+              <span class="badge" style="background:rgba(59,130,246,0.14);color:{{ i.badge_color }};">{{ i.name }}</span>
+              <div class="subtext mono">{{ i.base_url or 'Outbound Spoke Relay' }}</div>
+              {% if i.last_error %}<div class="subtext" style="color:var(--danger);">{{ i.last_error[:90] }}</div>{% endif %}
+            </td>
+            <td class="subtext">{{ i.mode }}</td>
+            <td><span class="badge {% if i.status == 'online' %}badge-ok{% elif i.status == 'offline' %}badge-danger{% else %}badge-muted{% endif %}">{{ i.status }}</span></td>
+            <td style="text-align:right;white-space:nowrap;">
+              {% if i.mode == 'direct_pull' %}
+              <form method="post" action="/settings/instances/{{ i.id }}/sync" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-sm btn-primary">Sync Now</button>
+              </form>
+              {% endif %}
+              <form method="post" action="/settings/instances/{{ i.id }}/delete" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-danger btn-sm">Unlink</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">No remote instances linked yet. Add a Work LAN or remote Lux installation on the right.</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Link Another {{ branding.brand_name }} Instance</h3></div>
+    <form method="post" action="/settings/instances/add" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="form-row">
+        <div class="field"><label class="field-label">Display Name</label><input type="text" name="name" placeholder="Work LAN" required /></div>
+        <div class="field"><label class="field-label">Badge Color</label><input type="text" name="badge_color" value="#3b82f6" /></div>
+      </div>
+      <div class="field">
+        <label class="field-label">Federation Mode</label>
+        <select name="mode">
+          <option value="direct_pull">Direct Pull (This Hub polls remote URL over VPN/HTTPS)</option>
+          <option value="spoke_relay">Outbound Spoke Relay (Remote site pushes here — zero inbound firewall ports)</option>
+        </select>
+      </div>
+      <div class="field"><label class="field-label">Remote Instance Base URL (Direct Pull only)</label><input type="url" name="base_url" placeholder="https://work-fleet.example.net" /></div>
+      <div class="field"><label class="field-label">Remote API / Federation Token (Direct Pull only)</label><input type="password" name="remote_token" placeholder="lux_..." /></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <label class="check-label"><input type="checkbox" name="verify_tls" value="1" checked /> Verify TLS</label>
+        <button type="submit" class="btn btn-primary btn-sm">Link Instance</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- TAB 3: CREDENTIALS & 1-CLICK SSH ONBOARDING -->
+{% elif active_tab == 'credentials' %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">1-Click Ed25519 SSH Key Generator</h3>
+        <div class="card-subtitle">Generates an AES-256-GCM encrypted keypair + copyable Windows/Linux bootstrap scripts.</div>
+      </div>
+    </div>
+    <form method="post" action="/settings/credentials/generate-ssh" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="form-row">
+        <div class="field"><label class="field-label">Key Name</label><input type="text" name="name" placeholder="fleet-ed25519" required /></div>
+        <div class="field"><label class="field-label">SSH Username</label><input type="text" name="username" value="Administrator" required /></div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm">Generate Ed25519 Keypair</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Global Default Credentials (Tier 3)</h3></div>
+    <form method="post" action="/settings/credentials/defaults" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Global Windows Default</label>
+          <select name="default_windows_cred">
+            <option value="">— None —</option>
+            {% for c in credentials if c.kind in ('ssh_key','ssh_password') %}<option value="{{ c.id }}" {% if default_windows_cred == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Global Linux Default</label>
+          <select name="default_linux_cred">
+            <option value="">— None —</option>
+            {% for c in credentials if c.kind in ('ssh_key','ssh_password') %}<option value="{{ c.id }}" {% if default_linux_cred == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm">Save Global Defaults</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h3 class="card-title">Encrypted Vault Entries &amp; Copyable Onboarding Scripts</h3></div>
+  <div class="card-body">
+    {% for c in credentials %}
+    <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:14px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <strong>{{ c.name }}</strong>
+          <span class="badge badge-muted">{{ c.kind }}</span>
+          {% if c.username %}<span class="subtext mono">user={{ c.username }}</span>{% endif %}
+          {% if c.key_fingerprint %}<div class="subtext mono">{{ c.key_fingerprint }}</div>{% endif %}
+        </div>
+        <form method="post" action="/settings/credentials/{{ c.id }}/delete" onsubmit="return confirm('Delete credential {{ c.name }}?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+        </form>
+      </div>
+      {% if onboarding_scripts.get(c.id) %}
+      <div class="grid-2" style="margin-top:12px;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span class="field-label" style="margin:0;">Windows 11 24H2/25H2 OpenSSH 1-Liner (Admin PowerShell)</span>
+            <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'win-ssh-{{ c.id }}')">Copy</button>
+          </div>
+          <div id="win-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows }}</div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span class="field-label" style="margin:0;">Linux OpenSSH 1-Liner (Bash)</span>
+            <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
+          </div>
+          <div id="lnx-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux }}</div>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+    {% else %}
+      <div class="subtext">No credentials stored yet. Generate an Ed25519 SSH keypair above or import one below.</div>
+    {% endfor %}
+
+    <details style="margin-top:14px;">
+      <summary style="cursor:pointer;font-weight:600;color:var(--accent);">+ Import Existing SSH Key, SSH Password, or Proxmox API Token</summary>
+      <form method="post" action="/settings/credentials/add" style="margin-top:12px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Name</label><input type="text" name="name" required /></div>
+          <div class="field">
+            <label class="field-label">Type</label>
+            <select name="kind">
+              <option value="ssh_key">SSH Private Key</option>
+              <option value="ssh_password">SSH Password</option>
+              <option value="proxmox_token">Proxmox VE API Token</option>
+            </select>
+          </div>
+          <div class="field"><label class="field-label">Username (SSH)</label><input type="text" name="username" /></div>
+        </div>
+        <div class="field"><label class="field-label">SSH Private Key (PEM/OpenSSH)</label><textarea name="private_key" rows="3"></textarea></div>
+        <div class="form-row">
+          <div class="field"><label class="field-label">SSH Public Key (optional, enables 1-click onboarding)</label><input type="text" name="public_key" /></div>
+          <div class="field"><label class="field-label">SSH Password / Key Passphrase</label><input type="password" name="password" /></div>
+        </div>
+        <div class="field"><label class="field-label">Proxmox API Token (user@pam!token=secret)</label><input type="password" name="api_token" /></div>
+        <button type="submit" class="btn btn-primary btn-sm">Encrypt &amp; Save</button>
+      </form>
+    </details>
+  </div>
+</div>
+
+<!-- TAB 4: ALERTS (TELEGRAM & EMAIL) -->
+{% elif active_tab == 'alerts' %}
+<div class="card">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">White-Labeled Notifications</h3>
+      <div class="card-subtitle">All outgoing Telegram &amp; Email subjects use your configured Brand Name ({{ branding.brand_name }}).</div>
+    </div>
+    <form method="post" action="/settings/alerts/test">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit" class="btn btn-sm">Send Test Alert</button>
+    </form>
+  </div>
+  <form method="post" action="/settings/alerts" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="grid-2">
+      <div>
+        <h4 style="margin:0 0 10px;">Telegram Bot</h4>
+        <div class="field"><label class="check-label"><input type="checkbox" name="telegram_enabled" value="1" {% if alert_cfg.telegram_enabled %}checked{% endif %} /> Enable Telegram alerts</label></div>
+        <div class="field"><label class="field-label">Bot Token (leave blank to keep existing)</label><input type="password" name="telegram_bot_token" placeholder="{% if alert_cfg.telegram_bot_token %}•••••••• (saved){% else %}123456:ABC...{% endif %}" /></div>
+        <div class="field"><label class="field-label">Chat ID</label><input type="text" name="telegram_chat_id" value="{{ alert_cfg.telegram_chat_id }}" placeholder="-1001234567890" /></div>
+
+        <h4 style="margin:18px 0 10px;">Webhook (Optional — ntfy / Discord / JSON)</h4>
+        <div class="field"><label class="check-label"><input type="checkbox" name="webhook_enabled" value="1" {% if alert_cfg.webhook_enabled %}checked{% endif %} /> Enable Webhook</label></div>
+        <div class="field"><label class="field-label">Webhook URL</label><input type="url" name="webhook_url" value="{{ alert_cfg.webhook_url }}" /></div>
+      </div>
+
+      <div>
+        <h4 style="margin:0 0 10px;">Email (SMTP)</h4>
+        <div class="field"><label class="check-label"><input type="checkbox" name="email_enabled" value="1" {% if alert_cfg.email_enabled %}checked{% endif %} /> Enable Email alerts</label></div>
+        <div class="form-row">
+          <div class="field"><label class="field-label">SMTP Host</label><input type="text" name="email_host" value="{{ alert_cfg.email_host }}" placeholder="smtp.example.com" /></div>
+          <div class="field"><label class="field-label">Port</label><input type="number" name="email_port" value="{{ alert_cfg.email_port }}" /></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label class="field-label">SMTP Username</label><input type="text" name="email_username" value="{{ alert_cfg.email_username }}" /></div>
+          <div class="field"><label class="field-label">SMTP Password</label><input type="password" name="email_password" placeholder="{% if alert_cfg.email_password %}•••••••• (saved){% endif %}" /></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label class="field-label">From Email</label><input type="email" name="email_from" value="{{ alert_cfg.email_from }}" placeholder="fleet@example.com" /></div>
+          <div class="field"><label class="field-label">To Email</label><input type="email" name="email_to" value="{{ alert_cfg.email_to }}" placeholder="ops@example.com" /></div>
+        </div>
+        <label class="check-label"><input type="checkbox" name="email_tls" value="1" {% if alert_cfg.email_tls %}checked{% endif %} /> Use STARTTLS</label>
+      </div>
+    </div>
+
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div style="display:flex;gap:14px;flex-wrap:wrap;">
+        {% for ev, lbl in [('job_failed','Job Failed'), ('job_completed','Job Completed'), ('host_key_changed','SSH Key Changed'), ('approval_pending','AI Approval Needed')] %}
+        <label class="check-label"><input type="checkbox" name="events" value="{{ ev }}" {% if ev in alert_cfg.events %}checked{% endif %} /> {{ lbl }}</label>
+        {% endfor %}
+      </div>
+      <button type="submit" class="btn btn-primary">Save Alert Channels</button>
+    </div>
+  </form>
+</div>
+
+<!-- TAB 5: UNIVERSAL AI AGENT PORTAL & API TOKENS -->
+{% elif active_tab == 'ai' %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Universal AI Agent Portal &amp; REST API</h3>
+        <div class="card-subtitle">Connect any MCP-capable AI agent or Command Center with scoped Bearer tokens.</div>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="field">
+        <div class="field-label">Streamable HTTP MCP Endpoint (Any AI Agent)</div>
+        <div class="code-box">{{ public_url }}/mcp   (Header: Authorization: Bearer &lt;token&gt;)</div>
+      </div>
+      <div class="field">
+        <div class="field-label">OpenAPI REST Endpoint (Command Center / Scripts)</div>
+        <div class="code-box">{{ public_url }}/api/v1/summary   |   Swagger Docs: {{ public_url }}/docs</div>
+      </div>
+
+      <form method="post" action="/settings/tokens/create" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Agent / Client Name</label><input type="text" name="name" placeholder="ops-agent or command-center" required /></div>
+          <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Read-only fleet status & approval-gated patching" /></div>
+        </div>
+        <div class="field">
+          <div class="field-label">Allowed Scopes</div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;">
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:read" checked /> fleet:read</label>
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:scan" /> fleet:scan</label>
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:run" /> fleet:run</label>
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:breakglass" /> fleet:breakglass</label>
+          </div>
+        </div>
+        <div class="field">
+          <div class="field-label">Require Human Approval Before Executing</div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;">
+            <label class="check-label"><input type="checkbox" name="approval_scopes" value="fleet:run" checked /> fleet:run</label>
+            <label class="check-label"><input type="checkbox" name="approval_scopes" value="fleet:breakglass" checked /> fleet:breakglass</label>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Issue Scoped Token</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Human-in-the-Loop Approval Queue</h3></div>
+    <div class="card-body">
+      {% for a in approvals %}
+      <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>{{ a.token_name }} &rarr; {{ a.action }}</strong>
+          <span class="badge {% if a.status == 'pending' %}badge-warn{% elif a.status == 'executed' %}badge-ok{% else %}badge-muted{% endif %}">{{ a.status }}</span>
+        </div>
+        <div class="subtext mono" style="margin:6px 0;">{{ a.payload | tojson }}</div>
+        {% if a.status == 'pending' %}
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <form method="post" action="/settings/approvals/{{ a.id }}/decide">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="decision" value="approve" />
+            <button type="submit" class="btn btn-primary btn-sm">Approve &amp; Execute</button>
+          </form>
+          <form method="post" action="/settings/approvals/{{ a.id }}/decide">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="decision" value="reject" />
+            <button type="submit" class="btn btn-danger btn-sm">Reject</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+        <div class="subtext">No pending AI agent approval requests.</div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+{% if api_tokens %}
+<div class="card">
+  <div class="card-header"><h3 class="card-title">Issued API &amp; MCP Tokens</h3></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Approval Gates</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for t in api_tokens %}
+        <tr>
+          <td style="font-weight:600;">{{ t.name }}</td>
+          <td class="mono subtext">{{ t.token_prefix }}...</td>
+          <td class="mono subtext">{{ (t.scopes or [])|join(', ') }}</td>
+          <td class="mono subtext">{{ (t.approval_scopes or [])|join(', ') or 'none' }}</td>
+          <td><span class="badge {% if t.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if t.is_active else 'Revoked' }}</span></td>
+          <td style="text-align:right;">
+            {% if t.is_active %}
+            <form method="post" action="/settings/tokens/{{ t.id }}/revoke">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<!-- TAB 6: SYSTEM & AUDIT -->
+{% else %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Change Admin Password (Argon2id)</h3></div>
+    <form method="post" action="/settings/password" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="field"><label class="field-label">New Password (min 8 chars)</label><input type="password" name="new_password" minlength="8" required /></div>
+      <div class="field"><label class="field-label">Confirm Password</label><input type="password" name="confirm_password" minlength="8" required /></div>
+      <button type="submit" class="btn btn-primary btn-sm">Persist Password to DB</button>
+    </form>
+  </div>
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Database Backup</h3></div>
+    <div class="card-body">
+      <p class="subtext" style="margin-top:0;">Download a consistent online hot backup of the SQLite WAL database.</p>
+      <a href="/settings/backup" class="btn btn-primary btn-sm">Download SQLite .backup</a>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h3 class="card-title">Audit Log</h3></div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Summary</th></tr></thead>
+      <tbody>
+        {% for a in audit_rows %}
+        <tr>
+          <td class="mono subtext">{{ a.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+          <td>{{ a.actor }}</td>
+          <td><span class="badge badge-muted">{{ a.action }}</span></td>
+          <td class="mono subtext">{{ a.target }}</td>
+          <td class="subtext">{{ a.summary }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

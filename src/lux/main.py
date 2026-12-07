@@ -1,0 +1,100 @@
+"""FastAPI application entry point: mounts Web UI, REST API, Agent/Federation gateways, and MCP Portal."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.staticfiles import StaticFiles
+
+from lux import __version__
+from lux.api.agent_api import router as agent_api_router
+from lux.api.federation_api import router as federation_api_router
+from lux.api.v1 import router as api_v1_router
+from lux.config import Settings, get_settings
+from lux.db.models import Schedule
+from lux.db.session import create_engine_and_sessionmaker, init_db
+from lux.mcp.server import MCPBearerAuthMiddleware, build_mcp_server
+from lux.scheduler.cron import BackgroundScheduler
+from lux.web.deps import STATIC_DIR, build_runtime, ensure_initial_admin_password
+from lux.web.router_fleet import router as fleet_router
+from lux.web.router_jobs import router as jobs_router
+from lux.web.router_networks import router as networks_router
+from lux.web.router_settings import router as settings_router
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
+    cfg.ensure_directories()
+    engine, session_factory = create_engine_and_sessionmaker(cfg.database_url)
+    runtime = build_runtime(cfg, engine, session_factory)
+
+    async def _run_schedule(schedule_id: str) -> None:
+        async with session_factory() as session:
+            sched = await session.get(Schedule, schedule_id)
+            if not sched or not sched.is_enabled:
+                return
+            try:
+                await runtime.orchestrator.start_from_template(
+                    sched.job_template_id,
+                    target_selector=sched.target_selector or {},
+                    triggered_by=f"schedule:{sched.name}",
+                )
+            except Exception:
+                pass
+
+    runtime.scheduler = BackgroundScheduler(session_factory, cfg, runtime.vault, _run_schedule)
+
+    mcp_server = build_mcp_server(runtime)
+    mcp_http_app = mcp_server.http_app(path="/")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await init_db(engine)
+        async with session_factory() as session:
+            await ensure_initial_admin_password(session, cfg)
+        runtime.scheduler.start()
+        async with mcp_http_app.lifespan(mcp_http_app):
+            yield
+        await runtime.scheduler.stop()
+        await engine.dispose()
+
+    app = FastAPI(
+        title=f"{cfg.brand_name} Fleet Operations",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.state.runtime = runtime
+
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        # Strict air-gapped CSP for UI routes (allow OpenAPI docs assets if accessed)
+        if not request.url.path.startswith(("/docs", "/redoc")):
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",
+            )
+        return response
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.mount("/mcp", MCPBearerAuthMiddleware(mcp_http_app))
+
+    # API routers
+    app.include_router(api_v1_router)
+    app.include_router(agent_api_router)
+    app.include_router(federation_api_router)
+
+    # Web UI routers
+    app.include_router(fleet_router)
+    app.include_router(networks_router)
+    app.include_router(jobs_router)
+    app.include_router(settings_router)
+
+    return app
+
+
+app = create_app()

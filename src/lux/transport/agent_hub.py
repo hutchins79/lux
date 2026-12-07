@@ -1,0 +1,144 @@
+"""Server-side gateway for compiled lux-agent push check-ins and real-time SSE pull dispatch."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from lux.branding.service import BrandingConfig
+
+
+@dataclass
+class PendingAgentJob:
+    result_id: str
+    run_id: str
+    host_id: str
+    payload: dict[str, Any]
+    done_event: asyncio.Event = field(default_factory=asyncio.Event)
+    exit_code: int | None = None
+    rebooted: bool = False
+    stdout_chunks: list[str] = field(default_factory=list)
+    stderr_chunks: list[str] = field(default_factory=list)
+
+
+class AgentGateway:
+    """Tracks live SSE streams from compiled lux-agent clients and queues offline jobs."""
+
+    def __init__(self) -> None:
+        self._streams: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self._offline_queues: dict[str, list[dict[str, Any]]] = {}
+        self._active_jobs: dict[str, PendingAgentJob] = {}
+
+    def is_connected(self, host_id: str) -> bool:
+        return host_id in self._streams
+
+    def connected_host_ids(self) -> set[str]:
+        return set(self._streams.keys())
+
+    async def stream_events(self, host_id: str) -> AsyncIterator[str]:
+        """Async SSE stream held open by a connected compiled lux-agent."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._streams[host_id] = queue
+
+        # Flush any jobs queued while agent was offline
+        queued = self._offline_queues.pop(host_id, [])
+        for msg in queued:
+            await queue.put(msg)
+
+        try:
+            yield f"event: connected\ndata: {json.dumps({'host_id': host_id})}\n\n"
+            while True:
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    event_name = msg.get("event", "job")
+                    yield f"event: {event_name}\ndata: {json.dumps(msg)}\n\n"
+                except TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            if self._streams.get(host_id) is queue:
+                self._streams.pop(host_id, None)
+
+    async def dispatch_job(self, job: PendingAgentJob) -> bool:
+        """Dispatch a job immediately if the agent SSE stream is connected, else queue offline."""
+        self._active_jobs[job.result_id] = job
+        message = {"event": "job", **job.payload}
+        queue = self._streams.get(job.host_id)
+        if queue is not None:
+            await queue.put(message)
+            return True
+        self._offline_queues.setdefault(job.host_id, []).append(message)
+        return False
+
+    def pop_next_offline_job(self, host_id: str) -> dict[str, Any] | None:
+        """Fallback HTTP polling endpoint for proxies that block SSE streams."""
+        items = self._offline_queues.get(host_id)
+        if not items:
+            return None
+        msg = items.pop(0)
+        if not items:
+            self._offline_queues.pop(host_id, None)
+        return msg
+
+    def append_log(self, result_id: str, stream: str, chunk: str) -> None:
+        job = self._active_jobs.get(result_id)
+        if not job:
+            return
+        if stream == "stderr":
+            job.stderr_chunks.append(chunk)
+        else:
+            job.stdout_chunks.append(chunk)
+
+    def complete_job(self, result_id: str, exit_code: int, *, rebooted: bool = False) -> None:
+        job = self._active_jobs.get(result_id)
+        if not job:
+            return
+        job.exit_code = exit_code
+        job.rebooted = rebooted
+        job.done_event.set()
+
+    def get_active_job(self, result_id: str) -> PendingAgentJob | None:
+        return self._active_jobs.get(result_id)
+
+    def clear_job(self, result_id: str) -> None:
+        self._active_jobs.pop(result_id, None)
+
+
+def build_agent_install_windows(
+    public_url: str,
+    enrollment_token: str,
+    branding: BrandingConfig,
+) -> str:
+    """Generate a 1-liner PowerShell installer downloading the compiled Go agent from this Lux server."""
+    base = public_url.rstrip("/")
+    svc = branding.agent_service_name
+    disp = branding.agent_display_name.replace("'", "''")
+    return (
+        "$ErrorActionPreference='Stop'; "
+        f"$dir='C:\\Program Files\\{svc}'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
+        f"$bin=Join-Path $dir '{svc}.exe'; "
+        f"Invoke-WebRequest -Uri '{base}/downloads/lux-agent-windows-amd64.exe' -OutFile $bin; "
+        f"& $bin enroll --server '{base}' --token '{enrollment_token}' --service-name '{svc}' --display-name '{disp}'; "
+        f"& $bin install --service-name '{svc}' --display-name '{disp}'; "
+        f"Write-Host '{disp} enrolled and running.' -ForegroundColor Green"
+    )
+
+
+def build_agent_install_linux(
+    public_url: str,
+    enrollment_token: str,
+    branding: BrandingConfig,
+) -> str:
+    """Generate a 1-liner Bash installer downloading the compiled Go agent from this Lux server."""
+    base = public_url.rstrip("/")
+    svc = branding.agent_service_name
+    return (
+        "ARCH=$(uname -m); "
+        "case $ARCH in x86_64) GOARCH=amd64;; aarch64|arm64) GOARCH=arm64;; *) echo 'Unsupported arch'; exit 1;; esac; "
+        f"sudo curl -fsSL '{base}/downloads/lux-agent-linux-'$GOARCH -o /usr/local/bin/{svc} && "
+        f"sudo chmod +x /usr/local/bin/{svc} && "
+        f"sudo /usr/local/bin/{svc} enroll --server '{base}' --token '{enrollment_token}' --service-name '{svc}' && "
+        f"sudo /usr/local/bin/{svc} install --service-name '{svc}'"
+    )

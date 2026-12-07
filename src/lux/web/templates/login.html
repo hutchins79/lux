@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en" data-default-theme="{{ branding.theme_default }}" style="{{ branding.inline_css_vars() }}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in — {{ branding.brand_name }}</title>
+  {% if branding.favicon_url %}<link rel="icon" href="{{ branding.favicon_url }}" />{% endif %}
+  <script>
+    (function(){
+      var def = "{{ branding.theme_default }}";
+      var m = def;
+      try { m = localStorage.getItem("lux-theme-mode") || def; } catch(e) {}
+      var r = (m === "light" || m === "dark") ? m : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", r);
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/lux.css" />
+  {% if branding.custom_css_url %}<link rel="stylesheet" href="{{ branding.custom_css_url }}" />{% endif %}
+</head>
+<body>
+  <div class="login-wrap">
+    <div class="login-card">
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:20px;">
+        {% if branding.logo_light_url or branding.logo_dark_url %}
+          {% if branding.logo_light_url %}<img src="{{ branding.logo_light_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_dark_url %}logo-light-only{% endif %}" />{% endif %}
+          {% if branding.logo_dark_url %}<img src="{{ branding.logo_dark_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_light_url %}logo-dark-only{% endif %}" />{% endif %}
+        {% else %}
+          <div class="brand-mark">{{ branding.brand_name[:1]|upper }}</div>
+          <div>
+            <div class="brand-title" style="font-size:18px;">{{ branding.brand_name }}</div>
+            <div class="brand-sub">{{ branding.tagline }}</div>
+          </div>
+        {% endif %}
+      </div>
+
+      <h1 style="font-size:16px;font-weight:650;margin:0 0 14px;">{{ branding.login_headline }}</h1>
+
+      {% if error %}
+        <div class="flash flash-err" style="margin-bottom:14px;">{{ error }}</div>
+      {% endif %}
+
+      <form method="post" action="/login">
+        <div class="field">
+          <label class="field-label" for="password">Admin Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" autofocus required />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;padding:10px;">Sign in</button>
+      </form>
+
+      {% if branding.support_url %}
+        <div style="margin-top:16px;text-align:center;font-size:12px;color:var(--text-muted);">
+          <a href="{{ branding.support_url }}" target="_blank" rel="noopener">Support</a>
+        </div>
+      {% elif branding.footer_text %}
+        <div style="margin-top:16px;text-align:center;font-size:12px;color:var(--text-muted);">{{ branding.footer_text }}</div>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Schedules{% endblock %}
+{% block heading %}Cron Schedules &amp; Maintenance Windows{% endblock %}
+
+{% block content %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Active Schedules</h3></div>
+    {% if schedules %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name</th><th>Template</th><th>Cron</th><th>Next Run (UTC)</th><th style="text-align:right;">Actions</th></tr></thead>
+        <tbody>
+          {% for s in schedules %}
+          <tr>
+            <td style="font-weight:600;">{{ s.name }}</td>
+            <td class="subtext">{{ s.job_template.name if s.job_template else '—' }}</td>
+            <td class="mono subtext">{{ s.cron_expr }} ({{ s.timezone }})</td>
+            <td class="mono subtext">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</td>
+            <td style="text-align:right;white-space:nowrap;">
+              <form method="post" action="/schedules/{{ s.id }}/toggle" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-sm">{{ 'Pause' if s.is_enabled else 'Resume' }}</button>
+              </form>
+              <form method="post" action="/schedules/{{ s.id }}/delete" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">No cron schedules configured yet.</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Create Schedule</h3></div>
+    <form method="post" action="/schedules/create" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="field"><label class="field-label">Schedule Name</label><input type="text" name="name" placeholder="Weekly Sunday Patch Window" required /></div>
+      <div class="field">
+        <label class="field-label">Job Template</label>
+        <select name="job_template_id" required>
+          <option value="">— Create a Job Template first —</option>
+          {% for t in job_templates %}<option value="{{ t.id }}">{{ t.name }} ({{ t.job_type }})</option>{% endfor %}
+        </select>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">5-Field Cron Expression</label><input type="text" name="cron_expr" placeholder="0 3 * * 0" required /></div>
+        <div class="field"><label class="field-label">Timezone</label><input type="text" name="timezone" value="{{ default_tz }}" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Network Scope</label>
+          <select name="network_id">
+            <option value="">All Networks</option>
+            {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">OS Filter</label>
+          <select name="os_family"><option value="any">Any</option><option value="windows">Windows</option><option value="linux">Linux</option></select>
+        </div>
+        <div class="field"><label class="field-label">Tag Filter (optional)</label><input type="text" name="tag" placeholder="qbd" /></div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-sm">Save Schedule</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

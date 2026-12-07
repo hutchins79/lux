@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lux"
+version = "0.1.0"
+description = "Self-hosted, white-labelable hybrid SSH + compiled agent fleet inventory, OS patching, and deployment platform for Windows and Linux."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "fastmcp>=2.9.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20.0",
+    "alembic>=1.14.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "cryptography>=44.0.0",
+    "argon2-cffi>=23.1.0",
+    "httpx>=0.28.0",
+    "jinja2>=3.1.4",
+    "python-multipart>=0.0.17",
+    "itsdangerous>=2.2.0",
+    "aiosmtplib>=3.0.2",
+    "asyncssh>=2.17.0",
+    "croniter>=3.0.0",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+postgres = ["asyncpg>=0.30.0"]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+lux = "lux.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lux"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008", "E501"]

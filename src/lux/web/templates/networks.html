@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+{% block title %}Networks &amp; Agents{% endblock %}
+{% block heading %}Networks, Discovery &amp; Compiled Agents{% endblock %}
+
+{% block content %}
+{% if revealed and revealed.kind == 'enrollment' %}
+<div class="card" style="border-color:var(--accent);">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">Agent Enrollment Token Created: {{ revealed.label }}</h3>
+      <div class="card-subtitle">Shown once — copy the 1-line installer for Windows or Linux below.</div>
+    </div>
+    <span class="badge badge-warn">One-Time Secret</span>
+  </div>
+  <div class="card-body">
+    <div class="field">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+        <label class="field-label" style="margin:0;">Windows PowerShell (Run as Administrator)</label>
+        <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-win-cmd')">Copy PowerShell</button>
+      </div>
+      <div id="agent-win-cmd" class="code-box">{{ agent_install_win }}</div>
+    </div>
+    <div class="field" style="margin-bottom:0;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+        <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
+        <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-lnx-cmd')">Copy Bash</button>
+      </div>
+      <div id="agent-lnx-cmd" class="code-box">{{ agent_install_linux }}</div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- Discovered Hosts Inbox -->
+{% if discovered %}
+<div class="card" style="border-color:var(--info);">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">Discovered Hosts Inbox ({{ discovered|length }})</h3>
+      <div class="card-subtitle">Open SSH endpoints found during CIDR scans. Adopt to activate or ignore.</div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Address</th><th>Hostname</th><th>Network</th><th>Inferred OS</th><th>SSH Banner</th><th style="text-align:right;">Action</th></tr></thead>
+      <tbody>
+        {% for d in discovered %}
+        <tr>
+          <td class="mono">{{ d.address }}:{{ d.ssh_port }}</td>
+          <td style="font-weight:600;">{{ d.hostname }}</td>
+          <td>{{ d.network.name if d.network else '—' }}</td>
+          <td><span class="badge badge-muted">{{ d.os_family }}</span></td>
+          <td class="mono subtext">{{ d.ssh_banner or '—' }}</td>
+          <td style="text-align:right;white-space:nowrap;">
+            <form method="post" action="/hosts/{{ d.id }}/adopt" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-primary btn-sm">Adopt</button>
+            </form>
+            <form method="post" action="/hosts/{{ d.id }}/ignore" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-sm">Ignore</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<!-- Editable Networks / CIDR Ranges -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Editable Network Ranges (LAN / VPN)</h3>
+        <div class="card-subtitle">Add or edit CIDR ranges, jump hosts, and default SSH credentials.</div>
+      </div>
+    </div>
+    {% if networks %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Network</th><th>CIDRs</th><th>Default Cred</th><th style="text-align:right;">Actions</th></tr></thead>
+        <tbody>
+          {% for n in networks %}
+          <tr>
+            <td>
+              <div style="font-weight:650;">{{ n.name }}</div>
+              <div class="subtext">{{ n.description or '—' }}{% if n.jump_host %} &middot; Jump: <span class="mono">{{ n.jump_host }}</span>{% endif %}</div>
+            </td>
+            <td class="mono subtext">{{ (n.cidrs or [])|join(', ') or '—' }}</td>
+            <td class="subtext">{{ n.default_credential.name if n.default_credential else 'Global Default' }}</td>
+            <td style="text-align:right;white-space:nowrap;">
+              <form method="post" action="/networks/{{ n.id }}/scan" style="display:inline;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-sm btn-primary">Scan CIDRs</button>
+              </form>
+              <form method="post" action="/networks/{{ n.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete network {{ n.name }}?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">No networks defined yet. Add your LAN, VPN, or branch ranges on the right.</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Add / Update Network Range</h3></div>
+    <form method="post" action="/networks/save" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="form-row">
+        <div class="field"><label class="field-label">Network Name</label><input type="text" name="name" placeholder="HQ-LAN or VPN-Mesh" required /></div>
+        <div class="field"><label class="field-label">Default SSH Port</label><input type="number" name="default_ssh_port" value="22" /></div>
+      </div>
+      <div class="field">
+        <label class="field-label">CIDR Ranges (comma or newline separated)</label>
+        <textarea name="cidrs_text" rows="2" placeholder="192.0.2.0/24&#10;198.51.100.0/24"></textarea>
+      </div>
+      <div class="field">
+        <label class="field-label">Excluded CIDRs / IPs (optional)</label>
+        <input type="text" name="excluded_cidrs_text" placeholder="192.0.2.1/32, 192.0.2.200/29" />
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Default SSH Credential</label>
+          <select name="default_credential_id">
+            <option value="">— Use Global Default —</option>
+            {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }} ({{ c.kind }})</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">SSH Jump Host / Bastion (optional)</label>
+          <input type="text" name="jump_host" placeholder="bastion.example.net:22" />
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label">Jump Host Credential (optional)</label>
+        <select name="jump_credential_id">
+          <option value="">— None —</option>
+          {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Primary office workstations & servers" /></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <label class="check-label"><input type="checkbox" name="discovery_enabled" value="1" checked /> Enable TCP/22 discovery</label>
+        <button type="submit" class="btn btn-primary btn-sm">Save Network</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Compiled Hybrid Agent Enrollment & Proxmox VE -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Compiled Agent ({{ branding.agent_service_name }})</h3>
+        <div class="card-subtitle">Hybrid push/pull single binary for roaming laptops &amp; NAT'd endpoints.</div>
+      </div>
+      {% if available_binaries %}
+        <span class="badge badge-ok">{{ available_binaries|length }} binary ready</span>
+      {% else %}
+        <span class="badge badge-muted">Build via Docker / Go</span>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      <form method="post" action="/agents/enrollments/create" style="margin-bottom:16px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Enrollment Label</label><input type="text" name="label" placeholder="Roaming Laptops" required /></div>
+          <div class="field">
+            <label class="field-label">Assign Network</label>
+            <select name="network_id">
+              <option value="">— Optional —</option>
+              {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label class="field-label">Default Tags</label><input type="text" name="default_tags" placeholder="laptop, remote" /></div>
+          <div class="field"><label class="field-label">Expires (hours)</label><input type="number" name="expires_hours" value="168" /></div>
+          <div class="field"><label class="field-label">Max Uses</label><input type="number" name="max_uses" placeholder="unlimited" /></div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Generate Enrollment Token &amp; Installers</button>
+      </form>
+
+      {% if enrollments %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Label</th><th>Prefix</th><th>Uses</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            {% for e in enrollments %}
+            <tr>
+              <td style="font-weight:500;">{{ e.label }}</td>
+              <td class="mono subtext">{{ e.token_prefix }}...</td>
+              <td class="mono subtext">{{ e.use_count }}{% if e.max_uses %}/{{ e.max_uses }}{% endif %}</td>
+              <td><span class="badge {% if e.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if e.is_active else 'Revoked' }}</span></td>
+              <td style="text-align:right;">
+                {% if e.is_active %}
+                <form method="post" action="/agents/enrollments/{{ e.id }}/revoke">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Proxmox VE Hypervisors</h3>
+        <div class="card-subtitle">Automated pre-patch VM snapshots &amp; break-glass qm guest exec recovery.</div>
+      </div>
+    </div>
+    <div class="card-body">
+      <form method="post" action="/proxmox/add" style="margin-bottom:16px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Cluster / Node Name</label><input type="text" name="name" placeholder="pve-cluster" required /></div>
+          <div class="field"><label class="field-label">API URL</label><input type="url" name="api_url" placeholder="https://192.0.2.5:8006" required /></div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label class="field-label">Proxmox API Token Credential</label>
+            <select name="credential_id" required>
+              <option value="">— Add Proxmox token in Settings first —</option>
+              {% for c in proxmox_creds %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;">
+            <label class="check-label"><input type="checkbox" name="verify_tls" value="1" /> Verify TLS cert</label>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Add Proxmox Server</button>
+      </form>
+
+      {% if proxmox_servers %}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Server</th><th>Endpoint</th><th style="text-align:right;">Actions</th></tr></thead>
+          <tbody>
+            {% for p in proxmox_servers %}
+            <tr>
+              <td style="font-weight:600;">{{ p.name }}{% if p.last_error %}<div class="subtext" style="color:var(--danger);">{{ p.last_error[:80] }}</div>{% endif %}</td>
+              <td class="mono subtext">{{ p.api_url }}</td>
+              <td style="text-align:right;white-space:nowrap;">
+                <form method="post" action="/proxmox/{{ p.id }}/sync" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-sm">Sync VMs</button>
+                </form>
+                <form method="post" action="/proxmox/{{ p.id }}/delete" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Remove</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

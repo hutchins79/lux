@@ -1,0 +1,258 @@
+{% extends "base.html" %}
+{% block title %}{{ host.hostname }}{% endblock %}
+{% block heading %}{{ host.hostname }}{% endblock %}
+
+{% block topbar_actions %}
+  <form method="post" action="/hosts/{{ host.id }}/scan" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn btn-sm">Scan Inventory</button>
+  </form>
+  <form method="post" action="/hosts/{{ host.id }}/update" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    {% if host.proxmox_server_id %}<input type="hidden" name="snapshot_before_run" value="1" />{% endif %}
+    <button type="submit" class="btn btn-primary btn-sm">
+      {% if host.proxmox_server_id %}Snapshot &amp; Patch{% else %}Run OS Updates{% endif %}
+    </button>
+  </form>
+{% endblock %}
+
+{% block content %}
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">System Overview</h3>
+        <div class="card-subtitle mono">{{ host.address }}:{{ host.ssh_port }} &middot; {{ host.os_family|upper }} &middot; {{ host.transport_mode|upper }}</div>
+      </div>
+      {% if host.remote_instance %}
+        <span class="badge badge-info">Federated: {{ host.remote_instance.name }}</span>
+      {% elif host.credential %}
+        <span class="badge badge-warn">Override Cred: {{ host.credential.name }}</span>
+      {% elif host.network and host.network.default_credential_id %}
+        <span class="badge badge-muted">Network Cred</span>
+      {% else %}
+        <span class="badge badge-muted">Global Cred</span>
+      {% endif %}
+    </div>
+    <div class="card-body">
+      <p style="margin:0 0 10px;"><strong>OS:</strong> {{ host.os_version_summary or 'Not scanned yet' }}</p>
+      <p style="margin:0 0 10px;"><strong>Identity:</strong> {{ host.domain_or_workgroup or '—' }} &middot; <strong>Uptime:</strong> {{ host.uptime_seconds|human_uptime }}</p>
+      {% if snapshot and snapshot.hardware_info %}
+        <p style="margin:0 0 10px;"><strong>CPU:</strong> {{ snapshot.hardware_info.get('cpu_model', '—') }} ({{ snapshot.hardware_info.get('cpu_cores', 0) }} cores) &middot; <strong>RAM:</strong> {{ snapshot.hardware_info.get('ram_total_mb', 0) }} MB</p>
+        {% for d in snapshot.hardware_info.get('disks', []) %}
+          <div style="display:flex;align-items:center;justify-content:space-between;margin:6px 0;font-size:12.5px;">
+            <span class="mono">{{ d.mount }} {% if d.label %}({{ d.label }}){% endif %}</span>
+            <span>
+              <span class="meter"><span class="meter-fill {% if d.used_pct >= 90 %}danger{% elif d.used_pct >= 80 %}warn{% endif %}" style="width:{{ d.used_pct }}%;"></span></span>
+              <span class="mono">{{ d.free_gb }} GB free / {{ d.total_gb }} GB ({{ d.used_pct }}%)</span>
+            </span>
+          </div>
+        {% endfor %}
+      {% endif %}
+
+      {% if host.facts %}
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+        <div class="field-label">Custom Fact Probes</div>
+        {% for f in host.facts %}
+          <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);margin-bottom:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>{{ f.probe_slug|upper }}</strong>
+              <span class="badge {% if f.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ f.summary_badge }}</span>
+            </div>
+            <pre class="mono" style="margin:6px 0 0;font-size:11.5px;color:var(--text-secondary);white-space:pre-wrap;">{{ f.data | tojson(indent=2) }}</pre>
+          </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if host.ssh_host_key and not host.remote_instance_id %}
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <span class="subtext">TOFU SSH host key pinned</span>
+        <form method="post" action="/hosts/{{ host.id }}/repin-key">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="btn btn-sm">Clear &amp; Re-Pin Key</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Pending Updates & Proxmox Break-Glass -->
+  <div>
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">Pending Updates ({{ host.pending_updates_count }})</h3>
+        {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
+      </div>
+      <div class="card-body">
+        {% if snapshot and snapshot.pending_updates %}
+          {% for u in snapshot.pending_updates[:25] %}
+            <div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);font-size:13px;">
+              <span class="badge badge-muted mono">{{ u.id }}</span>
+              <span style="margin-left:6px;">{{ u.title }}</span>
+            </div>
+          {% endfor %}
+        {% else %}
+          <div class="subtext">Zero pending updates recorded on last scan.</div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if host.proxmox_server_id and not host.remote_instance_id %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Proxmox VE Break-Glass Recovery</h3>
+          <div class="card-subtitle mono">{{ host.proxmox_server.name }} &middot; {{ host.proxmox_node }}/vm/{{ host.proxmox_vmid }}</div>
+        </div>
+        <span class="badge badge-warn">qm guest exec</span>
+      </div>
+      <div class="card-body">
+        <p class="subtext" style="margin-top:0;">Out-of-band hypervisor recovery if TCP 22 or the compiled agent becomes unreachable.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          {% for act, lbl in [('restart_sshd', 'Restart OpenSSH'), ('allow_ssh_fw', 'Allow TCP 22 Firewall'), ('net_info', 'Inspect Network IPs')] %}
+          <form method="post" action="/hosts/{{ host.id }}/breakglass">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="action" value="{{ act }}" />
+            <button type="submit" class="btn btn-sm">{{ lbl }}</button>
+          </form>
+          {% endfor %}
+        </div>
+        <form method="post" action="/hosts/{{ host.id }}/breakglass" style="display:flex;gap:8px;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="action" value="custom" />
+          <input type="text" name="custom_command" placeholder="Emergency command via QEMU Guest Agent..." />
+          <button type="submit" class="btn btn-danger btn-sm">Execute</button>
+        </form>
+        {% if breakglass_output %}
+          <pre class="terminal" style="margin-top:12px;max-height:180px;">{{ breakglass_output }}</pre>
+        {% endif %}
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Installed Software -->
+<div class="card">
+  <div class="card-header">
+    <h3 class="card-title">Installed Software ({{ software|length }})</h3>
+    <form method="get" action="/hosts/{{ host.id }}" style="display:flex;gap:8px;">
+      <input type="text" name="sw_q" value="{{ sw_q }}" placeholder="Filter installed apps..." style="max-width:240px;" />
+      <button type="submit" class="btn btn-sm">Filter</button>
+    </form>
+  </div>
+  {% if software %}
+  <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
+    <table>
+      <thead><tr><th>Application</th><th>Version</th><th>Publisher</th></tr></thead>
+      <tbody>
+        {% for s in software %}
+        <tr>
+          <td style="font-weight:500;">{{ s.name }}</td>
+          <td class="mono subtext">{{ s.version or '—' }}</td>
+          <td class="subtext">{{ s.publisher or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <div class="card-body subtext">No installed software indexed yet. Run an inventory scan.</div>
+  {% endif %}
+</div>
+
+<!-- Recent Runs & Host Settings -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Recent Job History</h3></div>
+    {% if recent_results %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Job</th><th>Transport</th><th>Status</th><th>Credential</th></tr></thead>
+        <tbody>
+          {% for r in recent_results %}
+          <tr>
+            <td><a href="/runs/{{ r.job_run_id }}" class="host-link">{{ r.job_run.job_name if r.job_run else r.job_run_id[:8] }}</a></td>
+            <td class="subtext">{{ r.transport_used }}</td>
+            <td><span class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% else %}badge-warn{% endif %}">{{ r.status }}</span></td>
+            <td class="subtext">{{ r.credential_used or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">No jobs executed on this host yet.</div>
+    {% endif %}
+  </div>
+
+  {% if not host.remote_instance_id %}
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Host Configuration</h3></div>
+    <form method="post" action="/hosts/{{ host.id }}/edit" class="card-body">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <div class="form-row">
+        <div class="field"><label class="field-label">Address</label><input type="text" name="address" value="{{ host.address }}" required /></div>
+        <div class="field"><label class="field-label">SSH Port</label><input type="number" name="ssh_port" value="{{ host.ssh_port }}" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">OS Family</label>
+          <select name="os_family">
+            <option value="windows" {% if host.os_family == 'windows' %}selected{% endif %}>Windows</option>
+            <option value="linux" {% if host.os_family == 'linux' %}selected{% endif %}>Linux</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Transport</label>
+          <select name="transport_mode">
+            <option value="ssh" {% if host.transport_mode == 'ssh' %}selected{% endif %}>Agentless SSH</option>
+            <option value="hybrid" {% if host.transport_mode == 'hybrid' %}selected{% endif %}>Hybrid (Agent + SSH)</option>
+            <option value="agent" {% if host.transport_mode == 'agent' %}selected{% endif %}>Compiled Agent</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Network</label>
+          <select name="network_id">
+            <option value="">— None —</option>
+            {% for n in networks %}<option value="{{ n.id }}" {% if host.network_id == n.id %}selected{% endif %}>{{ n.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">Credential Override</label>
+          <select name="credential_id">
+            <option value="">— Inherit Network / Global —</option>
+            {% for c in credentials %}<option value="{{ c.id }}" {% if host.credential_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Proxmox Server</label>
+          <select name="proxmox_server_id">
+            <option value="">— None —</option>
+            {% for p in proxmox_servers %}<option value="{{ p.id }}" {% if host.proxmox_server_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field"><label class="field-label">Node</label><input type="text" name="proxmox_node" value="{{ host.proxmox_node or '' }}" /></div>
+        <div class="field"><label class="field-label">VMID</label><input type="text" name="proxmox_vmid" value="{{ host.proxmox_vmid or '' }}" /></div>
+      </div>
+      <div class="field"><label class="field-label">Tags</label><input type="text" name="tags" value="{{ (host.tags or [])|join(', ') }}" /></div>
+      <div class="field"><label class="field-label">Notes</label><textarea name="notes" rows="2">{{ host.notes }}</textarea></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+      </div>
+    </form>
+    <div style="padding:0 20px 18px;display:flex;justify-content:flex-end;">
+      <form method="post" action="/hosts/{{ host.id }}/delete" onsubmit="return confirm('Delete host {{ host.hostname }}?');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="btn btn-danger btn-sm">Delete Host</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
