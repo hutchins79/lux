@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="lux-bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191922"/>
+      <stop offset="100%" stop-color="#09090D"/>
+    </linearGradient>
+    <linearGradient id="lux-rim" x1="40" y1="40" x2="472" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE68A" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#F59E0B" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.06"/>
+    </linearGradient>
+    <radialGradient id="lux-glow" cx="50%" cy="50%" r="44%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#F59E0B" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#F59E0B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lux-beam-v" x1="256" y1="84" x2="256" y2="428" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF3C7"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <linearGradient id="lux-beam-h" x1="84" y1="256" x2="428" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="50%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#FEF3C7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Obsidian squircle container -->
+  <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#lux-bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="108" stroke="url(#lux-rim)" stroke-width="6"/>
+
+  <!-- Soft ambient beacon aura -->
+  <circle cx="256" cy="256" r="196" fill="url(#lux-glow)"/>
+
+  <!-- Subtle precision compass ring -->
+  <circle cx="256" cy="256" r="134" stroke="#F59E0B" stroke-opacity="0.18" stroke-width="4" stroke-dasharray="10 12"/>
+
+  <!-- Diagonal secondary facets -->
+  <path d="M256 154 L358 256 L256 358 L154 256 Z" fill="#F59E0B" fill-opacity="0.14" stroke="#FBBF24" stroke-opacity="0.45" stroke-width="3"/>
+
+  <!-- Primary 4-point radiant beacon star -->
+  <path d="M256 80 L294 218 L432 256 L294 294 L256 432 L218 294 L80 256 L218 218 Z" fill="url(#lux-beam-v)"/>
+  <path d="M256 122 L282 230 L390 256 L282 282 L256 390 L230 282 L122 256 L230 230 Z" fill="url(#lux-beam-h)" fill-opacity="0.65"/>
+
+  <!-- Crisp luminous diamond core -->
+  <path d="M256 210 L302 256 L256 302 L210 256 Z" fill="#FFFBEB"/>
+  <path d="M256 232 L280 256 L256 280 L232 256 Z" fill="#09090D"/>
+</svg>

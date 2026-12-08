@@ -1,4 +1,8 @@
-# Lux
+<p align="center">
+  <img src="src/lux/web/static/branding/lux-icon-192.png" alt="Lux" width="84" height="84" />
+</p>
+
+<h1 align="center">Lux</h1>
 
 **Self-hosted, white-labelable hybrid SSH + compiled agent fleet inventory, OS patching, and software deployment platform for Windows and Linux.**
 

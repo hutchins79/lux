@@ -99,6 +99,20 @@ async def logout(request: Request, csrf_token: str = Form(default="")):
     return resp
 
 
+@router.get("/favicon.ico")
+async def serve_favicon(request: Request):
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        branding = await load_branding(session, rt.settings)
+        if branding.favicon_file:
+            custom = (rt.settings.branding_dir / branding.favicon_file).resolve()
+            if custom.is_file():
+                return FileResponse(custom)
+    from lux.web.deps import STATIC_DIR
+
+    return FileResponse(STATIC_DIR / "branding" / "favicon.ico", media_type="image/x-icon")
+
+
 @router.get("/branding/assets/{filename}")
 async def serve_branding_asset(filename: str, request: Request):
     rt = get_runtime(request)

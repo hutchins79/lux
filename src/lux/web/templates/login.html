@@ -4,7 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Sign in — {{ branding.brand_name }}</title>
-  {% if branding.favicon_url %}<link rel="icon" href="{{ branding.favicon_url }}" />{% endif %}
+  {% if branding.favicon_url %}
+  <link rel="icon" href="{{ branding.favicon_url }}" />
+  {% else %}
+  <link rel="icon" type="image/svg+xml" href="/static/branding/favicon.svg" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <link rel="apple-touch-icon" href="/static/branding/apple-touch-icon.png" />
+  {% endif %}
   <script>
     (function(){
       var def = "{{ branding.theme_default }}";
@@ -25,7 +31,7 @@
           {% if branding.logo_light_url %}<img src="{{ branding.logo_light_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_dark_url %}logo-light-only{% endif %}" />{% endif %}
           {% if branding.logo_dark_url %}<img src="{{ branding.logo_dark_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_light_url %}logo-dark-only{% endif %}" />{% endif %}
         {% else %}
-          <div class="brand-mark">{{ branding.brand_name[:1]|upper }}</div>
+          <img src="/static/branding/lux-icon-192.png" alt="{{ branding.brand_name }}" style="width:42px;height:42px;border-radius:10px;flex-shrink:0;" />
           <div>
             <div class="brand-title" style="font-size:18px;">{{ branding.brand_name }}</div>
             <div class="brand-sub">{{ branding.tagline }}</div>

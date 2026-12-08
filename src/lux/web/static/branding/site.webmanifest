@@ -1,0 +1,19 @@
+{
+  "name": "Lux Fleet Operations",
+  "short_name": "Lux",
+  "icons": [
+    {
+      "src": "/static/branding/lux-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/branding/lux-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ],
+  "theme_color": "#09090b",
+  "background_color": "#09090b",
+  "display": "standalone"
+}
