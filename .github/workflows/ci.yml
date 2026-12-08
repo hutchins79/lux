@@ -51,7 +51,7 @@ jobs:
       - name: Read package version
         id: ver
         run: |
-          VER=$(python3 -c 'import re, pathlib; print(re.search(r"\"([^\"]+)\"", pathlib.Path("src/lux/__init__.py").read_text()).group(1))')
+          VER=$(python3 -c 'import re, pathlib; print(re.search(r"__version__\s*=\s*\"([^\"]+)\"", pathlib.Path("src/lux/__init__.py").read_text()).group(1))')
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
