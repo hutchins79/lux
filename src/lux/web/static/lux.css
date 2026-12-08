@@ -1093,3 +1093,62 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
   margin-bottom: 0;
   border-radius: 18px 18px 0 0;
 }
+
+
+/* ---- Mobile Collapsible Asset Inventory Rows ---- */
+.mobile-row-summary,
+.mobile-only-btn {
+  display: none;
+}
+
+.mobile-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.16s ease, background 0.14s ease, color 0.14s ease;
+}
+.mobile-expand-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+:root[data-viewport="phone"] .mobile-only-btn { display: inline-flex; }
+:root[data-viewport="phone"] .mobile-row-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+:root[data-viewport="phone"] table.mobile-collapsible tr.asset-row {
+  padding: 9px 12px;
+}
+:root[data-viewport="phone"] table.mobile-collapsible tr.asset-row td.cell-primary {
+  justify-content: space-between;
+  align-items: center;
+  padding: 2px 0;
+  margin-bottom: 0;
+  border-bottom: none;
+  cursor: pointer;
+}
+:root[data-viewport="phone"] table.mobile-collapsible tr.asset-row td:not(.cell-primary) {
+  display: none;
+}
+:root[data-viewport="phone"] table.mobile-collapsible tr.asset-row.is-expanded td.cell-primary {
+  padding-bottom: 8px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+:root[data-viewport="phone"] table.mobile-collapsible tr.asset-row.is-expanded td:not(.cell-primary):not(.cell-select) {
+  display: flex;
+}
+:root[data-viewport="phone"] table.mobile-collapsible tr.asset-row.is-expanded .mobile-expand-btn {
+  transform: rotate(90deg);
+  color: var(--accent);
+  border-color: rgba(var(--accent-rgb), 0.4);
+}

@@ -351,4 +351,30 @@
     const inp = document.getElementById(targetId);
     if (inp) inp.value = expr;
   };
+
+  // ---- Mobile Collapsible Asset Inventory Rows ----
+  window.luxToggleAssetRow = function (btnOrEl) {
+    const row = btnOrEl.closest("tr.asset-row");
+    if (!row) return;
+    const expanded = row.classList.toggle("is-expanded");
+    const btn = row.querySelector(".mobile-expand-btn");
+    if (btn) btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  };
+
+  window.luxHandleAssetRowClick = function (event, td) {
+    if (document.documentElement.getAttribute("data-viewport") !== "phone") return;
+    if (event.target.closest("a, button, input, select, form")) return;
+    window.luxToggleAssetRow(td);
+  };
+
+  window.luxToggleAllAssetRows = function (btn) {
+    const expand = btn.getAttribute("data-expanded") !== "1";
+    document.querySelectorAll("table.mobile-collapsible tr.asset-row").forEach((row) => {
+      row.classList.toggle("is-expanded", expand);
+      const b = row.querySelector(".mobile-expand-btn");
+      if (b) b.setAttribute("aria-expanded", expand ? "true" : "false");
+    });
+    btn.setAttribute("data-expanded", expand ? "1" : "0");
+    btn.textContent = expand ? "Collapse All" : "Expand All";
+  };
 })();

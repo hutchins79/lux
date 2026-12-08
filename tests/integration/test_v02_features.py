@@ -432,6 +432,8 @@ async def test_responsive_display_switcher_and_decluttered_workspaces(tmp_path: 
             assert f'data-set-display="{mode}"' in dash.text
         assert "mobile-bottom-nav" in dash.text
         assert "luxOpenDrawer()" in dash.text
+        assert "luxToggleAllAssetRows" in (await client.get("/static/lux.js")).text
+        assert "mobile-collapsible" in (await client.get("/static/lux.css")).text
 
         # Decluttered tabbed pages & modals
         jobs = await client.get("/jobs")

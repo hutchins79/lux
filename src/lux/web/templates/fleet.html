@@ -147,13 +147,16 @@
       {% if filter_q or filter_os != 'all' or filter_attention == '1' or filter_tag %}
         <a href="/?instance={{ filter_instance }}" class="btn btn-ghost btn-sm">Reset</a>
       {% endif %}
+      {% if hosts %}
+        <button type="button" class="btn btn-ghost btn-sm mobile-only-btn" data-expanded="0" onclick="luxToggleAllAssetRows(this)">Expand All</button>
+      {% endif %}
     </form>
   </div>
 
   {% if hosts %}
   {% set next_ord = 'desc' if sort_order == 'asc' else 'asc' %}
   <div class="table-wrap">
-    <table class="responsive-table">
+    <table class="responsive-table mobile-collapsible">
       <thead>
         <tr>
           {% if user_role in ('admin', 'operator') %}
@@ -170,18 +173,32 @@
       </thead>
       <tbody>
         {% for h in hosts %}
-        <tr>
+        <tr class="asset-row">
           {% if user_role in ('admin', 'operator') %}
           <td class="cell-select"><input type="checkbox" class="host-select-cb" form="bulk-action-form" name="host_ids" value="{{ h.id }}" onchange="luxUpdateBulkBar()" aria-label="Select {{ h.hostname }}" /></td>
           {% endif %}
-          <td class="cell-primary">
-            <div style="display:flex;align-items:center;gap:9px;">
+          <td class="cell-primary" onclick="luxHandleAssetRowClick(event, this)">
+            <div style="display:flex;align-items:center;gap:9px;min-width:0;">
               <span class="dot {% if h.status == 'offline' %}dot-danger{% elif h.reboot_required %}dot-warn{% else %}dot-ok{% endif %}"></span>
-              <div>
+              <div style="min-width:0;">
                 <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
                 {% if h.maintenance_mode %}<span class="badge badge-muted" style="margin-left:4px;">Maint</span>{% endif %}
-                <div class="subtext mono">{{ h.address }}{% if h.asset_tag %} &middot; {{ h.asset_tag }}{% elif h.domain_or_workgroup %} &middot; {{ h.domain_or_workgroup }}{% endif %}</div>
+                <div class="subtext mono truncate">{{ h.address }}{% if h.asset_tag %} &middot; {{ h.asset_tag }}{% elif h.domain_or_workgroup %} &middot; {{ h.domain_or_workgroup }}{% endif %}</div>
               </div>
+            </div>
+            <div class="mobile-row-summary">
+              {% if h.status == 'offline' %}
+                <span class="badge badge-danger">Offline</span>
+              {% elif h.reboot_required %}
+                <span class="badge badge-danger">Reboot</span>
+              {% elif h.pending_updates_count > 0 %}
+                <span class="badge badge-warn">{{ h.pending_updates_count }} upd</span>
+              {% else %}
+                <span class="badge badge-ok">OK</span>
+              {% endif %}
+              <button type="button" class="mobile-expand-btn" aria-expanded="false" aria-label="Toggle {{ h.hostname }} details" onclick="luxToggleAssetRow(this)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 6 15 12 9 18"/></svg>
+              </button>
             </div>
           </td>
           <td data-label="Site">
