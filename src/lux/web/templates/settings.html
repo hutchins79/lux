@@ -1,364 +1,405 @@
 {% extends "base.html" %}
 {% block title %}Settings{% endblock %}
-{% block heading %}Settings &amp; Configuration{% endblock %}
+{% block heading %}Settings{% endblock %}
 
 {% block content %}
-<div class="tabs">
-  <a href="/settings?tab=appearance" class="tab {% if active_tab == 'appearance' %}active{% endif %}">Appearance</a>
-  <a href="/settings?tab=instances" class="tab {% if active_tab == 'instances' %}active{% endif %}">Instances &amp; Federation</a>
-  <a href="/settings?tab=credentials" class="tab {% if active_tab == 'credentials' %}active{% endif %}">Credentials &amp; SSH Keys</a>
-  <a href="/settings?tab=alerts" class="tab {% if active_tab == 'alerts' %}active{% endif %}">Alerts</a>
-  <a href="/settings?tab=probes" class="tab {% if active_tab == 'probes' %}active{% endif %}">Custom Probes</a>
-  <a href="/settings?tab=ai" class="tab {% if active_tab == 'ai' %}active{% endif %}">
-    AI Agent Portal &amp; API {% if pending_approvals_count %}<span class="nav-badge" style="margin-left:5px;">{{ pending_approvals_count }}</span>{% endif %}
-  </a>
-  <a href="/settings?tab=system" class="tab {% if active_tab == 'system' %}active{% endif %}">Users &amp; System</a>
-</div>
-
-{% if revealed %}
-<div class="card" style="border-color:var(--accent);">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">One-Time Secret Generated: {{ revealed.label }}</h3>
-      <div class="card-subtitle">Copy and store this now — it will never be displayed again.</div>
+<div class="settings-shell">
+  <!-- Grouped Settings Navigation Rail -->
+  <nav class="settings-nav" aria-label="Settings sections">
+    <div class="settings-nav-group">
+      <div class="settings-nav-heading">Workspace</div>
+      <a href="/settings?tab=appearance" class="settings-nav-link {% if active_tab == 'appearance' %}active{% endif %}">Appearance</a>
+      <a href="/settings?tab=instances" class="settings-nav-link {% if active_tab == 'instances' %}active{% endif %}">
+        <span>Instances</span>
+        {% if instances %}<span class="subtext mono">{{ instances|length }}</span>{% endif %}
+      </a>
     </div>
-    <button type="button" class="btn btn-sm btn-primary" onclick="luxCopy(this, 'revealed-secret')">Copy Token</button>
-  </div>
-  <div class="card-body">
-    <div id="revealed-secret" class="code-box">{{ revealed.token }}</div>
-    {% if revealed.hub_url %}
-    <div style="margin-top:12px;">
-      <div class="field-label">Remote Spoke Push Endpoint (zero-inbound-port relay)</div>
-      <div class="code-box">POST {{ revealed.hub_url }}  (Authorization: Bearer &lt;token&gt;)</div>
+
+    <div class="settings-nav-group">
+      <div class="settings-nav-heading">Automation &amp; Access</div>
+      <a href="/settings?tab=credentials" class="settings-nav-link {% if active_tab == 'credentials' %}active{% endif %}">
+        <span>Credentials</span>
+        {% if credentials %}<span class="subtext mono">{{ credentials|length }}</span>{% endif %}
+      </a>
+      <a href="/settings?tab=probes" class="settings-nav-link {% if active_tab == 'probes' %}active{% endif %}">
+        <span>Custom Probes</span>
+        {% if custom_probes %}<span class="subtext mono">{{ custom_probes|length }}</span>{% endif %}
+      </a>
+      <a href="/settings?tab=alerts" class="settings-nav-link {% if active_tab == 'alerts' %}active{% endif %}">
+        <span>Alerts</span>
+        {% if alert_rows %}<span class="subtext mono">{{ alert_rows|length }}</span>{% endif %}
+      </a>
+      <a href="/settings?tab=ai" class="settings-nav-link {% if active_tab == 'ai' %}active{% endif %}">
+        <span>AI &amp; API</span>
+        {% if pending_approvals_count %}<span class="nav-badge">{{ pending_approvals_count }}</span>{% endif %}
+      </a>
+    </div>
+
+    <div class="settings-nav-group">
+      <div class="settings-nav-heading">Administration</div>
+      <a href="/settings?tab=users" class="settings-nav-link {% if active_tab == 'users' %}active{% endif %}">
+        <span>Users &amp; RBAC</span>
+        {% if users %}<span class="subtext mono">{{ users|length }}</span>{% endif %}
+      </a>
+      <a href="/settings?tab=system" class="settings-nav-link {% if active_tab == 'system' %}active{% endif %}">System &amp; Audit</a>
+    </div>
+  </nav>
+
+  <div class="settings-content">
+    {% if revealed %}
+    <div class="card" style="border-color:var(--accent);">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">One-Time Secret Generated: {{ revealed.label }}</h3>
+          <div class="card-subtitle">Copy and store this now — it will never be displayed again.</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" onclick="luxCopy(this, 'revealed-secret')">Copy Token</button>
+      </div>
+      <div class="card-body">
+        <div id="revealed-secret" class="code-box">{{ revealed.token }}</div>
+        {% if revealed.hub_url %}
+        <div style="margin-top:12px;">
+          <div class="field-label">Remote Spoke Push Endpoint (zero-inbound-port relay)</div>
+          <div class="code-box">POST {{ revealed.hub_url }}  (Authorization: Bearer &lt;token&gt;)</div>
+        </div>
+        {% endif %}
+      </div>
     </div>
     {% endif %}
-  </div>
-</div>
-{% endif %}
 
-<!-- TAB 1: APPEARANCE -->
-{% if active_tab == 'appearance' %}
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">Appearance &amp; Theme</h3>
-        <div class="card-subtitle">Customize product name, tagline, theme palette, and compiled agent naming.</div>
-      </div>
-    </div>
-    <form method="post" action="/settings/appearance" class="card-body">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <input type="hidden" id="branding_theme_preset" name="theme_preset" value="{{ branding.theme_preset }}" />
-      <div class="form-row">
-        <div class="field"><label class="field-label">Product Name</label><input type="text" name="brand_name" value="{{ branding.brand_name }}" required /></div>
-        <div class="field"><label class="field-label">Tagline</label><input type="text" name="tagline" value="{{ branding.tagline }}" /></div>
-      </div>
-      <div class="form-row">
-        <div class="field"><label class="field-label">This Instance Name (for Federation)</label><input type="text" name="instance_name" value="{{ branding.instance_name }}" required /></div>
-        <div class="field"><label class="field-label">Login Screen Headline</label><input type="text" name="login_headline" value="{{ branding.login_headline }}" /></div>
-      </div>
-      <div class="form-row">
-        <div class="field"><label class="field-label">Custom Footer Text</label><input type="text" name="footer_text" value="{{ branding.footer_text }}" placeholder="© 2026 Your Organization" /></div>
-        <div class="field"><label class="field-label">Support Link (optional)</label><input type="url" name="support_url" value="{{ branding.support_url }}" placeholder="https://support.example.com" /></div>
-      </div>
-      <div class="form-row">
-        <div class="field"><label class="field-label">Compiled Agent Service Name</label><input type="text" name="agent_service_name" value="{{ branding.agent_service_name }}" /></div>
-        <div class="field"><label class="field-label">Compiled Agent Display Name</label><input type="text" name="agent_display_name" value="{{ branding.agent_display_name }}" /></div>
-      </div>
-
-      <div class="field">
-        <label class="field-label">Curated Accent Presets</label>
-        <div class="preset-grid">
-          {% for key, p in theme_presets.items() %}
-          <button type="button" class="preset-swatch" onclick="luxApplyPreset('{{ key }}', '{{ p.accent }}')">
-            <span class="preset-dot" style="background:{{ p.accent }};"></span> {{ p.label }}
-          </button>
-          {% endfor %}
+    <!-- SECTION: APPEARANCE -->
+    {% if active_tab == 'appearance' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Appearance &amp; Theme</h3>
+          <div class="card-subtitle">Customize product name, tagline, accent palette, and compiled agent naming.</div>
         </div>
       </div>
-
-      <div class="form-row">
-        <div class="field">
-          <label class="field-label">Accent Color (Hex)</label>
-          <input type="text" id="branding_accent_color" name="accent_color" value="{{ branding.accent_color }}" pattern="#[0-9a-fA-F]{6}" />
-        </div>
-        <div class="field">
-          <label class="field-label">Default Theme Mode</label>
-          <select name="theme_default">
-            <option value="system" {% if branding.theme_default == 'system' %}selected{% endif %}>System Auto</option>
-            <option value="light" {% if branding.theme_default == 'light' %}selected{% endif %}>Light</option>
-            <option value="dark" {% if branding.theme_default == 'dark' %}selected{% endif %}>Dark</option>
-          </select>
-        </div>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
-        <label class="check-label"><input type="checkbox" name="hide_powered_by" value="1" {% if branding.hide_powered_by %}checked{% endif %} /> Hide "Powered by Lux" badge</label>
-        <button type="submit" class="btn btn-primary">Save Appearance</button>
-      </div>
-    </form>
-  </div>
-
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">Logos, Favicon &amp; Custom CSS</h3>
-        <div class="card-subtitle">Upload custom Light &amp; Dark mode logos or an override stylesheet.</div>
-      </div>
-    </div>
-    <div class="card-body">
-      {% for slot, label, current in [
-        ('logo_light', 'Light Mode Logo (SVG/PNG)', branding.logo_light_file),
-        ('logo_dark', 'Dark Mode Logo (SVG/PNG)', branding.logo_dark_file),
-        ('favicon', 'Browser Favicon (SVG/PNG/ICO)', branding.favicon_file),
-        ('custom_css', 'Custom Override Stylesheet (.css)', 'custom.css' if branding.has_custom_css else '')
-      ] %}
-      <form method="post" action="/settings/appearance/asset" enctype="multipart/form-data" style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">
+      <form method="post" action="/settings/appearance" class="card-body">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <input type="hidden" name="slot" value="{{ slot }}" />
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-          <label class="field-label" style="margin:0;">{{ label }}</label>
-          {% if current %}<span class="badge badge-ok">{{ current }}</span>{% else %}<span class="subtext">Default</span>{% endif %}
+        <input type="hidden" id="branding_theme_preset" name="theme_preset" value="{{ branding.theme_preset }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Product Name</label><input type="text" name="brand_name" value="{{ branding.brand_name }}" required /></div>
+          <div class="field"><label class="field-label">Tagline</label><input type="text" name="tagline" value="{{ branding.tagline }}" /></div>
+          <div class="field"><label class="field-label">Instance Name</label><input type="text" name="instance_name" value="{{ branding.instance_name }}" required /></div>
         </div>
-        <div style="display:flex;gap:8px;">
-          <input type="file" name="file" required />
-          <button type="submit" class="btn btn-sm">Upload</button>
+        <div class="form-row">
+          <div class="field"><label class="field-label">Login Headline</label><input type="text" name="login_headline" value="{{ branding.login_headline }}" /></div>
+          <div class="field"><label class="field-label">Footer Text</label><input type="text" name="footer_text" value="{{ branding.footer_text }}" placeholder="© 2026 Your Organization" /></div>
+          <div class="field"><label class="field-label">Support Link (optional)</label><input type="url" name="support_url" value="{{ branding.support_url }}" placeholder="https://support.example.com" /></div>
+        </div>
+        <div class="form-row">
+          <div class="field"><label class="field-label">Agent Service Name</label><input type="text" name="agent_service_name" value="{{ branding.agent_service_name }}" /></div>
+          <div class="field"><label class="field-label">Agent Display Name</label><input type="text" name="agent_display_name" value="{{ branding.agent_display_name }}" /></div>
+        </div>
+
+        <div class="field">
+          <label class="field-label">Accent Presets</label>
+          <div class="preset-grid">
+            {% for key, p in theme_presets.items() %}
+            <button type="button" class="preset-swatch" onclick="luxApplyPreset('{{ key }}', '{{ p.accent }}')">
+              <span class="preset-dot" style="background:{{ p.accent }};"></span> {{ p.label }}
+            </button>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="field">
+            <label class="field-label">Accent Color (Hex)</label>
+            <input type="text" id="branding_accent_color" name="accent_color" value="{{ branding.accent_color }}" pattern="#[0-9a-fA-F]{6}" />
+          </div>
+          <div class="field">
+            <label class="field-label">Default Theme</label>
+            <select name="theme_default">
+              <option value="system" {% if branding.theme_default == 'system' %}selected{% endif %}>System Auto</option>
+              <option value="light" {% if branding.theme_default == 'light' %}selected{% endif %}>Light</option>
+              <option value="dark" {% if branding.theme_default == 'dark' %}selected{% endif %}>Dark</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:6px;">
+          <label class="check-label"><input type="checkbox" name="hide_powered_by" value="1" {% if branding.hide_powered_by %}checked{% endif %} /> Hide "Powered by Lux" badge</label>
+          <button type="submit" class="btn btn-primary btn-sm">Save Appearance</button>
         </div>
       </form>
-      {% endfor %}
     </div>
-  </div>
-</div>
 
-<!-- TAB 2: MULTI-INSTANCE FEDERATION -->
-{% elif active_tab == 'instances' %}
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">Linked Remote Instances</h3>
-        <div class="card-subtitle">Combine Work LAN, Branch, and Home installs into this single dashboard.</div>
-      </div>
-    </div>
-    {% if instances %}
-    <div class="table-wrap">
-      <table class="responsive-table">
-        <thead><tr><th>Instance</th><th>Mode</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
-        <tbody>
-          {% for i in instances %}
-          <tr>
-            <td class="cell-primary">
-              <span class="badge" style="background:rgba(59,130,246,0.14);color:{{ i.badge_color }};">{{ i.name }}</span>
-              <div class="subtext mono">{{ i.base_url or 'Outbound Spoke Relay' }}</div>
-              {% if i.last_error %}<div class="subtext" style="color:var(--danger);">{{ i.last_error[:90] }}</div>{% endif %}
-            </td>
-            <td data-label="Mode" class="subtext">{{ i.mode }}</td>
-            <td data-label="Status"><span class="badge {% if i.status == 'online' %}badge-ok{% elif i.status == 'offline' %}badge-danger{% else %}badge-muted{% endif %}">{{ i.status }}</span></td>
-            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
-              {% if i.mode == 'direct_pull' %}
-              <form method="post" action="/settings/instances/{{ i.id }}/sync" style="display:inline;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <button type="submit" class="btn btn-sm btn-primary">Sync Now</button>
-              </form>
-              {% endif %}
-              <form method="post" action="/settings/instances/{{ i.id }}/delete" style="display:inline;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <button type="submit" class="btn btn-danger btn-sm">Unlink</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-      <div class="card-body subtext">No remote instances linked yet. Add a Work LAN or remote installation on the right.</div>
-    {% endif %}
-  </div>
-
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Link Another {{ branding.brand_name }} Instance</h3></div>
-    <form method="post" action="/settings/instances/add" class="card-body">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <div class="form-row">
-        <div class="field"><label class="field-label">Display Name</label><input type="text" name="name" placeholder="Work LAN" required /></div>
-        <div class="field"><label class="field-label">Badge Color</label><input type="text" name="badge_color" value="#3b82f6" /></div>
-      </div>
-      <div class="field">
-        <label class="field-label">Federation Mode</label>
-        <select name="mode">
-          <option value="direct_pull">Direct Pull (This Hub polls remote URL over VPN/HTTPS)</option>
-          <option value="spoke_relay">Outbound Spoke Relay (Remote site pushes here — zero inbound firewall ports)</option>
-        </select>
-      </div>
-      <div class="field"><label class="field-label">Remote Instance Base URL (Direct Pull only)</label><input type="url" name="base_url" placeholder="https://work-assets.example.net" /></div>
-      <div class="field"><label class="field-label">Remote API / Federation Token (Direct Pull only)</label><input type="password" name="remote_token" placeholder="lux_..." /></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <label class="check-label"><input type="checkbox" name="verify_tls" value="1" checked /> Verify TLS</label>
-        <button type="submit" class="btn btn-primary btn-sm">Link Instance</button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- Outbound Spoke Relay Pusher (Push THIS instance to a remote Hub) -->
-<div class="card">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">Push This Instance to a Hub (Outbound Spoke Relay)</h3>
-      <div class="card-subtitle">Automatically push this site's fleet snapshot to a primary Hub over outbound HTTPS (zero inbound firewall ports).</div>
-    </div>
-    {% if spoke_cfg.enabled %}
-    <form method="post" action="/settings/spoke/push-now" style="display:inline;">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <button type="submit" class="btn btn-sm btn-primary">Push Snapshot Now</button>
-    </form>
-    {% endif %}
-  </div>
-  <form method="post" action="/settings/spoke/save" class="card-body">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <div class="form-row">
-      <div class="field"><label class="field-label">Primary Hub URL</label><input type="url" name="hub_url" value="{{ spoke_cfg.hub_url }}" placeholder="https://hub.example.net" /></div>
-      <div class="field"><label class="field-label">Spoke Federation Token (from Hub)</label><input type="password" name="spoke_token" placeholder="{% if spoke_cfg.has_token %}•••••••• (leave blank to keep){% else %}lux_fed_...{% endif %}" /></div>
-    </div>
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-      <div style="display:flex;gap:14px;flex-wrap:wrap;">
-        <label class="check-label"><input type="checkbox" name="spoke_enabled" value="1" {% if spoke_cfg.enabled %}checked{% endif %} /> Enable automatic push every ~2.5 min</label>
-        <label class="check-label"><input type="checkbox" name="verify_tls" value="1" {% if spoke_cfg.verify_tls %}checked{% endif %} /> Verify Hub TLS</label>
-      </div>
-      <button type="submit" class="btn btn-primary btn-sm">Save Spoke Relay</button>
-    </div>
-    {% if spoke_cfg.last_push_at or spoke_cfg.last_error %}
-    <div class="subtext mono" style="margin-top:10px;">
-      {% if spoke_cfg.last_push_at %}Last push: {{ spoke_cfg.last_push_at }}{% endif %}
-      {% if spoke_cfg.last_error %}<span style="color:var(--danger);margin-left:10px;">Error: {{ spoke_cfg.last_error }}</span>{% endif %}
-    </div>
-    {% endif %}
-  </form>
-</div>
-
-<!-- TAB 3: CREDENTIALS & COLLAPSIBLE SSH KEYS -->
-{% elif active_tab == 'credentials' %}
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">1-Click Ed25519 SSH Key Generator</h3>
-        <div class="card-subtitle">Generates an AES-256-GCM encrypted keypair + copyable Windows/Linux bootstrap scripts.</div>
-      </div>
-    </div>
-    <form method="post" action="/settings/credentials/generate-ssh" class="card-body">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <div class="form-row">
-        <div class="field"><label class="field-label">Key Name</label><input type="text" name="name" placeholder="assets-ed25519" required /></div>
-        <div class="field"><label class="field-label">SSH Username</label><input type="text" name="username" value="Administrator" required /></div>
-      </div>
-      <button type="submit" class="btn btn-primary btn-sm">Generate Ed25519 Keypair</button>
-    </form>
-  </div>
-
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Global Default Credentials (Tier 3)</h3></div>
-    <form method="post" action="/settings/credentials/defaults" class="card-body">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <div class="form-row">
-        <div class="field">
-          <label class="field-label">Global Windows Default</label>
-          <select name="default_windows_cred">
-            <option value="">— None —</option>
-            {% for c in credentials if c.kind in ('ssh_key','ssh_password') %}<option value="{{ c.id }}" {% if default_windows_cred == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
-          </select>
-        </div>
-        <div class="field">
-          <label class="field-label">Global Linux Default</label>
-          <select name="default_linux_cred">
-            <option value="">— None —</option>
-            {% for c in credentials if c.kind in ('ssh_key','ssh_password') %}<option value="{{ c.id }}" {% if default_linux_cred == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
-          </select>
-        </div>
-      </div>
-      <button type="submit" class="btn btn-primary btn-sm">Save Global Defaults</button>
-    </form>
-  </div>
-</div>
-
-<div class="card">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">Encrypted Vault Entries ({{ credentials|length }})</h3>
-      <div class="card-subtitle">Click any entry to expand onboarding scripts and key details.</div>
-    </div>
-  </div>
-  <div class="card-body">
-    {% for c in credentials %}
     <details class="cred-accordion">
       <summary>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+        <div style="display:flex;align-items:center;gap:10px;">
           <span class="cred-chevron">&#9654;</span>
-          <strong>{{ c.name }}</strong>
-          <span class="badge badge-muted">{{ c.kind }}</span>
-          {% if c.username %}<span class="subtext mono">user={{ c.username }}</span>{% endif %}
-          {% if c.key_fingerprint %}<span class="subtext mono">{{ c.key_fingerprint }}</span>{% endif %}
+          <strong>Logos, Favicon &amp; Custom CSS</strong>
+          <span class="subtext">Upload custom light/dark logos, favicon, or stylesheet</span>
         </div>
         <span class="subtext">Expand</span>
       </summary>
       <div class="cred-body">
-        {% if onboarding_scripts.get(c.id) %}
-        <div class="grid-2" style="margin-bottom:12px;">
-          <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-              <span class="field-label" style="margin:0;">Windows 11 24H2/25H2 OpenSSH 1-Liner (Admin PowerShell)</span>
-              <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'win-ssh-{{ c.id }}')">Copy</button>
-            </div>
-            <div id="win-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows }}</div>
+        {% for slot, label, current in [
+          ('logo_light', 'Light Mode Logo (SVG/PNG)', branding.logo_light_file),
+          ('logo_dark', 'Dark Mode Logo (SVG/PNG)', branding.logo_dark_file),
+          ('favicon', 'Browser Favicon (SVG/PNG/ICO)', branding.favicon_file),
+          ('custom_css', 'Custom Override Stylesheet (.css)', 'custom.css' if branding.has_custom_css else '')
+        ] %}
+        <form method="post" action="/settings/appearance/asset" enctype="multipart/form-data" style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="slot" value="{{ slot }}" />
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <label class="field-label" style="margin:0;">{{ label }}</label>
+            {% if current %}<span class="badge badge-ok">{{ current }}</span>{% else %}<span class="subtext">Default</span>{% endif %}
           </div>
-          <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-              <span class="field-label" style="margin:0;">Linux OpenSSH 1-Liner (Bash)</span>
-              <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
-            </div>
-            <div id="lnx-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux }}</div>
+          <div style="display:flex;gap:8px;">
+            <input type="file" name="file" required />
+            <button type="submit" class="btn btn-sm">Upload</button>
           </div>
-        </div>
-        {% else %}
-          <p class="subtext" style="margin:0 0 12px;">Secret payload stored encrypted with AES-256-GCM.{% if c.description %} {{ c.description }}{% endif %}</p>
-        {% endif %}
-        <details style="margin-bottom:10px;">
-          <summary class="subtext" style="cursor:pointer;">Edit Credential Metadata / Rotate Secret</summary>
-          <form method="post" action="/settings/credentials/{{ c.id }}/edit" style="margin-top:8px;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <div class="form-row">
-              <div class="field"><label class="field-label">Name</label><input type="text" name="name" value="{{ c.name }}" required /></div>
-              <div class="field"><label class="field-label">Username</label><input type="text" name="username" value="{{ c.username or '' }}" /></div>
-              <div class="field"><label class="field-label">Description</label><input type="text" name="description" value="{{ c.description or '' }}" /></div>
-            </div>
-            <div class="form-row">
-              {% if c.kind == 'ssh_password' %}
-              <div class="field"><label class="field-label">New Password (leave blank to keep)</label><input type="password" name="password" /></div>
-              {% elif c.kind == 'ssh_key' %}
-              <div class="field"><label class="field-label">New Key Passphrase (leave blank to keep)</label><input type="password" name="passphrase" /></div>
-              {% else %}
-              <div class="field"><label class="field-label">New API Token (leave blank to keep)</label><input type="password" name="api_token" /></div>
-              {% endif %}
-            </div>
-            <button type="submit" class="btn btn-primary btn-sm">Save Credential</button>
-          </form>
-        </details>
-        <div style="display:flex;justify-content:flex-end;">
-          <form method="post" action="/settings/credentials/{{ c.id }}/delete" data-confirm="Delete credential {{ c.name }}?">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <button type="submit" class="btn btn-danger btn-sm">Delete Credential</button>
-          </form>
-        </div>
+        </form>
+        {% endfor %}
       </div>
     </details>
-    {% else %}
-      <div class="subtext">No credentials stored yet. Generate an Ed25519 SSH keypair above or import one below.</div>
-    {% endfor %}
 
-    <details style="margin-top:14px;">
-      <summary style="cursor:pointer;font-weight:600;color:var(--accent);">+ Import Existing SSH Key, SSH Password, or Proxmox API Token</summary>
-      <form method="post" action="/settings/credentials/add" style="margin-top:12px;">
+    <!-- SECTION: INSTANCES & FEDERATION -->
+    {% elif active_tab == 'instances' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Linked Remote Instances</h3>
+          <div class="card-subtitle">Combine Work LAN, Branch, and Home installs into this single dashboard.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('link-instance-modal').showModal()">+ Link Instance</button>
+      </div>
+      {% if instances %}
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead><tr><th>Instance</th><th>Mode</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
+          <tbody>
+            {% for i in instances %}
+            <tr>
+              <td class="cell-primary">
+                <span class="badge" style="background:rgba(59,130,246,0.14);color:{{ i.badge_color }};">{{ i.name }}</span>
+                <div class="subtext mono">{{ i.base_url or 'Outbound Spoke Relay' }}</div>
+                {% if i.last_error %}<div class="subtext" style="color:var(--danger);">{{ i.last_error[:90] }}</div>{% endif %}
+              </td>
+              <td data-label="Mode" class="subtext">{{ i.mode }}</td>
+              <td data-label="Status"><span class="badge {% if i.status == 'online' %}badge-ok{% elif i.status == 'offline' %}badge-danger{% else %}badge-muted{% endif %}">{{ i.status }}</span></td>
+              <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                {% if i.mode == 'direct_pull' %}
+                <form method="post" action="/settings/instances/{{ i.id }}/sync" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-sm btn-primary">Sync</button>
+                </form>
+                {% endif %}
+                <form method="post" action="/settings/instances/{{ i.id }}/delete" style="display:inline;" data-confirm="Unlink instance {{ i.name }}?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Unlink</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <div class="empty-state">
+          <p style="margin-bottom:12px;">No remote instances linked yet.</p>
+          <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('link-instance-modal').showModal()">+ Link Instance</button>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Outbound Spoke Relay</h3>
+          <div class="card-subtitle">Automatically push this site's inventory to a primary Hub over HTTPS (zero inbound ports).</div>
+        </div>
+        {% if spoke_cfg.enabled %}
+        <form method="post" action="/settings/spoke/push-now" style="display:inline;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="btn btn-sm">Push Now</button>
+        </form>
+        {% endif %}
+      </div>
+      <form method="post" action="/settings/spoke/save" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Primary Hub URL</label><input type="url" name="hub_url" value="{{ spoke_cfg.hub_url }}" placeholder="https://hub.example.net" /></div>
+          <div class="field"><label class="field-label">Spoke Federation Token</label><input type="password" name="spoke_token" placeholder="{% if spoke_cfg.has_token %}•••••••• (leave blank to keep){% else %}lux_fed_...{% endif %}" /></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;gap:14px;flex-wrap:wrap;">
+            <label class="check-label"><input type="checkbox" name="spoke_enabled" value="1" {% if spoke_cfg.enabled %}checked{% endif %} /> Auto-push every ~2.5 min</label>
+            <label class="check-label"><input type="checkbox" name="verify_tls" value="1" {% if spoke_cfg.verify_tls %}checked{% endif %} /> Verify Hub TLS</label>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">Save Spoke Relay</button>
+        </div>
+        {% if spoke_cfg.last_push_at or spoke_cfg.last_error %}
+        <div class="subtext mono" style="margin-top:10px;">
+          {% if spoke_cfg.last_push_at %}Last push: {{ spoke_cfg.last_push_at }}{% endif %}
+          {% if spoke_cfg.last_error %}<span style="color:var(--danger);margin-left:10px;">Error: {{ spoke_cfg.last_error }}</span>{% endif %}
+        </div>
+        {% endif %}
+      </form>
+    </div>
+
+    <dialog id="link-instance-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Link Another {{ branding.brand_name }} Instance</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+      </div>
+      <form method="post" action="/settings/instances/add" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Display Name</label><input type="text" name="name" placeholder="Work LAN" required /></div>
+          <div class="field"><label class="field-label">Badge Color</label><input type="text" name="badge_color" value="#3b82f6" /></div>
+        </div>
+        <div class="field">
+          <label class="field-label">Federation Mode</label>
+          <select name="mode">
+            <option value="direct_pull">Direct Pull (This Hub polls remote URL)</option>
+            <option value="spoke_relay">Outbound Spoke Relay (Remote site pushes here)</option>
+          </select>
+        </div>
+        <div class="field"><label class="field-label">Remote Instance Base URL (Direct Pull)</label><input type="url" name="base_url" placeholder="https://work-assets.example.net" /></div>
+        <div class="field"><label class="field-label">Remote API / Federation Token (Direct Pull)</label><input type="password" name="remote_token" placeholder="lux_..." /></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <label class="check-label"><input type="checkbox" name="verify_tls" value="1" checked /> Verify TLS</label>
+          <button type="submit" class="btn btn-primary btn-sm">Link Instance</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- SECTION: CREDENTIALS & SSH KEYS -->
+    {% elif active_tab == 'credentials' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Credentials &amp; SSH Keys ({{ credentials|length }})</h3>
+          <div class="card-subtitle">AES-256-GCM encrypted keys, passwords, and Proxmox tokens. Click any row to expand onboarding scripts.</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" onclick="document.getElementById('import-cred-modal').showModal()">+ Import</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('gen-ssh-modal').showModal()">+ Generate SSH Key</button>
+        </div>
+      </div>
+      <div class="card-body">
+        {% for c in credentials %}
+        <details class="cred-accordion">
+          <summary>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+              <span class="cred-chevron">&#9654;</span>
+              <strong>{{ c.name }}</strong>
+              <span class="badge badge-muted">{{ c.kind }}</span>
+              {% if c.username %}<span class="subtext mono">user={{ c.username }}</span>{% endif %}
+              {% if c.key_fingerprint %}<span class="subtext mono">{{ c.key_fingerprint }}</span>{% endif %}
+            </div>
+            <span class="subtext">Expand</span>
+          </summary>
+          <div class="cred-body">
+            {% if onboarding_scripts.get(c.id) %}
+            <div class="grid-2" style="margin-bottom:12px;">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <span class="field-label" style="margin:0;">Windows 11 OpenSSH 1-Liner (Admin PowerShell)</span>
+                  <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'win-ssh-{{ c.id }}')">Copy</button>
+                </div>
+                <div id="win-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows }}</div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <span class="field-label" style="margin:0;">Linux OpenSSH 1-Liner (Bash)</span>
+                  <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
+                </div>
+                <div id="lnx-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux }}</div>
+              </div>
+            </div>
+            {% else %}
+              <p class="subtext" style="margin:0 0 12px;">Secret payload stored encrypted with AES-256-GCM.{% if c.description %} {{ c.description }}{% endif %}</p>
+            {% endif %}
+            <details style="margin-bottom:10px;">
+              <summary class="subtext" style="cursor:pointer;">Edit Metadata / Rotate Secret</summary>
+              <form method="post" action="/settings/credentials/{{ c.id }}/edit" style="margin-top:8px;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <div class="form-row">
+                  <div class="field"><label class="field-label">Name</label><input type="text" name="name" value="{{ c.name }}" required /></div>
+                  <div class="field"><label class="field-label">Username</label><input type="text" name="username" value="{{ c.username or '' }}" /></div>
+                  <div class="field"><label class="field-label">Description</label><input type="text" name="description" value="{{ c.description or '' }}" /></div>
+                </div>
+                <div class="form-row">
+                  {% if c.kind == 'ssh_password' %}
+                  <div class="field"><label class="field-label">New Password (leave blank to keep)</label><input type="password" name="password" /></div>
+                  {% elif c.kind == 'ssh_key' %}
+                  <div class="field"><label class="field-label">New Passphrase (leave blank to keep)</label><input type="password" name="passphrase" /></div>
+                  {% else %}
+                  <div class="field"><label class="field-label">New API Token (leave blank to keep)</label><input type="password" name="api_token" /></div>
+                  {% endif %}
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Save Credential</button>
+              </form>
+            </details>
+            <div style="display:flex;justify-content:flex-end;">
+              <form method="post" action="/settings/credentials/{{ c.id }}/delete" data-confirm="Delete credential {{ c.name }}?">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <button type="submit" class="btn btn-danger btn-sm">Delete Credential</button>
+              </form>
+            </div>
+          </div>
+        </details>
+        {% else %}
+          <div class="empty-state" style="padding:28px 16px;">No credentials stored yet. Generate an Ed25519 SSH keypair or import a secret above.</div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Global Default Credentials (Tier 3)</h3></div>
+      <form method="post" action="/settings/credentials/defaults" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field">
+            <label class="field-label">Global Windows Default</label>
+            <select name="default_windows_cred">
+              <option value="">— None —</option>
+              {% for c in credentials if c.kind in ('ssh_key','ssh_password') %}<option value="{{ c.id }}" {% if default_windows_cred == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label">Global Linux Default</label>
+            <select name="default_linux_cred">
+              <option value="">— None —</option>
+              {% for c in credentials if c.kind in ('ssh_key','ssh_password') %}<option value="{{ c.id }}" {% if default_linux_cred == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary btn-sm">Save Global Defaults</button>
+      </form>
+    </div>
+
+    <dialog id="gen-ssh-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Generate Ed25519 SSH Keypair</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+      </div>
+      <form method="post" action="/settings/credentials/generate-ssh" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Key Name</label><input type="text" name="name" placeholder="assets-ed25519" required /></div>
+          <div class="field"><label class="field-label">SSH Username</label><input type="text" name="username" value="Administrator" required /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Generate Keypair</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="import-cred-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Import Credential</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+      </div>
+      <form method="post" action="/settings/credentials/add" class="card-body">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <div class="form-row">
           <div class="field"><label class="field-label">Name</label><input type="text" name="name" required /></div>
@@ -374,451 +415,450 @@
         </div>
         <div class="field"><label class="field-label">SSH Private Key (PEM/OpenSSH)</label><textarea name="private_key" rows="3"></textarea></div>
         <div class="form-row">
-          <div class="field"><label class="field-label">SSH Public Key (optional, enables 1-click onboarding)</label><input type="text" name="public_key" /></div>
-          <div class="field"><label class="field-label">SSH Key Passphrase (optional)</label><input type="password" name="passphrase" /></div>
-          <div class="field"><label class="field-label">SSH Password (for Password auth)</label><input type="password" name="password" /></div>
+          <div class="field"><label class="field-label">SSH Public Key (optional)</label><input type="text" name="public_key" /></div>
+          <div class="field"><label class="field-label">Key Passphrase (optional)</label><input type="password" name="passphrase" /></div>
+          <div class="field"><label class="field-label">SSH Password</label><input type="password" name="password" /></div>
         </div>
         <div class="field"><label class="field-label">Proxmox API Token (user@pam!token=secret)</label><input type="password" name="api_token" /></div>
-        <button type="submit" class="btn btn-primary btn-sm">Encrypt &amp; Save</button>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Encrypt &amp; Save</button>
+        </div>
       </form>
-    </details>
-  </div>
-</div>
+    </dialog>
 
-<!-- TAB 4: ALERTS (EXTENSIBLE CHANNEL LIST + ADD / EDIT / PER-ALERT TEST) -->
-{% elif active_tab == 'alerts' %}
-<div class="card">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">Notifications &amp; Alert Channels</h3>
-      <div class="card-subtitle">Manage configured alert destinations: Telegram, Email (SMTP), Webhook, Discord, Slack, ntfy, Pushover, and Microsoft Teams.</div>
-    </div>
-    <button type="button" class="btn btn-primary btn-sm" onclick="luxOpenAlertModal(null)">+ Add Alert</button>
-  </div>
-
-  {% if alert_rows %}
-  <div class="table-wrap">
-    <table class="responsive-table">
-      <thead>
-        <tr>
-          <th>Name</th>
-          <th>Channel</th>
-          <th>Destination</th>
-          <th>Events</th>
-          <th>Status / Last Test</th>
-          <th style="text-align:right;">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for a in alert_rows %}
-        <tr>
-          <td class="cell-primary" style="font-weight:650;">{{ a.name }}</td>
-          <td data-label="Channel"><span class="badge badge-info">{{ a.kind_label }}</span></td>
-          <td data-label="Target" class="mono subtext">{{ a.target }}</td>
-          <td data-label="Events">
-            {% for ev in a.events %}
-              <span class="badge badge-muted" style="margin:1px 2px 1px 0;">{{ ev }}</span>
-            {% else %}
-              <span class="subtext">none</span>
+    <!-- SECTION: CUSTOM PROBES -->
+    {% elif active_tab == 'probes' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Custom Fact Probes ({{ custom_probes|length }})</h3>
+          <div class="card-subtitle">Executed during SSH inventory scans. Print JSON <span class="mono">{"summary_badge":"...","status":"ok","data":{}}</span> or plain text.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('add-probe-modal').showModal()">+ Add Probe</button>
+      </div>
+      {% if custom_probes %}
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead><tr><th>Probe</th><th>OS</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
+          <tbody>
+            {% for p in custom_probes %}
+            <tr>
+              <td class="cell-primary">
+                <strong>{{ p.name }}</strong> <span class="badge badge-muted mono">{{ p.slug }}</span>
+                {% if p.description %}<div class="subtext">{{ p.description }}</div>{% endif %}
+              </td>
+              <td data-label="OS" class="subtext">{{ p.os_family }}</td>
+              <td data-label="Status"><span class="badge {% if p.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if p.is_enabled else 'Paused' }}</span></td>
+              <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                <form method="post" action="/settings/probes/{{ p.id }}/toggle" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-sm">{{ 'Pause' if p.is_enabled else 'Enable' }}</button>
+                </form>
+                <form method="post" action="/settings/probes/{{ p.id }}/delete" style="display:inline;" data-confirm="Delete custom probe {{ p.name }}?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                </form>
+              </td>
+            </tr>
             {% endfor %}
-          </td>
-          <td data-label="Status">
-            <span class="badge {% if a.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if a.is_enabled else 'Paused' }}</span>
-            {% if a.last_test_status %}
-              <div class="subtext" style="margin-top:3px;color:{% if a.last_test_status == 'ok' %}var(--ok){% else %}var(--danger){% endif %};">
-                Test: {{ a.last_test_status[:55] }}
-              </div>
-            {% endif %}
-          </td>
-          <td class="cell-actions" style="text-align:right;white-space:nowrap;">
-            <form method="post" action="/settings/alerts/{{ a.id }}/test" style="display:inline;">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <button type="submit" class="btn btn-sm">Test</button>
-            </form>
-            <button
-              type="button"
-              class="btn btn-sm"
-              data-alert='{{ {
-                "id": a.id,
-                "name": a.name,
-                "kind": a.kind,
-                "is_enabled": a.is_enabled,
-                "config": a.config,
-                "events": a.events,
-                "quiet_hours_start": a.quiet_hours_start,
-                "quiet_hours_end": a.quiet_hours_end,
-                "quiet_hours_tz": a.quiet_hours_tz,
-                "has_secrets": a.has_secrets
-              } | tojson }}'
-              onclick="luxOpenAlertModal(JSON.parse(this.dataset.alert))"
-            >Edit</button>
-            <form method="post" action="/settings/alerts/{{ a.id }}/toggle" style="display:inline;">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <button type="submit" class="btn btn-sm">{{ 'Pause' if a.is_enabled else 'Enable' }}</button>
-            </form>
-            <form method="post" action="/settings/alerts/{{ a.id }}/delete" style="display:inline;" data-confirm="Delete alert {{ a.name }}?">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-            </form>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-  <div class="empty-state">
-    <p style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:6px;">No alert channels configured yet</p>
-    <p style="margin-bottom:16px;">Add Telegram, Email, Discord, Slack, ntfy, Pushover, Teams, or Webhook destinations and test them directly.</p>
-    <button type="button" class="btn btn-primary" onclick="luxOpenAlertModal(null)">+ Add Alert</button>
-  </div>
-  {% endif %}
-</div>
-
-<!-- Scheduled Fleet Health Digest -->
-<div class="card">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">Scheduled Fleet Health Digest</h3>
-      <div class="card-subtitle">Send periodic compliance, reboot queue, disk warning, and expiring warranty summaries to channels subscribed to <span class="mono">fleet_digest</span>.</div>
-    </div>
-    <form method="post" action="/settings/alerts/digest/send-now" style="display:inline;">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <button type="submit" class="btn btn-sm">Send Digest Now</button>
-    </form>
-  </div>
-  <form method="post" action="/settings/alerts/digest" class="card-body">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <div class="form-row">
-      <div class="field"><label class="field-label">Digest Cron Schedule</label><input type="text" name="digest_cron" value="{{ digest_cfg.cron }}" placeholder="0 8 * * 1" /></div>
-      <div class="field" style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;">
-        <label class="check-label"><input type="checkbox" name="digest_enabled" value="1" {% if digest_cfg.enabled %}checked{% endif %} /> Enable scheduled digest</label>
-        <button type="submit" class="btn btn-primary btn-sm">Save Digest</button>
+          </tbody>
+        </table>
       </div>
-    </div>
-    {% if digest_cfg.last_sent_at %}<div class="subtext mono">Last sent: {{ digest_cfg.last_sent_at }}</div>{% endif %}
-  </form>
-</div>
-
-<!-- Add / Edit Alert Modal -->
-<dialog id="alert-modal" class="modal">
-  <div class="card-header">
-    <h3 class="card-title" id="alert-modal-title">Add Alert Channel</h3>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
-  </div>
-  <form id="alert-form" method="post" action="/settings/alerts/save" class="card-body">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <input type="hidden" id="alert-id" name="channel_id" value="" />
-
-    <div class="form-row">
-      <div class="field">
-        <label class="field-label">Alert Name</label>
-        <input type="text" id="alert-name" name="name" placeholder="Ops Telegram or Admin Email" required />
-      </div>
-      <div class="field">
-        <label class="field-label">Channel Type</label>
-        <select id="alert-kind" name="kind" onchange="luxSwitchAlertKind()">
-          {% for k, lbl in alert_kinds.items() %}
-          <option value="{{ k }}">{{ lbl }}</option>
-          {% endfor %}
-        </select>
-      </div>
-    </div>
-
-    <!-- Telegram Fields -->
-    <div id="alert-fields-telegram">
-      <div class="form-row">
-        <div class="field">
-          <label class="field-label">Bot Token</label>
-          <input type="password" id="alert-bot-token" name="bot_token" placeholder="123456:ABC..." />
+      {% else %}
+        <div class="empty-state">
+          <p style="margin-bottom:12px;">No custom fact probes defined yet.</p>
+          <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('add-probe-modal').showModal()">+ Add Probe</button>
         </div>
-        <div class="field">
-          <label class="field-label">Chat ID</label>
-          <input type="text" id="alert-chat-id" name="chat_id" placeholder="-1001234567890" />
-        </div>
-      </div>
+      {% endif %}
     </div>
 
-    <!-- Email SMTP Fields -->
-    <div id="alert-fields-email" style="display:none;">
-      <div class="form-row">
-        <div class="field"><label class="field-label">SMTP Host</label><input type="text" id="alert-smtp-host" name="smtp_host" placeholder="smtp.example.com" /></div>
-        <div class="field"><label class="field-label">Port</label><input type="number" id="alert-smtp-port" name="smtp_port" value="587" /></div>
+    <dialog id="add-probe-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Add Custom Fact Probe</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
       </div>
-      <div class="form-row">
-        <div class="field"><label class="field-label">SMTP Username</label><input type="text" id="alert-smtp-user" name="smtp_username" /></div>
-        <div class="field"><label class="field-label">SMTP Password</label><input type="password" id="alert-smtp-pass" name="smtp_password" /></div>
-      </div>
-      <div class="form-row">
-        <div class="field"><label class="field-label">From Email</label><input type="email" id="alert-from" name="from_addr" placeholder="alerts@example.com" /></div>
-        <div class="field"><label class="field-label">To Email</label><input type="email" id="alert-to" name="to_addr" placeholder="ops@example.com" /></div>
-      </div>
-      <div class="field">
-        <label class="check-label"><input type="checkbox" id="alert-tls" name="use_starttls" value="1" checked /> Use STARTTLS</label>
-      </div>
-    </div>
-
-    <!-- Webhook / Discord / Slack / Teams Fields -->
-    <div id="alert-fields-webhook" style="display:none;">
-      <div class="field"><label class="field-label" id="alert-webhook-label">Webhook URL</label><input type="url" id="alert-webhook-url" name="webhook_url" placeholder="https://hooks.example.com/notify" /></div>
-      <div class="field" id="alert-webhook-secret-wrap"><label class="field-label">Optional Bearer Secret</label><input type="password" id="alert-webhook-secret" name="webhook_secret" placeholder="Optional Authorization header token" /></div>
-    </div>
-
-    <!-- ntfy Fields -->
-    <div id="alert-fields-ntfy" style="display:none;">
-      <div class="form-row">
-        <div class="field"><label class="field-label">ntfy Server URL</label><input type="url" id="alert-ntfy-server" name="ntfy_server" value="https://ntfy.sh" /></div>
-        <div class="field"><label class="field-label">Topic</label><input type="text" id="alert-ntfy-topic" name="ntfy_topic" placeholder="lux-ops-alerts" /></div>
-      </div>
-      <div class="field"><label class="field-label">Access Token (optional)</label><input type="password" id="alert-ntfy-token" name="ntfy_token" placeholder="tk_..." /></div>
-    </div>
-
-    <!-- Pushover Fields -->
-    <div id="alert-fields-pushover" style="display:none;">
-      <div class="form-row">
-        <div class="field"><label class="field-label">User Key</label><input type="text" id="alert-pushover-user" name="pushover_user" placeholder="uQiRzpo4DXghDmr9QzzfQu27cmVRsG" /></div>
-        <div class="field"><label class="field-label">App API Token</label><input type="password" id="alert-pushover-token" name="pushover_token" placeholder="azGDORePK8gMaC0QOYAMyEEuzJnyUi" /></div>
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="field-label">Quiet Hours (Optional — mutes non-test alerts)</label>
-      <div class="form-row">
-        <div class="field"><input type="time" id="alert-qh-start" name="quiet_hours_start" /></div>
-        <div class="field"><input type="time" id="alert-qh-end" name="quiet_hours_end" /></div>
-        <div class="field"><input type="text" id="alert-qh-tz" name="quiet_hours_tz" value="{{ default_tz }}" placeholder="UTC" /></div>
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="field-label">Trigger Events</label>
-      <div style="display:flex;gap:12px;flex-wrap:wrap;">
-        {% for ev, lbl in alert_event_catalog %}
-        <label class="check-label"><input type="checkbox" class="alert-ev-cb" name="events" value="{{ ev }}" /> {{ lbl }}</label>
-        {% endfor %}
-      </div>
-    </div>
-
-    <div class="field">
-      <label class="check-label"><input type="checkbox" id="alert-enabled" name="is_enabled" value="1" checked /> Enabled</label>
-    </div>
-
-    <div id="alert-test-result" style="display:none;margin-bottom:12px;"></div>
-
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
-      <button type="button" class="btn btn-sm" id="alert-test-btn" onclick="luxTestDraftAlert()">Test Alert</button>
-      <div style="display:flex;gap:8px;">
-        <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Alert</button>
-      </div>
-    </div>
-  </form>
-</dialog>
-
-<script>
-function luxSwitchAlertKind() {
-  const kind = document.getElementById("alert-kind").value;
-  const groupMap = {
-    telegram: "telegram",
-    email: "email",
-    webhook: "webhook",
-    discord: "webhook",
-    slack: "webhook",
-    teams: "webhook",
-    ntfy: "ntfy",
-    pushover: "pushover",
-  };
-  const activeGroup = groupMap[kind] || "webhook";
-  ["telegram", "email", "webhook", "ntfy", "pushover"].forEach((g) => {
-    const el = document.getElementById("alert-fields-" + g);
-    if (!el) return;
-    const active = (g === activeGroup);
-    el.style.display = active ? "block" : "none";
-    el.querySelectorAll("input, select, textarea").forEach((inp) => {
-      inp.disabled = !active;
-    });
-  });
-  const secWrap = document.getElementById("alert-webhook-secret-wrap");
-  if (secWrap) secWrap.style.display = (kind === "webhook") ? "block" : "none";
-  const lbl = document.getElementById("alert-webhook-label");
-  if (lbl) {
-    lbl.textContent = kind === "discord" ? "Discord Webhook URL" : kind === "slack" ? "Slack Incoming Webhook URL" : kind === "teams" ? "Microsoft Teams Webhook URL" : "Webhook URL";
-  }
-}
-
-function luxOpenAlertModal(data) {
-  const dlg = document.getElementById("alert-modal");
-  const title = document.getElementById("alert-modal-title");
-  const resBox = document.getElementById("alert-test-result");
-  resBox.style.display = "none";
-  resBox.textContent = "";
-
-  document.getElementById("alert-id").value = data ? data.id : "";
-  document.getElementById("alert-name").value = data ? data.name : "";
-  document.getElementById("alert-kind").value = data ? data.kind : "telegram";
-  document.getElementById("alert-enabled").checked = data ? !!data.is_enabled : true;
-
-  const cfg = (data && data.config) ? data.config : {};
-  document.getElementById("alert-chat-id").value = cfg.chat_id || "";
-  document.getElementById("alert-bot-token").value = "";
-  document.getElementById("alert-bot-token").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "123456:ABC...";
-
-  document.getElementById("alert-smtp-host").value = cfg.smtp_host || "";
-  document.getElementById("alert-smtp-port").value = cfg.smtp_port || 587;
-  document.getElementById("alert-smtp-user").value = cfg.smtp_username || "";
-  document.getElementById("alert-smtp-pass").value = "";
-  document.getElementById("alert-smtp-pass").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "";
-  document.getElementById("alert-from").value = cfg.from_addr || "";
-  document.getElementById("alert-to").value = cfg.to_addr || "";
-  document.getElementById("alert-tls").checked = cfg.use_starttls !== undefined ? !!cfg.use_starttls : true;
-
-  document.getElementById("alert-webhook-url").value = cfg.webhook_url || "";
-  document.getElementById("alert-webhook-url").placeholder = (data && data.has_secrets && ["discord","slack","teams"].includes(data.kind)) ? "•••••••• (leave blank to keep)" : "https://hooks.example.com/notify";
-  document.getElementById("alert-webhook-secret").value = "";
-  document.getElementById("alert-webhook-secret").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "Optional Bearer token";
-
-  document.getElementById("alert-ntfy-server").value = cfg.ntfy_server || "https://ntfy.sh";
-  document.getElementById("alert-ntfy-topic").value = cfg.ntfy_topic || "";
-  document.getElementById("alert-ntfy-token").value = "";
-  document.getElementById("alert-pushover-user").value = cfg.pushover_user || "";
-  document.getElementById("alert-pushover-token").value = "";
-
-  document.getElementById("alert-qh-start").value = (data && data.quiet_hours_start) || "";
-  document.getElementById("alert-qh-end").value = (data && data.quiet_hours_end) || "";
-  document.getElementById("alert-qh-tz").value = (data && data.quiet_hours_tz) || "{{ default_tz }}";
-
-  const evs = (data && data.events) ? data.events : ["job_failed", "host_key_changed", "approval_pending"];
-  document.querySelectorAll(".alert-ev-cb").forEach((cb) => {
-    cb.checked = evs.includes(cb.value);
-  });
-
-  title.textContent = data ? ("Edit Alert: " + data.name) : "Add Alert Channel";
-  luxSwitchAlertKind();
-  dlg.showModal();
-}
-
-async function luxTestDraftAlert() {
-  const btn = document.getElementById("alert-test-btn");
-  const resBox = document.getElementById("alert-test-result");
-  const form = document.getElementById("alert-form");
-  btn.disabled = true;
-  btn.textContent = "Testing...";
-  resBox.style.display = "none";
-  try {
-    const resp = await fetch("/settings/alerts/test-draft", {
-      method: "POST",
-      body: new FormData(form),
-    });
-    const body = await resp.json();
-    resBox.className = "flash " + (body.ok ? "flash-ok" : "flash-err");
-    resBox.textContent = body.detail || (body.ok ? "Test succeeded." : "Test failed.");
-    resBox.style.display = "flex";
-  } catch (err) {
-    resBox.className = "flash flash-err";
-    resBox.textContent = "Test request failed: " + err;
-    resBox.style.display = "flex";
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Test Alert";
-  }
-}
-</script>
-
-<!-- TAB 4.5: CUSTOM FACT PROBES -->
-{% elif active_tab == 'probes' %}
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">Custom Fact Probes ({{ custom_probes|length }})</h3>
-        <div class="card-subtitle">Executed automatically during SSH inventory scans. Print JSON <span class="mono">{"summary_badge":"...","status":"ok","data":{}}</span> or plain text.</div>
-      </div>
-    </div>
-    {% if custom_probes %}
-    <div class="table-wrap">
-      <table class="responsive-table">
-        <thead><tr><th>Probe</th><th>OS</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
-        <tbody>
-          {% for p in custom_probes %}
-          <tr>
-            <td class="cell-primary">
-              <strong>{{ p.name }}</strong> <span class="badge badge-muted mono">{{ p.slug }}</span>
-              {% if p.description %}<div class="subtext">{{ p.description }}</div>{% endif %}
-            </td>
-            <td data-label="OS" class="subtext">{{ p.os_family }}</td>
-            <td data-label="Status"><span class="badge {% if p.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if p.is_enabled else 'Paused' }}</span></td>
-            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
-              <form method="post" action="/settings/probes/{{ p.id }}/toggle" style="display:inline;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <button type="submit" class="btn btn-sm">{{ 'Pause' if p.is_enabled else 'Enable' }}</button>
-              </form>
-              <form method="post" action="/settings/probes/{{ p.id }}/delete" style="display:inline;" data-confirm="Delete custom probe {{ p.name }}?">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-              </form>
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-      <div class="card-body subtext">No custom probes yet. Create one on the right to track any custom app, registry key, or service across your fleet.</div>
-    {% endif %}
-  </div>
-
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Add Custom Fact Probe</h3></div>
-    <form method="post" action="/settings/probes/save" class="card-body">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <div class="form-row">
-        <div class="field"><label class="field-label">Probe Name</label><input type="text" name="name" placeholder="SQL Server Version" required /></div>
-        <div class="field"><label class="field-label">Slug (lowercase)</label><input type="text" name="slug" placeholder="mssql" required /></div>
-      </div>
-      <div class="form-row">
-        <div class="field">
-          <label class="field-label">Target OS</label>
-          <select name="os_family"><option value="any">Any</option><option value="windows">Windows (PowerShell)</option><option value="linux">Linux (sh)</option></select>
-        </div>
-        <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Optional description" /></div>
-      </div>
-      <div class="field"><label class="field-label">Probe Script</label><textarea name="script" rows="4" placeholder='{"summary_badge":"App v1.2","status":"ok","data":{"ok":true}}' required></textarea></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <label class="check-label"><input type="checkbox" name="is_enabled" value="1" checked /> Enabled</label>
-        <button type="submit" class="btn btn-primary btn-sm">Save Probe</button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- TAB 5: UNIVERSAL AI AGENT PORTAL & API TOKENS -->
-{% elif active_tab == 'ai' %}
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">Universal AI Agent Portal &amp; REST API</h3>
-        <div class="card-subtitle">Connect any MCP-capable AI agent or external dashboard with scoped Bearer tokens.</div>
-      </div>
-    </div>
-    <div class="card-body">
-      <div class="field">
-        <div class="field-label">Streamable HTTP MCP Endpoint (Any AI Agent)</div>
-        <div class="code-box">{{ public_url }}/mcp   (Header: Authorization: Bearer &lt;token&gt;)</div>
-      </div>
-      <div class="field">
-        <div class="field-label">OpenAPI REST Endpoint (Dashboards / Scripts)</div>
-        <div class="code-box">{{ public_url }}/api/v1/summary   |   Swagger Docs: {{ public_url }}/docs</div>
-      </div>
-
-      <form method="post" action="/settings/tokens/create" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+      <form method="post" action="/settings/probes/save" class="card-body">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <div class="form-row">
-          <div class="field"><label class="field-label">Agent / Client Name</label><input type="text" name="name" placeholder="ops-agent or dashboard" required /></div>
-          <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Read-only asset status & approval-gated patching" /></div>
+          <div class="field"><label class="field-label">Probe Name</label><input type="text" name="name" placeholder="SQL Server Version" required /></div>
+          <div class="field"><label class="field-label">Slug (lowercase)</label><input type="text" name="slug" placeholder="mssql" required /></div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label class="field-label">Target OS</label>
+            <select name="os_family"><option value="any">Any</option><option value="windows">Windows (PowerShell)</option><option value="linux">Linux (sh)</option></select>
+          </div>
+          <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Optional description" /></div>
+        </div>
+        <div class="field"><label class="field-label">Probe Script</label><textarea name="script" rows="4" placeholder='{"summary_badge":"App v1.2","status":"ok","data":{"ok":true}}' required></textarea></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <label class="check-label"><input type="checkbox" name="is_enabled" value="1" checked /> Enabled</label>
+          <button type="submit" class="btn btn-primary btn-sm">Save Probe</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- SECTION: ALERTS -->
+    {% elif active_tab == 'alerts' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Notifications &amp; Alert Channels</h3>
+          <div class="card-subtitle">Telegram, Email (SMTP), Webhook, Discord, Slack, ntfy, Pushover, and Microsoft Teams.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="luxOpenAlertModal(null)">+ Add Alert</button>
+      </div>
+
+      {% if alert_rows %}
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead>
+            <tr><th>Name</th><th>Channel</th><th>Destination</th><th>Events</th><th>Status / Test</th><th style="text-align:right;">Actions</th></tr>
+          </thead>
+          <tbody>
+            {% for a in alert_rows %}
+            <tr>
+              <td class="cell-primary" style="font-weight:650;">{{ a.name }}</td>
+              <td data-label="Channel"><span class="badge badge-info">{{ a.kind_label }}</span></td>
+              <td data-label="Target" class="mono subtext">{{ a.target }}</td>
+              <td data-label="Events">
+                {% for ev in a.events %}<span class="badge badge-muted" style="margin:1px 2px 1px 0;">{{ ev }}</span>{% else %}<span class="subtext">none</span>{% endfor %}
+              </td>
+              <td data-label="Status">
+                <span class="badge {% if a.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if a.is_enabled else 'Paused' }}</span>
+                {% if a.last_test_status %}
+                  <div class="subtext" style="margin-top:3px;color:{% if a.last_test_status == 'ok' %}var(--ok){% else %}var(--danger){% endif %};">Test: {{ a.last_test_status[:55] }}</div>
+                {% endif %}
+              </td>
+              <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                <form method="post" action="/settings/alerts/{{ a.id }}/test" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-sm">Test</button>
+                </form>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-alert='{{ {
+                    "id": a.id,
+                    "name": a.name,
+                    "kind": a.kind,
+                    "is_enabled": a.is_enabled,
+                    "config": a.config,
+                    "events": a.events,
+                    "quiet_hours_start": a.quiet_hours_start,
+                    "quiet_hours_end": a.quiet_hours_end,
+                    "quiet_hours_tz": a.quiet_hours_tz,
+                    "has_secrets": a.has_secrets
+                  } | tojson }}'
+                  onclick="luxOpenAlertModal(JSON.parse(this.dataset.alert))"
+                >Edit</button>
+                <form method="post" action="/settings/alerts/{{ a.id }}/toggle" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-sm">{{ 'Pause' if a.is_enabled else 'Enable' }}</button>
+                </form>
+                <form method="post" action="/settings/alerts/{{ a.id }}/delete" style="display:inline;" data-confirm="Delete alert {{ a.name }}?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                </form>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state">
+        <p style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:6px;">No alert channels configured yet</p>
+        <p style="margin-bottom:16px;">Add Telegram, Email, Discord, Slack, ntfy, Pushover, Teams, or Webhook destinations.</p>
+        <button type="button" class="btn btn-primary btn-sm" onclick="luxOpenAlertModal(null)">+ Add Alert</button>
+      </div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Scheduled Fleet Health Digest</h3>
+          <div class="card-subtitle">Periodic compliance, reboot, disk, and warranty report to channels subscribed to <span class="mono">fleet_digest</span>.</div>
+        </div>
+        <form method="post" action="/settings/alerts/digest/send-now" style="display:inline;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="btn btn-sm">Send Now</button>
+        </form>
+      </div>
+      <form method="post" action="/settings/alerts/digest" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Digest Cron Schedule</label><input type="text" name="digest_cron" value="{{ digest_cfg.cron }}" placeholder="0 8 * * 1" /></div>
+          <div class="field" style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px;">
+            <label class="check-label"><input type="checkbox" name="digest_enabled" value="1" {% if digest_cfg.enabled %}checked{% endif %} /> Enable scheduled digest</label>
+            <button type="submit" class="btn btn-primary btn-sm">Save Digest</button>
+          </div>
+        </div>
+        {% if digest_cfg.last_sent_at %}<div class="subtext mono">Last sent: {{ digest_cfg.last_sent_at }}</div>{% endif %}
+      </form>
+    </div>
+
+    <dialog id="alert-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title" id="alert-modal-title">Add Alert Channel</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+      </div>
+      <form id="alert-form" method="post" action="/settings/alerts/save" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" id="alert-id" name="channel_id" value="" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Alert Name</label><input type="text" id="alert-name" name="name" placeholder="Ops Telegram or Admin Email" required /></div>
+          <div class="field">
+            <label class="field-label">Channel Type</label>
+            <select id="alert-kind" name="kind" onchange="luxSwitchAlertKind()">
+              {% for k, lbl in alert_kinds.items() %}<option value="{{ k }}">{{ lbl }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div id="alert-fields-telegram">
+          <div class="form-row">
+            <div class="field"><label class="field-label">Bot Token</label><input type="password" id="alert-bot-token" name="bot_token" placeholder="123456:ABC..." /></div>
+            <div class="field"><label class="field-label">Chat ID</label><input type="text" id="alert-chat-id" name="chat_id" placeholder="-1001234567890" /></div>
+          </div>
+        </div>
+
+        <div id="alert-fields-email" style="display:none;">
+          <div class="form-row">
+            <div class="field"><label class="field-label">SMTP Host</label><input type="text" id="alert-smtp-host" name="smtp_host" placeholder="smtp.example.com" /></div>
+            <div class="field"><label class="field-label">Port</label><input type="number" id="alert-smtp-port" name="smtp_port" value="587" /></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label class="field-label">SMTP Username</label><input type="text" id="alert-smtp-user" name="smtp_username" /></div>
+            <div class="field"><label class="field-label">SMTP Password</label><input type="password" id="alert-smtp-pass" name="smtp_password" /></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label class="field-label">From Email</label><input type="email" id="alert-from" name="from_addr" placeholder="alerts@example.com" /></div>
+            <div class="field"><label class="field-label">To Email</label><input type="email" id="alert-to" name="to_addr" placeholder="ops@example.com" /></div>
+          </div>
+          <div class="field"><label class="check-label"><input type="checkbox" id="alert-tls" name="use_starttls" value="1" checked /> Use STARTTLS</label></div>
+        </div>
+
+        <div id="alert-fields-webhook" style="display:none;">
+          <div class="field"><label class="field-label" id="alert-webhook-label">Webhook URL</label><input type="url" id="alert-webhook-url" name="webhook_url" placeholder="https://hooks.example.com/notify" /></div>
+          <div class="field" id="alert-webhook-secret-wrap"><label class="field-label">Optional Bearer Secret</label><input type="password" id="alert-webhook-secret" name="webhook_secret" placeholder="Optional Authorization header token" /></div>
+        </div>
+
+        <div id="alert-fields-ntfy" style="display:none;">
+          <div class="form-row">
+            <div class="field"><label class="field-label">ntfy Server URL</label><input type="url" id="alert-ntfy-server" name="ntfy_server" value="https://ntfy.sh" /></div>
+            <div class="field"><label class="field-label">Topic</label><input type="text" id="alert-ntfy-topic" name="ntfy_topic" placeholder="lux-ops-alerts" /></div>
+          </div>
+          <div class="field"><label class="field-label">Access Token (optional)</label><input type="password" id="alert-ntfy-token" name="ntfy_token" placeholder="tk_..." /></div>
+        </div>
+
+        <div id="alert-fields-pushover" style="display:none;">
+          <div class="form-row">
+            <div class="field"><label class="field-label">User Key</label><input type="text" id="alert-pushover-user" name="pushover_user" /></div>
+            <div class="field"><label class="field-label">App API Token</label><input type="password" id="alert-pushover-token" name="pushover_token" /></div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field-label">Quiet Hours (optional)</label>
+          <div class="form-row">
+            <div class="field"><input type="time" id="alert-qh-start" name="quiet_hours_start" /></div>
+            <div class="field"><input type="time" id="alert-qh-end" name="quiet_hours_end" /></div>
+            <div class="field"><input type="text" id="alert-qh-tz" name="quiet_hours_tz" value="{{ default_tz }}" placeholder="UTC" /></div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field-label">Trigger Events</label>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;">
+            {% for ev, lbl in alert_event_catalog %}
+            <label class="check-label"><input type="checkbox" class="alert-ev-cb" name="events" value="{{ ev }}" /> {{ lbl }}</label>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="field"><label class="check-label"><input type="checkbox" id="alert-enabled" name="is_enabled" value="1" checked /> Enabled</label></div>
+        <div id="alert-test-result" style="display:none;margin-bottom:12px;"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+          <button type="button" class="btn btn-sm" id="alert-test-btn" onclick="luxTestDraftAlert()">Test Alert</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save Alert</button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
+    <script>
+    function luxSwitchAlertKind() {
+      const kind = document.getElementById("alert-kind").value;
+      const groupMap = { telegram: "telegram", email: "email", webhook: "webhook", discord: "webhook", slack: "webhook", teams: "webhook", ntfy: "ntfy", pushover: "pushover" };
+      const activeGroup = groupMap[kind] || "webhook";
+      ["telegram", "email", "webhook", "ntfy", "pushover"].forEach((g) => {
+        const el = document.getElementById("alert-fields-" + g);
+        if (!el) return;
+        const active = (g === activeGroup);
+        el.style.display = active ? "block" : "none";
+        el.querySelectorAll("input, select, textarea").forEach((inp) => { inp.disabled = !active; });
+      });
+      const secWrap = document.getElementById("alert-webhook-secret-wrap");
+      if (secWrap) secWrap.style.display = (kind === "webhook") ? "block" : "none";
+      const lbl = document.getElementById("alert-webhook-label");
+      if (lbl) lbl.textContent = kind === "discord" ? "Discord Webhook URL" : kind === "slack" ? "Slack Incoming Webhook URL" : kind === "teams" ? "Microsoft Teams Webhook URL" : "Webhook URL";
+    }
+    function luxOpenAlertModal(data) {
+      const dlg = document.getElementById("alert-modal");
+      const title = document.getElementById("alert-modal-title");
+      const resBox = document.getElementById("alert-test-result");
+      resBox.style.display = "none"; resBox.textContent = "";
+      document.getElementById("alert-id").value = data ? data.id : "";
+      document.getElementById("alert-name").value = data ? data.name : "";
+      document.getElementById("alert-kind").value = data ? data.kind : "telegram";
+      document.getElementById("alert-enabled").checked = data ? !!data.is_enabled : true;
+      const cfg = (data && data.config) ? data.config : {};
+      document.getElementById("alert-chat-id").value = cfg.chat_id || "";
+      document.getElementById("alert-bot-token").value = "";
+      document.getElementById("alert-bot-token").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "123456:ABC...";
+      document.getElementById("alert-smtp-host").value = cfg.smtp_host || "";
+      document.getElementById("alert-smtp-port").value = cfg.smtp_port || 587;
+      document.getElementById("alert-smtp-user").value = cfg.smtp_username || "";
+      document.getElementById("alert-smtp-pass").value = "";
+      document.getElementById("alert-from").value = cfg.from_addr || "";
+      document.getElementById("alert-to").value = cfg.to_addr || "";
+      document.getElementById("alert-tls").checked = cfg.use_starttls !== undefined ? !!cfg.use_starttls : true;
+      document.getElementById("alert-webhook-url").value = cfg.webhook_url || "";
+      document.getElementById("alert-webhook-secret").value = "";
+      document.getElementById("alert-ntfy-server").value = cfg.ntfy_server || "https://ntfy.sh";
+      document.getElementById("alert-ntfy-topic").value = cfg.ntfy_topic || "";
+      document.getElementById("alert-ntfy-token").value = "";
+      document.getElementById("alert-pushover-user").value = cfg.pushover_user || "";
+      document.getElementById("alert-pushover-token").value = "";
+      document.getElementById("alert-qh-start").value = (data && data.quiet_hours_start) || "";
+      document.getElementById("alert-qh-end").value = (data && data.quiet_hours_end) || "";
+      document.getElementById("alert-qh-tz").value = (data && data.quiet_hours_tz) || "{{ default_tz }}";
+      const evs = (data && data.events) ? data.events : ["job_failed", "host_key_changed", "approval_pending"];
+      document.querySelectorAll(".alert-ev-cb").forEach((cb) => { cb.checked = evs.includes(cb.value); });
+      title.textContent = data ? ("Edit Alert: " + data.name) : "Add Alert Channel";
+      luxSwitchAlertKind();
+      dlg.showModal();
+    }
+    async function luxTestDraftAlert() {
+      const btn = document.getElementById("alert-test-btn");
+      const resBox = document.getElementById("alert-test-result");
+      const form = document.getElementById("alert-form");
+      btn.disabled = true; btn.textContent = "Testing..."; resBox.style.display = "none";
+      try {
+        const resp = await fetch("/settings/alerts/test-draft", { method: "POST", body: new FormData(form) });
+        const body = await resp.json();
+        resBox.className = "flash " + (body.ok ? "flash-ok" : "flash-err");
+        resBox.textContent = body.detail || (body.ok ? "Test succeeded." : "Test failed.");
+        resBox.style.display = "flex";
+      } catch (err) {
+        resBox.className = "flash flash-err";
+        resBox.textContent = "Test request failed: " + err;
+        resBox.style.display = "flex";
+      } finally { btn.disabled = false; btn.textContent = "Test Alert"; }
+    }
+    </script>
+
+    <!-- SECTION: AI AGENT PORTAL & API -->
+    {% elif active_tab == 'ai' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">API &amp; MCP Tokens ({{ api_tokens|length }})</h3>
+          <div class="card-subtitle">Scoped Bearer tokens for MCP AI agents, automation scripts, and federated Hubs.</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('new-token-modal').showModal()">+ Issue Token</button>
+      </div>
+      {% if api_tokens %}
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Approval Gates</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            {% for t in api_tokens %}
+            <tr>
+              <td class="cell-primary" style="font-weight:600;">{{ t.name }}</td>
+              <td data-label="Prefix" class="mono subtext">{{ t.token_prefix }}...</td>
+              <td data-label="Scopes" class="mono subtext">{{ (t.scopes or [])|join(', ') }}</td>
+              <td data-label="Approvals" class="mono subtext">{{ (t.approval_scopes or [])|join(', ') or 'none' }}</td>
+              <td data-label="Status"><span class="badge {% if t.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if t.is_active else 'Revoked' }}</span></td>
+              <td class="cell-actions" style="text-align:right;">
+                {% if t.is_active %}
+                <form method="post" action="/settings/tokens/{{ t.id }}/revoke">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <div class="empty-state" style="padding:28px 16px;">No API or MCP tokens issued yet.</div>
+      {% endif %}
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Human-in-the-Loop Approval Queue</h3></div>
+      <div class="card-body">
+        {% for a in approvals %}
+        <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>{{ a.token_name }} &rarr; {{ a.action }}</strong>
+            <span class="badge {% if a.status == 'pending' %}badge-warn{% elif a.status == 'executed' %}badge-ok{% else %}badge-muted{% endif %}">{{ a.status }}</span>
+          </div>
+          <div class="subtext mono" style="margin:6px 0;">{{ a.payload | tojson }}</div>
+          {% if a.status == 'pending' %}
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <form method="post" action="/settings/approvals/{{ a.id }}/decide">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <input type="hidden" name="decision" value="approve" />
+              <button type="submit" class="btn btn-primary btn-sm">Approve &amp; Execute</button>
+            </form>
+            <form method="post" action="/settings/approvals/{{ a.id }}/decide">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <input type="hidden" name="decision" value="reject" />
+              <button type="submit" class="btn btn-danger btn-sm">Reject</button>
+            </form>
+          </div>
+          {% endif %}
+        </div>
+        {% else %}
+          <div class="subtext">No pending AI agent approval requests.</div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <details class="cred-accordion">
+      <summary>
+        <div style="display:flex;align-items:center;gap:10px;"><span class="cred-chevron">&#9654;</span><strong>Endpoint Reference (MCP &amp; REST)</strong></div>
+        <span class="subtext">Expand</span>
+      </summary>
+      <div class="cred-body">
+        <div class="field"><div class="field-label">Streamable HTTP MCP Endpoint</div><div class="code-box">{{ public_url }}/mcp   (Header: Authorization: Bearer &lt;token&gt;)</div></div>
+        <div class="field" style="margin-bottom:0;"><div class="field-label">OpenAPI REST Endpoint</div><div class="code-box">{{ public_url }}/api/v1/summary   |   Swagger Docs: {{ public_url }}/docs</div></div>
+      </div>
+    </details>
+
+    <dialog id="new-token-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Issue Scoped API / MCP Token</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+      </div>
+      <form method="post" action="/settings/tokens/create" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Client / Agent Name</label><input type="text" name="name" placeholder="ops-agent" required /></div>
+          <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Read-only status & approval-gated patching" /></div>
         </div>
         <div class="field">
-          <div class="field-label">Allowed Scopes</div>
+          <label class="field-label">Allowed Scopes</label>
           <div style="display:flex;gap:14px;flex-wrap:wrap;">
             <label class="check-label"><input type="checkbox" name="scopes" value="fleet:read" checked /> fleet:read</label>
             <label class="check-label"><input type="checkbox" name="scopes" value="fleet:scan" /> fleet:scan</label>
@@ -827,181 +867,136 @@ async function luxTestDraftAlert() {
           </div>
         </div>
         <div class="field">
-          <div class="field-label">Require Human Approval Before Executing</div>
+          <label class="field-label">Require Human Approval</label>
           <div style="display:flex;gap:14px;flex-wrap:wrap;">
             <label class="check-label"><input type="checkbox" name="approval_scopes" value="fleet:run" checked /> fleet:run</label>
             <label class="check-label"><input type="checkbox" name="approval_scopes" value="fleet:breakglass" checked /> fleet:breakglass</label>
           </div>
         </div>
-        <button type="submit" class="btn btn-primary btn-sm">Issue Scoped Token</button>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Issue Token</button>
+        </div>
       </form>
-    </div>
-  </div>
+    </dialog>
 
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Human-in-the-Loop Approval Queue</h3></div>
-    <div class="card-body">
-      {% for a in approvals %}
-      <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;margin-bottom:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <strong>{{ a.token_name }} &rarr; {{ a.action }}</strong>
-          <span class="badge {% if a.status == 'pending' %}badge-warn{% elif a.status == 'executed' %}badge-ok{% else %}badge-muted{% endif %}">{{ a.status }}</span>
+    <!-- SECTION: USERS & RBAC -->
+    {% elif active_tab == 'users' %}
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Users &amp; Role-Based Access Control</h3>
+          <div class="card-subtitle"><strong>Admin</strong>: full settings &middot; <strong>Operator</strong>: hosts, scans &amp; patches &middot; <strong>Viewer</strong>: read-only.</div>
         </div>
-        <div class="subtext mono" style="margin:6px 0;">{{ a.payload | tojson }}</div>
-        {% if a.status == 'pending' %}
-        <div style="display:flex;gap:8px;margin-top:8px;">
-          <form method="post" action="/settings/approvals/{{ a.id }}/decide">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="decision" value="approve" />
-            <button type="submit" class="btn btn-primary btn-sm">Approve &amp; Execute</button>
-          </form>
-          <form method="post" action="/settings/approvals/{{ a.id }}/decide">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="decision" value="reject" />
-            <button type="submit" class="btn btn-danger btn-sm">Reject</button>
-          </form>
-        </div>
-        {% endif %}
+        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('new-user-modal').showModal()">+ Add User</button>
       </div>
-      {% else %}
-        <div class="subtext">No pending AI agent approval requests.</div>
-      {% endfor %}
-    </div>
-  </div>
-</div>
-
-{% if api_tokens %}
-<div class="card">
-  <div class="card-header"><h3 class="card-title">Issued API &amp; MCP Tokens</h3></div>
-  <div class="table-wrap">
-    <table>
-      <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Approval Gates</th><th>Status</th><th></th></tr></thead>
-      <tbody>
-        {% for t in api_tokens %}
-        <tr>
-          <td style="font-weight:600;">{{ t.name }}</td>
-          <td class="mono subtext">{{ t.token_prefix }}...</td>
-          <td class="mono subtext">{{ (t.scopes or [])|join(', ') }}</td>
-          <td class="mono subtext">{{ (t.approval_scopes or [])|join(', ') or 'none' }}</td>
-          <td><span class="badge {% if t.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if t.is_active else 'Revoked' }}</span></td>
-          <td style="text-align:right;">
-            {% if t.is_active %}
-            <form method="post" action="/settings/tokens/{{ t.id }}/revoke">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
-            </form>
-            {% endif %}
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</div>
-{% endif %}
-
-<!-- TAB 6: USERS, RBAC, SYSTEM & AUDIT -->
-{% else %}
-<div class="card">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">Users &amp; Role-Based Access Control (RBAC)</h3>
-      <div class="card-subtitle"><strong>Admin</strong>: full settings &amp; system access &middot; <strong>Operator</strong>: manage hosts, scans &amp; patches &middot; <strong>Viewer</strong>: read-only dashboard &amp; exports.</div>
-    </div>
-  </div>
-  <div class="card-body">
-    <div class="table-wrap" style="margin-bottom:16px;">
-      <table class="responsive-table">
-        <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Last Login</th><th style="text-align:right;">Manage</th></tr></thead>
-        <tbody>
-          {% for u in users %}
-          <tr>
-            <td class="cell-primary"><strong>{{ u.username }}</strong> <span class="subtext">{{ u.display_name }}</span></td>
-            <td data-label="Role"><span class="badge {% if u.role == 'admin' %}badge-info{% elif u.role == 'operator' %}badge-ok{% else %}badge-muted{% endif %}">{{ u.role }}</span></td>
-            <td data-label="Status"><span class="badge {% if u.is_active %}badge-ok{% else %}badge-danger{% endif %}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
-            <td data-label="Last Login" class="mono subtext">{{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else 'Never' }}</td>
-            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
-              {% if u.username != 'admin' %}
-              <form method="post" action="/settings/users/{{ u.id }}/update" style="display:inline-flex;gap:5px;align-items:center;">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <select name="role" style="width:95px;padding:3px 6px;font-size:12px;">
-                  <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
-                  <option value="operator" {% if u.role == 'operator' %}selected{% endif %}>operator</option>
-                  <option value="viewer" {% if u.role == 'viewer' %}selected{% endif %}>viewer</option>
-                </select>
-                <label class="check-label" style="font-size:12px;"><input type="checkbox" name="is_active" value="1" {% if u.is_active %}checked{% endif %} /> Active</label>
-                <button type="submit" class="btn btn-sm">Save</button>
-              </form>
-              <form method="post" action="/settings/users/{{ u.id }}/delete" style="display:inline;" data-confirm="Delete user {{ u.username }}?">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-              </form>
-              {% else %}
-                <span class="subtext">Primary Admin</span>
-              {% endif %}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <form method="post" action="/settings/users/create" style="padding-top:12px;border-top:1px solid var(--border-subtle);">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <div class="form-row">
-        <div class="field"><label class="field-label">Username</label><input type="text" name="username" placeholder="jdoe" required /></div>
-        <div class="field"><label class="field-label">Display Name</label><input type="text" name="display_name" placeholder="Jane Doe" /></div>
-        <div class="field">
-          <label class="field-label">Role</label>
-          <select name="role">
-            <option value="operator">Operator (Run Scans/Patches)</option>
-            <option value="viewer">Viewer (Read-Only)</option>
-            <option value="admin">Admin (Full Control)</option>
-          </select>
-        </div>
-        <div class="field"><label class="field-label">Password (min 8 chars)</label><input type="password" name="password" minlength="8" required /></div>
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Last Login</th><th style="text-align:right;">Manage</th></tr></thead>
+          <tbody>
+            {% for u in users %}
+            <tr>
+              <td class="cell-primary"><strong>{{ u.username }}</strong> <span class="subtext">{{ u.display_name }}</span></td>
+              <td data-label="Role"><span class="badge {% if u.role == 'admin' %}badge-info{% elif u.role == 'operator' %}badge-ok{% else %}badge-muted{% endif %}">{{ u.role }}</span></td>
+              <td data-label="Status"><span class="badge {% if u.is_active %}badge-ok{% else %}badge-danger{% endif %}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
+              <td data-label="Last Login" class="mono subtext">{{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else 'Never' }}</td>
+              <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                {% if u.username != 'admin' %}
+                <form method="post" action="/settings/users/{{ u.id }}/update" style="display:inline-flex;gap:5px;align-items:center;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <select name="role" style="width:95px;padding:3px 6px;font-size:12px;">
+                    <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>admin</option>
+                    <option value="operator" {% if u.role == 'operator' %}selected{% endif %}>operator</option>
+                    <option value="viewer" {% if u.role == 'viewer' %}selected{% endif %}>viewer</option>
+                  </select>
+                  <label class="check-label" style="font-size:12px;"><input type="checkbox" name="is_active" value="1" {% if u.is_active %}checked{% endif %} /> Active</label>
+                  <button type="submit" class="btn btn-sm">Save</button>
+                </form>
+                <form method="post" action="/settings/users/{{ u.id }}/delete" style="display:inline;" data-confirm="Delete user {{ u.username }}?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                </form>
+                {% else %}
+                  <span class="subtext">Primary Admin</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
       </div>
-      <button type="submit" class="btn btn-primary btn-sm">+ Create User</button>
-    </form>
-  </div>
-</div>
-
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Change Admin Password (Argon2id)</h3></div>
-    <form method="post" action="/settings/password" class="card-body">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <div class="field"><label class="field-label">New Password (min 8 chars)</label><input type="password" name="new_password" minlength="8" required /></div>
-      <div class="field"><label class="field-label">Confirm Password</label><input type="password" name="confirm_password" minlength="8" required /></div>
-      <button type="submit" class="btn btn-primary btn-sm">Persist Password to DB</button>
-    </form>
-  </div>
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Database Backup</h3></div>
-    <div class="card-body">
-      <p class="subtext" style="margin-top:0;">Download a consistent online hot backup of the SQLite WAL database.</p>
-      <a href="/settings/backup" class="btn btn-primary btn-sm">Download SQLite .backup</a>
     </div>
-  </div>
-</div>
 
-<div class="card">
-  <div class="card-header"><h3 class="card-title">Audit Log</h3></div>
-  <div class="table-wrap">
-    <table class="responsive-table">
-      <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Summary</th></tr></thead>
-      <tbody>
-        {% for a in audit_rows %}
-        <tr>
-          <td class="cell-primary mono subtext">{{ a.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
-          <td data-label="Actor">{{ a.actor }}</td>
-          <td data-label="Action"><span class="badge badge-muted">{{ a.action }}</span></td>
-          <td data-label="Target" class="mono subtext">{{ a.target }}</td>
-          <td data-label="Summary" class="subtext">{{ a.summary }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <dialog id="new-user-modal" class="modal">
+      <div class="card-header">
+        <h3 class="card-title">Create User Account</h3>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+      </div>
+      <form method="post" action="/settings/users/create" class="card-body">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <div class="form-row">
+          <div class="field"><label class="field-label">Username</label><input type="text" name="username" placeholder="jdoe" required /></div>
+          <div class="field"><label class="field-label">Display Name</label><input type="text" name="display_name" placeholder="Jane Doe" /></div>
+        </div>
+        <div class="form-row">
+          <div class="field">
+            <label class="field-label">Role</label>
+            <select name="role">
+              <option value="operator">Operator (Run Scans/Patches)</option>
+              <option value="viewer">Viewer (Read-Only)</option>
+              <option value="admin">Admin (Full Control)</option>
+            </select>
+          </div>
+          <div class="field"><label class="field-label">Password (min 8 chars)</label><input type="password" name="password" minlength="8" required /></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm">Create User</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- SECTION: SYSTEM & AUDIT -->
+    {% else %}
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">Admin Password (Argon2id)</h3></div>
+        <form method="post" action="/settings/password" class="card-body">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <div class="field"><label class="field-label">New Password (min 8 chars)</label><input type="password" name="new_password" minlength="8" required /></div>
+          <div class="field"><label class="field-label">Confirm Password</label><input type="password" name="confirm_password" minlength="8" required /></div>
+          <button type="submit" class="btn btn-primary btn-sm">Update Password</button>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">Database Backup</h3></div>
+        <div class="card-body">
+          <p class="subtext" style="margin-top:0;">Download a consistent online hot backup of the SQLite WAL database.</p>
+          <a href="/settings/backup" class="btn btn-primary btn-sm">Download SQLite .backup</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Audit Log</h3></div>
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Summary</th></tr></thead>
+          <tbody>
+            {% for a in audit_rows %}
+            <tr>
+              <td class="cell-primary mono subtext">{{ a.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+              <td data-label="Actor">{{ a.actor }}</td>
+              <td data-label="Action"><span class="badge badge-muted">{{ a.action }}</span></td>
+              <td data-label="Target" class="mono subtext">{{ a.target }}</td>
+              <td data-label="Summary" class="subtext">{{ a.summary }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
   </div>
 </div>
-{% endif %}
 {% endblock %}

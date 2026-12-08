@@ -16,30 +16,26 @@
     document.documentElement.setAttribute("data-theme", resolved);
     document.documentElement.setAttribute("data-theme-mode", mode);
     document.querySelectorAll("[data-set-theme]").forEach((btn) => {
-      btn.classList.toggle("active", btn.getAttribute("data-set-theme") === mode);
+      btn.classList.toggle("active", btn.getAttribute("data-set-theme") === resolved);
     });
   }
 
   function resolveViewport(mode) {
-    if (mode === "desktop" || mode === "tablet" || mode === "phone") return mode;
+    if (mode === "phone") mode = "mobile";
+    if (mode === "desktop" || mode === "mobile") return mode;
     const w = window.innerWidth || 1280;
-    if (w <= 680) return "phone";
-    if (w <= 1080) return "tablet";
-    return "desktop";
+    return w <= 768 ? "mobile" : "desktop";
   }
 
   function applyDisplayMode(mode) {
-    if (!["auto", "desktop", "tablet", "phone"].includes(mode)) mode = "auto";
+    if (mode === "phone") mode = "mobile";
+    if (!["auto", "desktop", "mobile"].includes(mode)) mode = "auto";
     const vp = resolveViewport(mode);
     document.documentElement.setAttribute("data-display-mode", mode);
     document.documentElement.setAttribute("data-viewport", vp);
     document.querySelectorAll("[data-set-display]").forEach((btn) => {
-      btn.classList.toggle("active", btn.getAttribute("data-set-display") === mode);
+      btn.classList.toggle("active", btn.getAttribute("data-set-display") === vp);
     });
-    const lbl = document.getElementById("preview-mode-label");
-    if (lbl) {
-      lbl.textContent = mode === "phone" ? "Phone View" : mode === "tablet" ? "Tablet View" : "";
-    }
     if (vp === "desktop") {
       window.luxCloseDrawer();
     }
@@ -362,7 +358,7 @@
   };
 
   window.luxHandleAssetRowClick = function (event, td) {
-    if (document.documentElement.getAttribute("data-viewport") !== "phone") return;
+    if (document.documentElement.getAttribute("data-viewport") !== "mobile") return;
     if (event.target.closest("a, button, input, select, form")) return;
     window.luxToggleAssetRow(td);
   };

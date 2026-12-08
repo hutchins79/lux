@@ -505,7 +505,8 @@ async def command_palette_search(request: Request, q: str = ""):
         {"group": "Settings", "title": "Alerts & Digest", "sub": "Telegram, Email, Discord, Slack, ntfy, Pushover, Teams", "url": "/settings?tab=alerts"},
         {"group": "Settings", "title": "Custom Fact Probes", "sub": "User-defined PowerShell/Bash probes", "url": "/settings?tab=probes"},
         {"group": "Settings", "title": "AI Portal & API", "sub": "MCP tokens & human-in-the-loop approvals", "url": "/settings?tab=ai"},
-        {"group": "Settings", "title": "Users & System", "sub": "Multi-user RBAC, backups & audit log", "url": "/settings?tab=system"},
+        {"group": "Settings", "title": "Users & RBAC", "sub": "Manage Admin, Operator, and Viewer accounts", "url": "/settings?tab=users"},
+        {"group": "Settings", "title": "System & Audit", "sub": "Password, SQLite backup & audit log", "url": "/settings?tab=system"},
     ]
     for nav in static_nav:
         if not needle or needle in nav["title"].lower() or needle in nav["sub"].lower():

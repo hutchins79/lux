@@ -424,16 +424,23 @@ async def test_responsive_display_switcher_and_decluttered_workspaces(tmp_path: 
 
         dash = await client.get("/")
         assert dash.status_code == 200
-        # Display View switcher lives directly under Sign out in sidebar footer
+        # Compact Sun/Moon & Desktop/Mobile icon bar lives directly under Sign out (no Tablet mode)
         signout_idx = dash.text.find("Sign out (")
-        switcher_idx = dash.text.find("Display View")
-        assert signout_idx != -1 and switcher_idx > signout_idx
-        for mode in ("auto", "desktop", "tablet", "phone"):
-            assert f'data-set-display="{mode}"' in dash.text
+        bar_idx = dash.text.find("footer-icon-bar")
+        assert signout_idx != -1 and bar_idx > signout_idx
+        assert 'data-set-display="desktop"' in dash.text
+        assert 'data-set-display="mobile"' in dash.text
+        assert 'data-set-display="tablet"' not in dash.text
+        assert 'data-set-theme="light"' in dash.text and 'data-set-theme="dark"' in dash.text
         assert "mobile-bottom-nav" in dash.text
         assert "luxOpenDrawer()" in dash.text
         assert "luxToggleAllAssetRows" in (await client.get("/static/lux.js")).text
         assert "mobile-collapsible" in (await client.get("/static/lux.css")).text
+
+        # Grouped Settings navigation & dedicated Users tab
+        settings_pg = await client.get("/settings?tab=users")
+        assert settings_pg.status_code == 200
+        assert "settings-nav-heading" in settings_pg.text and "Users &amp; Role-Based Access Control" in settings_pg.text
 
         # Decluttered tabbed pages & modals
         jobs = await client.get("/jobs")

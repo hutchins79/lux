@@ -23,9 +23,10 @@
 
       var dm = "auto";
       try { dm = localStorage.getItem("lux-display-mode") || "auto"; } catch(e) {}
-      if (dm !== "auto" && dm !== "desktop" && dm !== "tablet" && dm !== "phone") dm = "auto";
+      if (dm === "phone") dm = "mobile";
+      if (dm !== "auto" && dm !== "desktop" && dm !== "mobile") dm = "auto";
       var w = window.innerWidth || 1280;
-      var vp = dm !== "auto" ? dm : (w <= 680 ? "phone" : (w <= 1080 ? "tablet" : "desktop"));
+      var vp = dm !== "auto" ? dm : (w <= 768 ? "mobile" : "desktop");
       document.documentElement.setAttribute("data-display-mode", dm);
       document.documentElement.setAttribute("data-viewport", vp);
     })();
@@ -40,10 +41,10 @@
 <div id="drawer-backdrop" class="drawer-backdrop" onclick="luxCloseDrawer()"></div>
 
 <div class="viewport-stage">
-  <!-- Subtle banner only when user explicitly overrides display mode to Phone/Tablet on a desktop screen -->
+  <!-- Subtle banner only when user explicitly previews Mobile layout on a desktop screen -->
   <div id="preview-mode-strip" class="preview-mode-strip">
-    <span id="preview-mode-label">Viewing Phone layout</span>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="luxSetDisplayMode('auto')">Return to Auto</button>
+    <span>Mobile View</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="luxSetDisplayMode('desktop')">Switch to Desktop</button>
   </div>
 
   <div class="app-shell">
@@ -132,30 +133,23 @@
           </button>
         </form>
 
-        <!-- Display View Switcher (Auto / Desktop / Tablet / Phone) -->
-        <div class="sidebar-control-group">
-          <span class="sidebar-control-label">Display View</span>
-          <div class="seg-control" role="group" aria-label="Display version">
-            <button type="button" class="seg-btn" data-set-display="auto" onclick="luxSetDisplayMode('auto')" title="Auto-detect screen size">Auto</button>
-            <button type="button" class="seg-btn" data-set-display="desktop" onclick="luxSetDisplayMode('desktop')" title="Desktop view">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <!-- Compact Single-Row Theme (Sun/Moon) & View (Desktop/Mobile) Icon Toggles -->
+        <div class="footer-icon-bar">
+          <div class="seg-control seg-icons" role="group" aria-label="Theme">
+            <button type="button" class="seg-btn" data-set-theme="light" onclick="luxSetTheme('light')" title="Light theme" aria-label="Light theme">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
             </button>
-            <button type="button" class="seg-btn" data-set-display="tablet" onclick="luxSetDisplayMode('tablet')" title="Tablet view">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-            </button>
-            <button type="button" class="seg-btn" data-set-display="phone" onclick="luxSetDisplayMode('phone')" title="Phone view">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            <button type="button" class="seg-btn" data-set-theme="dark" onclick="luxSetTheme('dark')" title="Dark theme" aria-label="Dark theme">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
             </button>
           </div>
-        </div>
-
-        <!-- Theme Switcher (Light / Dark / Auto) -->
-        <div class="sidebar-control-group">
-          <span class="sidebar-control-label">Theme</span>
-          <div class="seg-control" role="group" aria-label="Theme mode">
-            <button type="button" class="seg-btn" data-set-theme="light" onclick="luxSetTheme('light')">Light</button>
-            <button type="button" class="seg-btn" data-set-theme="dark" onclick="luxSetTheme('dark')">Dark</button>
-            <button type="button" class="seg-btn" data-set-theme="system" onclick="luxSetTheme('system')">Auto</button>
+          <div class="seg-control seg-icons" role="group" aria-label="Display mode">
+            <button type="button" class="seg-btn" data-set-display="desktop" onclick="luxSetDisplayMode('desktop')" title="Desktop view" aria-label="Desktop view">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </button>
+            <button type="button" class="seg-btn" data-set-display="mobile" onclick="luxSetDisplayMode('mobile')" title="Mobile view" aria-label="Mobile view">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </button>
           </div>
         </div>
 

@@ -1199,7 +1199,7 @@ async def create_user_account(
     uname = re.sub(r"[^a-zA-Z0-9_.-]", "", username.strip().lower())
     if not uname or len(password) < 8:
         return RedirectResponse(
-            url=f"/settings?tab=system&err={quote_plus('Username required and password must be at least 8 characters.')}",
+            url=f"/settings?tab=users&err={quote_plus('Username required and password must be at least 8 characters.')}",
             status_code=303,
         )
     clean_role = role if role in ("admin", "operator", "viewer") else "operator"
@@ -1218,9 +1218,9 @@ async def create_user_account(
             await session.commit()
         except Exception as exc:
             await session.rollback()
-            return RedirectResponse(url=f"/settings?tab=system&err={quote_plus(f'Could not create user: {exc}')}", status_code=303)
+            return RedirectResponse(url=f"/settings?tab=users&err={quote_plus(f'Could not create user: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="user_created", target=uname, summary=f"role={clean_role}")
-    return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus(f'User {uname} ({clean_role}) created.')}", status_code=303)
+    return RedirectResponse(url=f"/settings?tab=users&ok={quote_plus(f'User {uname} ({clean_role}) created.')}", status_code=303)
 
 
 @router.post("/settings/users/{user_id}/update")
@@ -1241,7 +1241,7 @@ async def update_user_account(
     async with rt.session_factory() as session:
         u = await session.get(User, user_id)
         if not u:
-            return RedirectResponse(url=f"/settings?tab=system&err={quote_plus('User not found.')}", status_code=303)
+            return RedirectResponse(url=f"/settings?tab=users&err={quote_plus('User not found.')}", status_code=303)
         if u.username == "admin":
             u.role = "admin"
             u.is_active = True
@@ -1255,7 +1255,7 @@ async def update_user_account(
                 await _upsert_setting(session, "admin_password_hash", u.password_hash)
         await session.commit()
         await record_audit(session, actor=auth, action="user_updated", target=u.username, summary=f"role={u.role}")
-    return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus(f'User {u.username} updated.')}", status_code=303)
+    return RedirectResponse(url=f"/settings?tab=users&ok={quote_plus(f'User {u.username} updated.')}", status_code=303)
 
 
 @router.post("/settings/users/{user_id}/delete")
@@ -1273,8 +1273,8 @@ async def delete_user_account(request: Request, user_id: str, csrf_token: str = 
             await session.delete(u)
             await session.commit()
             await record_audit(session, actor=auth, action="user_deleted", target=uname)
-            return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus(f'User {uname} deleted.')}", status_code=303)
-    return RedirectResponse(url=f"/settings?tab=system&err={quote_plus('Cannot delete default admin account.')}", status_code=303)
+            return RedirectResponse(url=f"/settings?tab=users&ok={quote_plus(f'User {uname} deleted.')}", status_code=303)
+    return RedirectResponse(url=f"/settings?tab=users&err={quote_plus('Cannot delete default admin account.')}", status_code=303)
 
 
 @router.get("/settings/backup")
