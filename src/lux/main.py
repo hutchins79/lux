@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -22,6 +23,8 @@ from lux.web.router_jobs import router as jobs_router
 from lux.web.router_networks import router as networks_router
 from lux.web.router_settings import router as settings_router
 
+log = logging.getLogger("lux.main")
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
@@ -40,8 +43,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     target_selector=sched.target_selector or {},
                     triggered_by=f"schedule:{sched.name}",
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("Scheduled run '%s' failed to launch: %s", sched.name, exc)
 
     runtime.scheduler = BackgroundScheduler(session_factory, cfg, runtime.vault, _run_schedule)
 
@@ -81,7 +84,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-    app.mount("/mcp", MCPBearerAuthMiddleware(mcp_http_app))
+    app.mount("/mcp", MCPBearerAuthMiddleware(mcp_http_app, runtime))
 
     # API routers
     app.include_router(api_v1_router)

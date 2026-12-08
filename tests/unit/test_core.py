@@ -148,3 +148,38 @@ def test_auth_primitives_and_branding_svg_sanitizer(tmp_path: Path):
         save_branding_asset(tmp_path, "logo_light", "bad.svg", b"<svg><script>alert(1)</script></svg>")
     saved = save_branding_asset(tmp_path, "logo_light", "clean.svg", b"<svg viewBox='0 0 10 10'></svg>")
     assert saved == "logo_light.svg"
+
+
+def test_security_regressions():
+    from lux.branding.service import sanitize_http_url
+    from lux.transport.ssh_client import ResolvedCredential, _connect_kwargs_from_cred
+
+    # 1. TOFU known_hosts must NOT be None (otherwise AsyncSSH skips validate_host_public_key)
+    cred = ResolvedCredential(credential_id="1", name="k", tier="Global", kind="ssh_password", username="u", password="p")
+    kw = _connect_kwargs_from_cred(cred, use_tofu=True)
+    assert kw["known_hosts"] is not None
+
+    # 2. Linux SSH bootstrap must not use eval
+    lnx = build_linux_openssh_bootstrap("ssh-ed25519 AAAA test", username="ops")
+    assert "eval " not in lnx
+    assert "getent passwd" in lnx
+
+    # 3. Command injection hardening in update runners
+    lin_script = build_linux_update_script(reboot_policy="$(id)")
+    assert "$(id)" not in lin_script
+    assert "env DEBIAN_FRONTEND=noninteractive apt-get" in lin_script
+
+    win_script = build_windows_update_script("run1", use_trampoline=False, exclude_kbs=["KB5001234", "'; calc.exe; '"])
+    assert "calc.exe" not in win_script
+    assert "KB5001234" in win_script
+    assert "ResultCode -notin @(2, 3)" in win_script
+
+    # 4. Lazy CIDR expansion must handle huge IPv6 subnets without OOM
+    v6_ips = expand_targets(["2001:db8::/64"], max_hosts=5)
+    assert len(v6_ips) == 5
+
+    # 5. support_url rejects javascript: XSS
+    with pytest.raises(ValueError):
+        sanitize_http_url("javascript:alert(1)")
+    assert sanitize_http_url("https://support.example.com") == "https://support.example.com"
+

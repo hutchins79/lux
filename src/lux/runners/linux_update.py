@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+_VALID_REBOOT_POLICIES = frozenset({"never", "if_required"})
+
 
 def build_linux_update_script(
     *,
@@ -10,23 +12,23 @@ def build_linux_update_script(
     use_sudo: bool = True,
 ) -> str:
     """Return a clean non-interactive POSIX shell script for Linux patching."""
+    policy = reboot_policy if reboot_policy in _VALID_REBOOT_POLICIES else "never"
     sudo = "sudo -n " if use_sudo else ""
     sec_flag = "1" if security_only else "0"
-    reb_flag = "1" if reboot_policy == "if_required" else "0"
+    reb_flag = "1" if policy == "if_required" else "0"
 
     return f"""
 set -eu
 SUDO="{sudo}"
 if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi
 
-echo "[lux] Starting Linux update run (security_only={sec_flag}, reboot_policy={reboot_policy})"
+echo "[lux] Starting Linux update run (security_only={sec_flag}, reboot_policy={policy})"
 if command -v apt-get >/dev/null 2>&1; then
-    export DEBIAN_FRONTEND=noninteractive
-    $SUDO apt-get update -qq
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -qq
     if [ "{sec_flag}" = "1" ] && command -v unattended-upgrade >/dev/null 2>&1; then
-        $SUDO unattended-upgrade -v
+        $SUDO env DEBIAN_FRONTEND=noninteractive unattended-upgrade -v
     else
-        $SUDO apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade
+        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade
     fi
 elif command -v dnf >/dev/null 2>&1; then
     if [ "{sec_flag}" = "1" ]; then

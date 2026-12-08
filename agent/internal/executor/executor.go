@@ -5,18 +5,20 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync/atomic"
 )
 
 type LogCallback func(stream string, line string)
 
 // RunScript executes a PowerShell or POSIX shell script natively in the agent's service context
-// and streams stdout/stderr lines back to the Lux control plane.
+// and streams stdout/stderr lines safely without line-length deadlocks or data races.
 func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, bool) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" || shell == "powershell" {
@@ -40,20 +42,27 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 		return 1, false
 	}
 
-	rebooted := false
+	var rebooted atomic.Bool
 	done := make(chan struct{}, 2)
 
 	pump := func(r io.Reader, name string) {
-		scanner := bufio.NewScanner(r)
-		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if strings.Contains(strings.ToLower(line), "lux_reboot_required=true") {
-				rebooted = true
+		defer func() { done <- struct{}{} }()
+		br := bufio.NewReaderSize(r, 64*1024)
+		for {
+			line, readErr := br.ReadString('\n')
+			if len(line) > 0 {
+				if strings.Contains(strings.ToLower(line), "lux_reboot_required=true") {
+					rebooted.Store(true)
+				}
+				cb(name, line)
 			}
-			cb(name, line+"\n")
+			if readErr != nil {
+				if !errors.Is(readErr, io.EOF) {
+					cb("stderr", fmt.Sprintf("stream read error (%s): %v\n", name, readErr))
+				}
+				return
+			}
 		}
-		done <- struct{}{}
 	}
 
 	go pump(stdout, "stdout")
@@ -63,11 +72,11 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 
 	if err := cmd.Wait(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return exitErr.ExitCode(), rebooted
+			return exitErr.ExitCode(), rebooted.Load()
 		}
-		return 1, rebooted
+		return 1, rebooted.Load()
 	}
-	return 0, rebooted
+	return 0, rebooted.Load()
 }
 
 // VerifyFileSHA256 checks a downloaded artifact against its expected SHA-256 hex digest.

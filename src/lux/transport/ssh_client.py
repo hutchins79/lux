@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import re
 import shlex
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import asyncssh
@@ -16,8 +17,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lux.db.models import AppSetting, Credential, Host, Network
-from lux.security.hostkeys import HostKeyCheckResult, verify_or_pin_host_key
+from lux.security.hostkeys import HostKeyCheckResult, HostKeyMismatchError, verify_or_pin_host_key
 from lux.security.vault import SecretVault
+
+_SAFE_LINUX_USER_RE = re.compile(r"^[a-z_][a-z0-9_.-]{0,63}$")
+
+
+def _ps_quote(value: str) -> str:
+    """Safely wrap a string in a PowerShell single-quoted literal."""
+    return "'" + value.replace("'", "''") + "'"
 
 
 @dataclass(frozen=True)
@@ -55,16 +63,16 @@ def encode_powershell_command(script: str) -> str:
 
 def build_windows_openssh_bootstrap(public_key: str, *, allow_cidr: str = "Any") -> str:
     """Generate a copyable 1-liner Windows PowerShell OpenSSH + key bootstrap script."""
-    clean_key = public_key.strip().replace("'", "''")
-    fw_extra = "" if allow_cidr == "Any" else f" -RemoteAddress '{allow_cidr}'"
+    pub_lit = _ps_quote(public_key.strip())
+    fw_extra = "" if allow_cidr == "Any" else f" -RemoteAddress {_ps_quote(allow_cidr)}"
     return (
         "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null; "
         "Set-Service -Name sshd -StartupType Automatic; Start-Service sshd; "
-        f"if (-not (Get-NetFirewallRule -Name 'Lux-OpenSSH-In' -ErrorAction SilentlyContinue)) "
-        f"{{ New-NetFirewallRule -Name 'Lux-OpenSSH-In' -DisplayName 'OpenSSH Server (TCP 22)' "
+        "if (-not (Get-NetFirewallRule -Name 'Lux-OpenSSH-In' -ErrorAction SilentlyContinue)) "
+        "{ New-NetFirewallRule -Name 'Lux-OpenSSH-In' -DisplayName 'OpenSSH Server (TCP 22)' "
         f"-Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow{fw_extra} | Out-Null }}; "
         "$k = 'C:\\ProgramData\\ssh\\administrators_authorized_keys'; "
-        f"$pub = '{clean_key}'; "
+        f"$pub = {pub_lit}; "
         "if (-not (Test-Path $k) -or -not (Select-String -Path $k -SimpleMatch $pub -Quiet)) { Add-Content -Path $k -Value $pub -Encoding ascii }; "
         "icacls $k /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null; "
         "Write-Host 'OpenSSH ready and key authorized.' -ForegroundColor Green"
@@ -72,19 +80,27 @@ def build_windows_openssh_bootstrap(public_key: str, *, allow_cidr: str = "Any")
 
 
 def build_linux_openssh_bootstrap(public_key: str, username: str = "root") -> str:
-    """Generate a copyable 1-liner Linux Bash OpenSSH authorized_keys bootstrap command."""
+    """Generate a copyable 1-liner Linux Bash OpenSSH authorized_keys bootstrap command (no eval)."""
     clean_key = shlex.quote(public_key.strip())
-    if username == "root":
-        target_dir = "/root/.ssh"
-        chown_cmd = ""
-    else:
-        target_dir = f"$(eval echo ~{shlex.quote(username)})/.ssh"
-        chown_cmd = f" && chown -R {shlex.quote(username)}:{shlex.quote(username)} {target_dir}"
+    raw_user = (username or "root").strip()
+    if not _SAFE_LINUX_USER_RE.match(raw_user):
+        raw_user = "root"
+    q_user = shlex.quote(raw_user)
+    if raw_user == "root":
+        return (
+            "TARGET_DIR=/root/.ssh && mkdir -p \"$TARGET_DIR\" && chmod 700 \"$TARGET_DIR\" && "
+            f"(grep -qxF {clean_key} \"$TARGET_DIR/authorized_keys\" 2>/dev/null || "
+            f"printf '%s\\n' {clean_key} >> \"$TARGET_DIR/authorized_keys\") && "
+            "chmod 600 \"$TARGET_DIR/authorized_keys\" && echo 'SSH key authorized.'"
+        )
     return (
-        f"mkdir -p {target_dir} && chmod 700 {target_dir} && "
-        f"grep -qxF {clean_key} {target_dir}/authorized_keys 2>/dev/null || "
-        f"echo {clean_key} >> {target_dir}/authorized_keys && "
-        f"chmod 600 {target_dir}/authorized_keys{chown_cmd} && echo 'SSH key authorized.'"
+        f"USER_HOME=$(getent passwd {q_user} | cut -d: -f6) && "
+        "[ -n \"$USER_HOME\" ] && TARGET_DIR=\"$USER_HOME/.ssh\" && "
+        "mkdir -p \"$TARGET_DIR\" && chmod 700 \"$TARGET_DIR\" && "
+        f"(grep -qxF {clean_key} \"$TARGET_DIR/authorized_keys\" 2>/dev/null || "
+        f"printf '%s\\n' {clean_key} >> \"$TARGET_DIR/authorized_keys\") && "
+        f"chmod 600 \"$TARGET_DIR/authorized_keys\" && chown -R {q_user}:{q_user} \"$TARGET_DIR\" && "
+        "echo 'SSH key authorized.'"
     )
 
 
@@ -122,7 +138,6 @@ async def resolve_host_credential(
                 tier = "Global Default"
 
     if cred is None:
-        # Fallback to any global default credential if OS-specific one isn't set
         for fallback_key in ("default_windows_credential_id", "default_linux_credential_id"):
             setting = await session.get(AppSetting, fallback_key)
             if setting and setting.value:
@@ -162,10 +177,26 @@ async def resolve_host_credential(
     )
 
 
-def _connect_kwargs_from_cred(cred: ResolvedCredential) -> dict[str, Any]:
+def _parse_host_port(spec: str, default_port: int = 22) -> tuple[str, int]:
+    """Parse host[:port] supporting both IPv4/hostnames and bracketed IPv6 ([::1]:2222)."""
+    text = spec.strip()
+    if text.startswith("["):
+        host_part, _, rest = text[1:].partition("]")
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host_part, int(rest[1:])
+        return host_part, default_port
+    if text.count(":") == 1:
+        h, p = text.rsplit(":", 1)
+        if p.isdigit():
+            return h, int(p)
+    return text, default_port
+
+
+def _connect_kwargs_from_cred(cred: ResolvedCredential, *, use_tofu: bool = True) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "username": cred.username,
-        "known_hosts": None,  # Enforced explicitly via TOFU callback after handshake
+        # Empty truthy SSHKnownHosts triggers AsyncSSH's validate_host_public_key() callback!
+        "known_hosts": asyncssh.import_known_hosts("") if use_tofu else None,
         "login_timeout": 20,
     }
     if cred.kind == "ssh_key" and cred.private_key:
@@ -178,17 +209,22 @@ def _connect_kwargs_from_cred(cred: ResolvedCredential) -> dict[str, Any]:
 
 
 class _TOFUClient(asyncssh.SSHClient):
-    """Captures server host key and enforces TOFU pinning."""
+    """Captures server host key and enforces strict TOFU pinning."""
 
     def __init__(self, hostname: str, pinned_key: str | None) -> None:
         self._hostname = hostname
         self._pinned_key = pinned_key
         self.check_result: HostKeyCheckResult | None = None
+        self.mismatch_error: HostKeyMismatchError | None = None
 
     def validate_host_public_key(self, host: str, addr: str, port: int, key: asyncssh.SSHKey) -> bool:
         presented = key.export_public_key("openssh").decode("ascii").strip()
-        self.check_result = verify_or_pin_host_key(self._hostname, self._pinned_key, presented)
-        return True
+        try:
+            self.check_result = verify_or_pin_host_key(self._hostname, self._pinned_key, presented)
+            return True
+        except HostKeyMismatchError as exc:
+            self.mismatch_error = exc
+            return False
 
 
 class SSHSessionManager:
@@ -206,26 +242,40 @@ class SSHSessionManager:
     ) -> tuple[asyncssh.SSHClientConnection, asyncssh.SSHClientConnection | None, _TOFUClient]:
         tunnel_conn: asyncssh.SSHClientConnection | None = None
         if jump_host and jump_cred:
-            j_host, _, j_port_s = jump_host.partition(":")
-            j_port = int(j_port_s) if j_port_s.isdigit() else 22
-            tunnel_conn = await asyncssh.connect(
+            j_host, j_port = _parse_host_port(jump_host, 22)
+            jump_tofu = _TOFUClient(j_host, None)
+            tunnel_conn, _ = await asyncssh.create_connection(
+                lambda: jump_tofu,
                 j_host,
                 port=j_port,
-                **_connect_kwargs_from_cred(jump_cred),
+                **_connect_kwargs_from_cred(jump_cred, use_tofu=True),
             )
 
         tofu_client = _TOFUClient(host.hostname, host.ssh_host_key)
-        kwargs = _connect_kwargs_from_cred(cred)
+        kwargs = _connect_kwargs_from_cred(cred, use_tofu=True)
         if tunnel_conn is not None:
             kwargs["tunnel"] = tunnel_conn
 
-        conn, _ = await asyncssh.create_connection(
-            lambda: tofu_client,
-            host.address,
-            port=host.ssh_port or 22,
-            **kwargs,
-        )
-        return conn, tunnel_conn, tofu_client
+        try:
+            conn, _ = await asyncssh.create_connection(
+                lambda: tofu_client,
+                host.address,
+                port=host.ssh_port or 22,
+                **kwargs,
+            )
+            return conn, tunnel_conn, tofu_client
+        except asyncssh.HostKeyNotVerifiable:
+            if tunnel_conn is not None:
+                tunnel_conn.close()
+                await tunnel_conn.wait_closed()
+            if tofu_client.mismatch_error is not None:
+                raise tofu_client.mismatch_error from None
+            raise
+        except Exception:
+            if tunnel_conn is not None:
+                tunnel_conn.close()
+                await tunnel_conn.wait_closed()
+            raise
 
     async def run_command(
         self,
@@ -264,16 +314,18 @@ class SSHSessionManager:
                         ),
                         timeout=timeout,
                     )
+                    exit_code = int(proc.exit_status) if proc.exit_status is not None else 1
                     return CommandResult(
-                        exit_code=int(proc.exit_status or 0),
+                        exit_code=exit_code,
                         stdout="".join(stdout_chunks),
                         stderr="".join(stderr_chunks),
                         host_key_check=tofu.check_result,
                     )
 
             res = await asyncio.wait_for(conn.run(command, input=stdin_input, check=False), timeout=timeout)
+            exit_code = int(res.exit_status) if res.exit_status is not None else 1
             return CommandResult(
-                exit_code=int(res.exit_status or 0),
+                exit_code=exit_code,
                 stdout=res.stdout or "",
                 stderr=res.stderr or "",
                 host_key_check=tofu.check_result,
@@ -299,37 +351,41 @@ class SSHSessionManager:
         """Upload an artifact over SFTP and verify its SHA-256 hash on the remote target."""
         conn, tunnel_conn, tofu = await self._open_connection(host, cred, jump_host, jump_cred)
         try:
-            # Ensure remote parent directory exists
             if host.os_family == "windows":
-                parent = str(Path(remote_path).parent).replace("/", "\\")
+                win_path = remote_path.replace("/", "\\")
+                parent = str(PureWindowsPath(win_path).parent)
                 await conn.run(
-                    encode_powershell_command(f"New-Item -ItemType Directory -Force -Path '{parent}' | Out-Null"),
+                    encode_powershell_command(
+                        f"New-Item -ItemType Directory -Force -Path {_ps_quote(parent)} | Out-Null"
+                    ),
                     check=True,
                 )
-                sftp_path = "/" + remote_path.replace("\\", "/").lstrip("/")
+                sftp_path = "/" + win_path.replace("\\", "/").lstrip("/")
             else:
-                parent = str(Path(remote_path).parent)
+                posix_path = remote_path.replace("\\", "/")
+                parent = str(PurePosixPath(posix_path).parent)
                 await conn.run(f"mkdir -p {shlex.quote(parent)}", check=True)
-                sftp_path = remote_path
+                sftp_path = posix_path
 
             async with conn.start_sftp_client() as sftp:
                 await sftp.put(str(local_path), sftp_path)
 
-            # Remote SHA-256 verification
             if host.os_family == "windows":
                 win_path = remote_path.replace("/", "\\")
                 verify_cmd = encode_powershell_command(
-                    f"(Get-FileHash -Algorithm SHA256 -Path '{win_path}').Hash.ToLower()"
+                    f"(Get-FileHash -Algorithm SHA256 -Path {_ps_quote(win_path)}).Hash.ToLower()"
                 )
             else:
-                verify_cmd = f"sha256sum {shlex.quote(remote_path)} | awk '{{print $1}}'"
+                posix_path = remote_path.replace("\\", "/")
+                verify_cmd = f"sha256sum {shlex.quote(posix_path)} | awk '{{print $1}}'"
 
             res = await conn.run(verify_cmd, check=True)
-            remote_hash = (res.stdout or "").strip().splitlines()[-1].strip().lower()
+            lines = (res.stdout or "").strip().splitlines()
+            remote_hash = lines[-1].strip().lower() if lines else ""
             if remote_hash != expected_sha256.lower():
                 raise RuntimeError(
                     f"SHA-256 mismatch staging {local_path.name} on {host.hostname}: "
-                    f"expected {expected_sha256}, got {remote_hash}"
+                    f"expected {expected_sha256}, got {remote_hash or '<empty>'}"
                 )
             return tofu.check_result
         finally:

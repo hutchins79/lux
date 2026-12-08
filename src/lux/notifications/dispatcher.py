@@ -37,9 +37,21 @@ async def send_telegram(bot_token: str, chat_id: str, text: str) -> None:
     if not bot_token or not chat_id:
         raise ValueError("Telegram requires both Bot Token and Chat ID.")
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(url, json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
-        resp.raise_for_status()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(url, json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        desc = ""
+        try:
+            desc = str(exc.response.json().get("description") or "")
+        except Exception:
+            pass
+        detail = f" ({desc})" if desc else ""
+        raise RuntimeError(f"Telegram API error HTTP {exc.response.status_code}{detail}") from None
+    except httpx.RequestError as exc:
+        # Never expose the full request URL containing the bot token
+        raise RuntimeError(f"Telegram request failed: {type(exc).__name__}") from None
 
 
 async def send_email_smtp(

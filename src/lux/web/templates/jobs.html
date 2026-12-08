@@ -95,7 +95,8 @@
           </select>
         </div>
       </div>
-      <div class="field"><label class="field-label">Script Body / Silent Install Args (optional)</label><textarea name="script" rows="2" placeholder="Write-Output 'Hello from Lux'"></textarea></div>
+      <div class="field"><label class="field-label">Silent Install Args (for Package jobs, optional)</label><input type="text" name="install_args" placeholder="/qn /norestart" /></div>
+      <div class="field"><label class="field-label">Script Body (for Script jobs, optional)</label><textarea name="script" rows="2" placeholder="Write-Output 'Hello from Lux'"></textarea></div>
       <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
         <div style="display:flex;gap:14px;flex-wrap:wrap;">
           <label class="check-label"><input type="checkbox" name="uso_refresh" value="1" checked /> USO UI refresh</label>

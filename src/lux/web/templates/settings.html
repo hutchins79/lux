@@ -287,7 +287,7 @@
           <p class="subtext" style="margin:0 0 12px;">Secret payload stored encrypted with AES-256-GCM.{% if c.description %} {{ c.description }}{% endif %}</p>
         {% endif %}
         <div style="display:flex;justify-content:flex-end;">
-          <form method="post" action="/settings/credentials/{{ c.id }}/delete" onsubmit="return confirm('Delete credential {{ c.name }}?');">
+          <form method="post" action="/settings/credentials/{{ c.id }}/delete" data-confirm="Delete credential {{ c.name }}?">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
             <button type="submit" class="btn btn-danger btn-sm">Delete Credential</button>
           </form>
@@ -317,7 +317,8 @@
         <div class="field"><label class="field-label">SSH Private Key (PEM/OpenSSH)</label><textarea name="private_key" rows="3"></textarea></div>
         <div class="form-row">
           <div class="field"><label class="field-label">SSH Public Key (optional, enables 1-click onboarding)</label><input type="text" name="public_key" /></div>
-          <div class="field"><label class="field-label">SSH Password / Key Passphrase</label><input type="password" name="password" /></div>
+          <div class="field"><label class="field-label">SSH Key Passphrase (optional)</label><input type="password" name="passphrase" /></div>
+          <div class="field"><label class="field-label">SSH Password (for Password auth)</label><input type="password" name="password" /></div>
         </div>
         <div class="field"><label class="field-label">Proxmox API Token (user@pam!token=secret)</label><input type="password" name="api_token" /></div>
         <button type="submit" class="btn btn-primary btn-sm">Encrypt &amp; Save</button>
@@ -394,7 +395,7 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <button type="submit" class="btn btn-sm">{{ 'Pause' if a.is_enabled else 'Enable' }}</button>
             </form>
-            <form method="post" action="/settings/alerts/{{ a.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete alert {{ a.name }}?');">
+            <form method="post" action="/settings/alerts/{{ a.id }}/delete" style="display:inline;" data-confirm="Delete alert {{ a.name }}?">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <button type="submit" class="btn btn-danger btn-sm">Delete</button>
             </form>
@@ -507,7 +508,12 @@ function luxSwitchAlertKind() {
   const kind = document.getElementById("alert-kind").value;
   ["telegram", "email", "webhook"].forEach((k) => {
     const el = document.getElementById("alert-fields-" + k);
-    if (el) el.style.display = (k === kind) ? "block" : "none";
+    if (!el) return;
+    const active = (k === kind);
+    el.style.display = active ? "block" : "none";
+    el.querySelectorAll("input, select, textarea").forEach((inp) => {
+      inp.disabled = !active;
+    });
   });
 }
 

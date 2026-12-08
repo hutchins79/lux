@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,7 +67,7 @@ class BrandingConfig:
     theme_preset: str = "lux-amber"
     accent_color: str = "#f59e0b"
     agent_service_name: str = "lux-agent"
-    agent_display_name: str = "Lux Fleet Agent"
+    agent_display_name: str = "Lux Asset Agent"
     logo_light_file: str = ""
     logo_dark_file: str = ""
     logo_mark_file: str = ""
@@ -130,6 +131,17 @@ def _find_existing_asset(branding_dir: Path, slot: str) -> str:
     return ""
 
 
+def sanitize_http_url(url: str) -> str:
+    """Allow only empty or http(s) URLs to prevent javascript:/data: XSS links."""
+    val = (url or "").strip()
+    if not val:
+        return ""
+    parsed = urlparse(val)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("URL must start with http:// or https://")
+    return val
+
+
 async def load_branding(session: AsyncSession, settings: Settings) -> BrandingConfig:
     rows = (
         await session.execute(select(AppSetting).where(AppSetting.key.like("branding_%")))
@@ -147,19 +159,25 @@ async def load_branding(session: AsyncSession, settings: Settings) -> BrandingCo
     brand_name = (kv.get("branding_name") or settings.brand_name or "Lux").strip()
     bdir = settings.branding_dir
 
+    raw_support = (kv.get("branding_support_url") or "").strip()
+    try:
+        safe_support = sanitize_http_url(raw_support)
+    except ValueError:
+        safe_support = ""
+
     return BrandingConfig(
         brand_name=brand_name,
         tagline=(kv.get("branding_tagline") or settings.brand_tagline or "Asset Management").strip(),
         instance_name=(kv.get("branding_instance_name") or settings.instance_name or "Primary Site").strip(),
         login_headline=(kv.get("branding_login_headline") or f"Sign in to {brand_name}").strip(),
         footer_text=(kv.get("branding_footer_text") or "").strip(),
-        support_url=(kv.get("branding_support_url") or "").strip(),
+        support_url=safe_support,
         hide_powered_by=kv.get("branding_hide_powered_by", "false").lower() == "true",
         theme_default=theme_default,
         theme_preset=kv.get("branding_theme_preset") or "lux-amber",
         accent_color=accent,
         agent_service_name=(kv.get("branding_agent_service_name") or "lux-agent").strip(),
-        agent_display_name=(kv.get("branding_agent_display_name") or f"{brand_name} Fleet Agent").strip(),
+        agent_display_name=(kv.get("branding_agent_display_name") or f"{brand_name} Asset Agent").strip(),
         logo_light_file=_find_existing_asset(bdir, "logo_light"),
         logo_dark_file=_find_existing_asset(bdir, "logo_dark"),
         logo_mark_file=_find_existing_asset(bdir, "logo_mark"),

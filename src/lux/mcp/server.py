@@ -20,16 +20,30 @@ _CURRENT_TOKEN_RAW: ContextVar[str | None] = ContextVar("lux_mcp_token_raw", def
 
 
 class MCPBearerAuthMiddleware:
-    """ASGI middleware capturing the Bearer token from /mcp requests into ContextVar."""
+    """ASGI middleware enforcing valid Bearer token authentication on /mcp before session init."""
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, rt: AppRuntime) -> None:
         self.app = app
+        self._rt = rt
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "http":
             headers = dict(scope.get("headers") or [])
             auth_val = headers.get(b"authorization", b"").decode("latin-1")
             raw = auth_val.removeprefix("Bearer ").strip() if auth_val.startswith("Bearer ") else None
+            if not raw:
+                await self._send_401(send, "Authorization: Bearer <token> header required.")
+                return
+            th = hash_token(raw)
+            async with self._rt.session_factory() as session:
+                tok = (
+                    await session.execute(
+                        select(ApiToken).where(ApiToken.token_hash == th, ApiToken.is_active.is_(True))
+                    )
+                ).scalar_one_or_none()
+            if not tok:
+                await self._send_401(send, "Invalid or revoked AI Agent API token.")
+                return
             tok_reset = _CURRENT_TOKEN_RAW.set(raw)
             try:
                 await self.app(scope, receive, send)
@@ -37,6 +51,21 @@ class MCPBearerAuthMiddleware:
                 _CURRENT_TOKEN_RAW.reset(tok_reset)
         else:
             await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _send_401(send, message: str) -> None:
+        body = f'{{"error":"{message}"}}'.encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 async def _resolve_agent_token(rt: AppRuntime, required_scope: str) -> ApiToken:
@@ -143,8 +172,9 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
         """List recent fleet job runs and their per-host outcome summaries."""
         await _resolve_agent_token(rt, "fleet:read")
         async with rt.session_factory() as session:
+            clamped = max(1, min(int(limit), 50))
             runs = (
-                await session.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(min(limit, 50)))
+                await session.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(clamped))
             ).scalars().all()
             return [
                 {
@@ -162,6 +192,29 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
     async def fleet_trigger_inventory(host_ids: list[str]) -> dict[str, Any]:
         """Trigger an immediate inventory scan on one or more host IDs."""
         tok = await _resolve_agent_token(rt, "fleet:scan")
+        if not host_ids:
+            return {"status": "error", "detail": "host_ids must contain at least one host ID."}
+        if "fleet:scan" in (tok.approval_scopes or []):
+            async with rt.session_factory() as session:
+                approval = PendingApproval(
+                    token_name=tok.name,
+                    action="trigger_inventory",
+                    required_scope="fleet:scan",
+                    payload={"job_type": "inventory", "host_ids": host_ids},
+                    status="pending",
+                )
+                session.add(approval)
+                await session.commit()
+                branding = await load_branding(session, rt.settings)
+                await notify_event(
+                    session,
+                    rt.vault,
+                    branding,
+                    event="approval_pending",
+                    title=f"MCP Approval Needed: {tok.name} -> inventory scan",
+                    body=f"Approval ID: {approval.id}\nHosts: {', '.join(host_ids)}",
+                )
+                return {"status": "pending_approval", "approval_id": approval.id}
         run_id = await rt.orchestrator.create_and_start_run(
             host_ids=host_ids,
             job_type="inventory",
@@ -174,6 +227,8 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
     async def fleet_run_job(template_name: str, host_ids: list[str]) -> dict[str, Any]:
         """Run a saved Job Template against target host IDs (respects human-in-the-loop approval gates)."""
         tok = await _resolve_agent_token(rt, "fleet:run")
+        if not host_ids:
+            return {"status": "error", "detail": "host_ids must contain at least one host ID."}
         async with rt.session_factory() as session:
             tpl = (
                 await session.execute(select(JobTemplate).where(JobTemplate.name == template_name))

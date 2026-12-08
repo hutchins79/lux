@@ -7,8 +7,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lux.collectors.ingest import ingest_host_inventory
@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
 
 class EnrollRequest(BaseModel):
     enrollment_token: str
-    hostname: str
+    hostname: str = Field(..., min_length=1, max_length=255)
     os_family: str = "unknown"
     address: str = ""
     agent_version: str = "0.1.0"
@@ -86,12 +86,27 @@ async def enroll_agent(
         exp = enrollment.expires_at if enrollment.expires_at.tzinfo else enrollment.expires_at.replace(tzinfo=UTC)
         if exp < now:
             raise HTTPException(status_code=403, detail="Enrollment token has expired.")
-    if enrollment.max_uses is not None and enrollment.use_count >= enrollment.max_uses:
+    hostname = body.hostname.strip()[:255]
+    if not hostname:
+        raise HTTPException(status_code=400, detail="Hostname must not be blank.")
+
+    # Atomic conditional increment prevents concurrent enrollment race past max_uses
+    inc_stmt = (
+        update(AgentEnrollment)
+        .where(
+            AgentEnrollment.id == enrollment.id,
+            AgentEnrollment.is_active.is_(True),
+            (AgentEnrollment.max_uses.is_(None)) | (AgentEnrollment.use_count < AgentEnrollment.max_uses),
+        )
+        .values(use_count=AgentEnrollment.use_count + 1)
+    )
+    inc_res = await session.execute(inc_stmt)
+    if inc_res.rowcount != 1:
+        await session.rollback()
         raise HTTPException(status_code=403, detail="Enrollment token usage limit reached.")
 
     full_token, _, agent_hash = generate_prefixed_token("lux_agt")
     client_ip = body.address or (request.client.host if request.client else "0.0.0.0")
-    hostname = body.hostname.strip()[:255]
 
     existing = (
         await session.execute(
@@ -100,10 +115,17 @@ async def enroll_agent(
     ).scalar_one_or_none()
 
     if existing:
+        if existing.agent_token_hash:
+            await session.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Host '{hostname}' already has an enrolled agent. Revoke or remove it before re-enrolling.",
+            )
         existing.agent_token_hash = agent_hash
         existing.agent_version = body.agent_version[:32]
         existing.agent_online = True
-        existing.transport_mode = "hybrid" if existing.transport_mode == "ssh" else "agent"
+        if existing.transport_mode == "ssh":
+            existing.transport_mode = "hybrid"
         if body.os_family in ("windows", "linux"):
             existing.os_family = body.os_family
         existing.last_seen_at = now
@@ -124,7 +146,6 @@ async def enroll_agent(
         )
         session.add(host)
 
-    enrollment.use_count += 1
     await session.commit()
     await record_audit(
         session,
@@ -171,11 +192,12 @@ async def agent_event_stream(
             async for chunk in rt.agent_gateway.stream_events(host.id):
                 yield chunk
         finally:
-            async with rt.session_factory() as s:
-                h = await s.get(Host, host.id)
-                if h:
-                    h.agent_online = False
-                    await s.commit()
+            if not rt.agent_gateway.is_connected(host.id):
+                async with rt.session_factory() as s:
+                    h = await s.get(Host, host.id)
+                    if h:
+                        h.agent_online = False
+                        await s.commit()
 
     return StreamingResponse(_gen(), media_type="text/event-stream")
 
@@ -237,6 +259,6 @@ async def agent_download_artifact(
     if not art:
         raise HTTPException(status_code=404, detail="Artifact not found.")
     full_path = (rt.settings.vault_dir / art.rel_path).resolve()
-    if not full_path.is_file() or not str(full_path).startswith(str(rt.settings.vault_dir.resolve())):
+    if not full_path.is_file() or not full_path.is_relative_to(rt.settings.vault_dir.resolve()):
         raise HTTPException(status_code=404, detail="Artifact file missing on disk.")
     return FileResponse(path=full_path, filename=art.filename, headers={"X-Lux-SHA256": art.sha256})

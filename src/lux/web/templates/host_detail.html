@@ -247,7 +247,7 @@
       </div>
     </form>
     <div style="padding:0 20px 18px;display:flex;justify-content:flex-end;">
-      <form method="post" action="/hosts/{{ host.id }}/delete" onsubmit="return confirm('Delete host {{ host.hostname }}?');">
+      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm="Delete host {{ host.hostname }}?">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="btn btn-danger btn-sm">Delete Host</button>
       </form>

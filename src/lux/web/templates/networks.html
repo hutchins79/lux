@@ -92,11 +92,28 @@
             <td class="mono subtext">{{ (n.cidrs or [])|join(', ') or '—' }}</td>
             <td class="subtext">{{ n.default_credential.name if n.default_credential else 'Global Default' }}</td>
             <td style="text-align:right;white-space:nowrap;">
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-network='{{ {
+                  "id": n.id,
+                  "name": n.name,
+                  "description": n.description,
+                  "cidrs": n.cidrs or [],
+                  "excluded_cidrs": n.excluded_cidrs or [],
+                  "default_ssh_port": n.default_ssh_port,
+                  "default_credential_id": n.default_credential_id or "",
+                  "jump_host": n.jump_host or "",
+                  "jump_credential_id": n.jump_credential_id or "",
+                  "discovery_enabled": n.discovery_enabled
+                } | tojson }}'
+                onclick="luxEditNetwork(JSON.parse(this.dataset.network))"
+              >Edit</button>
               <form method="post" action="/networks/{{ n.id }}/scan" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-sm btn-primary">Scan CIDRs</button>
               </form>
-              <form method="post" action="/networks/{{ n.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete network {{ n.name }}?');">
+              <form method="post" action="/networks/{{ n.id }}/delete" style="display:inline;" data-confirm="Delete network {{ n.name }}?">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-danger btn-sm">Delete</button>
               </form>
@@ -112,49 +129,84 @@
   </div>
 
   <div class="card">
-    <div class="card-header"><h3 class="card-title">Add / Update Network Range</h3></div>
+    <div class="card-header">
+      <h3 class="card-title" id="net-form-title">Add / Update Network Range</h3>
+      <button type="button" class="btn btn-ghost btn-sm" id="net-form-reset" style="display:none;" onclick="luxResetNetworkForm()">New</button>
+    </div>
     <form method="post" action="/networks/save" class="card-body">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <input type="hidden" id="net-id" name="network_id" value="" />
       <div class="form-row">
-        <div class="field"><label class="field-label">Network Name</label><input type="text" name="name" placeholder="HQ-LAN or VPN-Mesh" required /></div>
-        <div class="field"><label class="field-label">Default SSH Port</label><input type="number" name="default_ssh_port" value="22" /></div>
+        <div class="field"><label class="field-label">Network Name</label><input type="text" id="net-name" name="name" placeholder="HQ-LAN or VPN-Mesh" required /></div>
+        <div class="field"><label class="field-label">Default SSH Port</label><input type="number" id="net-port" name="default_ssh_port" value="22" /></div>
       </div>
       <div class="field">
         <label class="field-label">CIDR Ranges (comma or newline separated)</label>
-        <textarea name="cidrs_text" rows="2" placeholder="192.0.2.0/24&#10;198.51.100.0/24"></textarea>
+        <textarea id="net-cidrs" name="cidrs_text" rows="2" placeholder="192.0.2.0/24&#10;198.51.100.0/24"></textarea>
       </div>
       <div class="field">
         <label class="field-label">Excluded CIDRs / IPs (optional)</label>
-        <input type="text" name="excluded_cidrs_text" placeholder="192.0.2.1/32, 192.0.2.200/29" />
+        <input type="text" id="net-excluded" name="excluded_cidrs_text" placeholder="192.0.2.1/32, 192.0.2.200/29" />
       </div>
       <div class="form-row">
         <div class="field">
           <label class="field-label">Default SSH Credential</label>
-          <select name="default_credential_id">
+          <select id="net-cred" name="default_credential_id">
             <option value="">— Use Global Default —</option>
             {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }} ({{ c.kind }})</option>{% endfor %}
           </select>
         </div>
         <div class="field">
           <label class="field-label">SSH Jump Host / Bastion (optional)</label>
-          <input type="text" name="jump_host" placeholder="bastion.example.net:22" />
+          <input type="text" id="net-jump" name="jump_host" placeholder="bastion.example.net:22" />
         </div>
       </div>
       <div class="field">
         <label class="field-label">Jump Host Credential (optional)</label>
-        <select name="jump_credential_id">
+        <select id="net-jump-cred" name="jump_credential_id">
           <option value="">— None —</option>
           {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
         </select>
       </div>
-      <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Primary office workstations & servers" /></div>
+      <div class="field"><label class="field-label">Description</label><input type="text" id="net-desc" name="description" placeholder="Primary office workstations & servers" /></div>
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <label class="check-label"><input type="checkbox" name="discovery_enabled" value="1" checked /> Enable TCP/22 discovery</label>
+        <label class="check-label"><input type="checkbox" id="net-disc" name="discovery_enabled" value="1" checked /> Enable TCP/22 discovery</label>
         <button type="submit" class="btn btn-primary btn-sm">Save Network</button>
       </div>
     </form>
   </div>
 </div>
+<script>
+function luxEditNetwork(n) {
+  document.getElementById("net-id").value = n.id || "";
+  document.getElementById("net-name").value = n.name || "";
+  document.getElementById("net-port").value = n.default_ssh_port || 22;
+  document.getElementById("net-cidrs").value = (n.cidrs || []).join("\n");
+  document.getElementById("net-excluded").value = (n.excluded_cidrs || []).join(", ");
+  document.getElementById("net-cred").value = n.default_credential_id || "";
+  document.getElementById("net-jump").value = n.jump_host || "";
+  document.getElementById("net-jump-cred").value = n.jump_credential_id || "";
+  document.getElementById("net-desc").value = n.description || "";
+  document.getElementById("net-disc").checked = !!n.discovery_enabled;
+  document.getElementById("net-form-title").textContent = "Edit Network: " + n.name;
+  document.getElementById("net-form-reset").style.display = "inline-flex";
+  document.getElementById("net-name").focus();
+}
+function luxResetNetworkForm() {
+  document.getElementById("net-id").value = "";
+  document.getElementById("net-name").value = "";
+  document.getElementById("net-port").value = 22;
+  document.getElementById("net-cidrs").value = "";
+  document.getElementById("net-excluded").value = "";
+  document.getElementById("net-cred").value = "";
+  document.getElementById("net-jump").value = "";
+  document.getElementById("net-jump-cred").value = "";
+  document.getElementById("net-desc").value = "";
+  document.getElementById("net-disc").checked = true;
+  document.getElementById("net-form-title").textContent = "Add / Update Network Range";
+  document.getElementById("net-form-reset").style.display = "none";
+}
+</script>
 
 <!-- Compiled Hybrid Agent Enrollment & Proxmox VE -->
 <div class="grid-2">

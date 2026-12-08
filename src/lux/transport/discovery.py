@@ -44,7 +44,7 @@ def expand_targets(
         if not cidr.strip():
             continue
         net = ipaddress.ip_network(cidr.strip(), strict=False)
-        candidates = [net.network_address] if net.num_addresses == 1 else list(net.hosts())
+        candidates = (net.network_address,) if net.num_addresses == 1 else net.hosts()
         for addr in candidates:
             if any(addr in ex for ex in exclusions):
                 continue

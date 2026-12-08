@@ -168,16 +168,23 @@ async def scan_network_now(request: Request, network_id: str, csrf_token: str = 
         if not net or not net.cidrs:
             return RedirectResponse(url=f"/networks?err={quote_plus('Network has no CIDR ranges configured.')}", status_code=303)
         endpoints = await scan_cidrs(net.cidrs, net.excluded_cidrs, port=net.default_ssh_port or 22)
-        existing_addrs = set(
-            (await session.execute(select(Host.address).where(Host.remote_instance_id.is_(None)))).scalars().all()
-        )
+        existing_rows = (
+            await session.execute(select(Host.address, Host.hostname).where(Host.remote_instance_id.is_(None)))
+        ).all()
+        existing_addrs = {addr for addr, _ in existing_rows}
+        existing_names = {hn.lower() for _, hn in existing_rows}
         added = 0
         for ep in endpoints:
             if ep.ip in existing_addrs:
                 continue
+            cand_name = ep.hostname
+            if cand_name.lower() in existing_names:
+                cand_name = f"{ep.hostname}-{ep.ip.replace('.', '-')}"
+            if cand_name.lower() in existing_names:
+                continue
             session.add(
                 Host(
-                    hostname=ep.hostname,
+                    hostname=cand_name,
                     address=ep.ip,
                     ssh_port=ep.port,
                     os_family=ep.inferred_os,
@@ -188,6 +195,7 @@ async def scan_network_now(request: Request, network_id: str, csrf_token: str = 
                 )
             )
             existing_addrs.add(ep.ip)
+            existing_names.add(cand_name.lower())
             added += 1
         net.last_scanned_at = datetime.now(UTC)
         await session.commit()
@@ -310,7 +318,11 @@ async def add_proxmox_server(
                 verify_tls=verify_tls == "1",
             )
         )
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/networks?err={quote_plus(f'Could not add Proxmox server: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="proxmox_added", target=name.strip())
     return RedirectResponse(url=f"/networks?ok={quote_plus('Proxmox VE server saved.')}", status_code=303)
 

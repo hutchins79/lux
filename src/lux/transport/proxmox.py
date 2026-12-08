@@ -135,9 +135,7 @@ class ProxmoxClient:
         timeout: int = 60,
     ) -> dict[str, Any]:
         """Run a break-glass command inside a VM via Proxmox QEMU Guest Agent."""
-        payload: dict[str, Any] = {"command": command}
-        if args:
-            payload["arg"] = args
+        payload: dict[str, Any] = {"command": [command, *(args or [])]}
         res = await self._request("POST", f"/nodes/{node}/qemu/{vmid}/agent/exec", json=payload)
         pid = int(res["pid"])
 

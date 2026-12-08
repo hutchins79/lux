@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -81,6 +83,10 @@ def build_runtime(settings: Settings, engine: AsyncEngine, session_factory: asyn
         else:
             master_key = generate_master_key()
             key_file.write_text(master_key, encoding="utf-8")
+            try:
+                os.chmod(key_file, 0o600)
+            except OSError:
+                pass
 
     vault = SecretVault(master_key)
     session_secret = settings.session_secret.strip() or vault.derived_session_secret
@@ -135,8 +141,8 @@ def require_admin_or_redirect(request: Request) -> str | RedirectResponse:
 
 
 def csrf_marker_for(request: Request, username: str) -> str:
-    cookie = request.cookies.get("lux_session") or username
-    return cookie[:24]
+    cookie = request.cookies.get("lux_session") or f"sso:{username}"
+    return hashlib.sha256(cookie.encode("utf-8")).hexdigest()[:32]
 
 
 def require_csrf(request: Request, form_token: str | None, username: str) -> None:

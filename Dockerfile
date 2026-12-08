@@ -3,7 +3,7 @@ FROM golang:1.23-alpine AS agent-builder
 
 ARG AGENT_VERSION=0.1.0
 ARG AGENT_SERVICE_NAME=lux-agent
-ARG AGENT_DISPLAY_NAME="Lux Fleet Agent"
+ARG AGENT_DISPLAY_NAME="Lux Asset Agent"
 
 WORKDIR /src/agent
 COPY agent/ ./
@@ -37,7 +37,7 @@ RUN pip install --no-cache-dir . && \
 COPY --from=agent-builder /out/ /app/downloads/
 
 RUN useradd -r -u 10001 -m lux && \
-    chown -R lux:lux /app /data
+    chown -R lux:lux /data
 
 USER lux
 EXPOSE 8080

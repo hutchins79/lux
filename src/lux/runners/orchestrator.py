@@ -74,6 +74,7 @@ class JobOrchestrator:
         self._subscribers: dict[str, list[asyncio.Queue[dict[str, Any]]]] = {}
         self._canary_gates: dict[str, asyncio.Event] = {}
         self._canary_cancelled: set[str] = set()
+        self._bg_tasks: set[asyncio.Task[None]] = set()
 
     def _lock_for_host(self, host_id: str) -> asyncio.Lock:
         lock = self._host_locks.get(host_id)
@@ -174,7 +175,7 @@ class JobOrchestrator:
             await session.commit()
             run_id = run.id
 
-        asyncio.create_task(
+        task = asyncio.create_task(
             self._execute_run(
                 run_id=run_id,
                 result_map=result_map,
@@ -187,6 +188,8 @@ class JobOrchestrator:
             ),
             name=f"lux-run-{run_id[:8]}",
         )
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
         return run_id
 
     async def start_from_template(
@@ -224,7 +227,9 @@ class JobOrchestrator:
         os_filter: str = "any",
     ) -> list[str]:
         query = select(Host).where(Host.status.in_(("active", "offline")))
-        if selector.get("host_ids"):
+        if "host_ids" in selector:
+            if not selector["host_ids"]:
+                return []
             query = query.where(Host.id.in_(selector["host_ids"]))
         if selector.get("network_ids"):
             query = query.where(Host.network_id.in_(selector["network_ids"]))
@@ -344,6 +349,15 @@ class JobOrchestrator:
                     row.status = "skipped"
                     row.stderr_log = reason
                     row.finished_at = datetime.now(UTC)
+                    await self.publish_event(
+                        run_id,
+                        {
+                            "type": "host_finished",
+                            "result_id": res_id,
+                            "hostname": row.hostname,
+                            "status": "skipped",
+                        },
+                    )
             await session.commit()
 
     async def _run_single_host(
@@ -396,12 +410,13 @@ class JobOrchestrator:
                     transport = self._pick_transport(host)
                     res.transport_used = transport
 
+                    agent_rebooted = False
                     if transport == "federation":
                         exit_code = await self._run_via_federation(session, host, job_type, config, _append_out)
                     elif transport == "agent":
                         res.credential_used = f"lux-agent ({host.agent_version or 'enrolled'})"
-                        exit_code = await self._run_via_agent(
-                            session, run_id, result_id, host, job_type, config, _append_out, _append_err
+                        exit_code, agent_rebooted = await self._run_via_agent(
+                            session, run_id, result_id, host, job_type, config, stdout_buf, stderr_buf, _append_out
                         )
                     else:
                         exit_code = await self._run_via_ssh(
@@ -412,9 +427,7 @@ class JobOrchestrator:
                     res.stdout_log = full_out
                     res.stderr_log = "".join(stderr_buf)
                     res.exit_code = exit_code
-                    res.rebooted = "LUX_REBOOT_REQUIRED=true" in full_out.lower() or (
-                        "LUX_REBOOT_REQUIRED=True" in full_out
-                    )
+                    res.rebooted = agent_rebooted or ("lux_reboot_required=true" in full_out.lower())
                     res.status = "succeeded" if exit_code == 0 else "failed"
                     res.finished_at = datetime.now(UTC)
                     await session.commit()
@@ -431,12 +444,15 @@ class JobOrchestrator:
                     return exit_code == 0
 
                 except HostKeyMismatchError as exc:
-                    res.status = "failed"
-                    res.exit_code = 255
-                    res.stdout_log = "".join(stdout_buf)
-                    res.stderr_log = "".join(stderr_buf) + f"\n{exc}\n"
-                    res.finished_at = datetime.now(UTC)
-                    await session.commit()
+                    await session.rollback()
+                    res = await session.get(HostRunResult, result_id)
+                    if res:
+                        res.status = "failed"
+                        res.exit_code = 255
+                        res.stdout_log = "".join(stdout_buf)
+                        res.stderr_log = "".join(stderr_buf) + f"\n{exc}\n"
+                        res.finished_at = datetime.now(UTC)
+                        await session.commit()
                     branding = await load_branding(session, self._settings)
                     await notify_event(
                         session,
@@ -452,12 +468,15 @@ class JobOrchestrator:
                     )
                     return False
                 except Exception as exc:
-                    res.status = "failed"
-                    res.exit_code = 1
-                    res.stdout_log = "".join(stdout_buf)
-                    res.stderr_log = "".join(stderr_buf) + f"\nERROR: {exc}\n"
-                    res.finished_at = datetime.now(UTC)
-                    await session.commit()
+                    await session.rollback()
+                    res = await session.get(HostRunResult, result_id)
+                    if res:
+                        res.status = "failed"
+                        res.exit_code = 1
+                        res.stdout_log = "".join(stdout_buf)
+                        res.stderr_log = "".join(stderr_buf) + f"\nERROR: {exc}\n"
+                        res.finished_at = datetime.now(UTC)
+                        await session.commit()
                     await self.publish_event(
                         run_id,
                         {
@@ -525,9 +544,10 @@ class JobOrchestrator:
         host: Host,
         job_type: str,
         config: dict[str, Any],
+        stdout_buf: list[str],
+        stderr_buf: list[str],
         log_out,
-        log_err,
-    ) -> int:
+    ) -> tuple[int, bool]:
         payload: dict[str, Any] = {
             "result_id": result_id,
             "run_id": run_id,
@@ -552,6 +572,29 @@ class JobOrchestrator:
                     use_sudo=False,
                 )
                 payload["shell"] = "sh"
+        elif job_type == "package":
+            artifact_id = str(config.get("artifact_id") or "")
+            art = await session.get(Artifact, artifact_id)
+            if not art:
+                raise ValueError("Selected artifact not found in vault.")
+            remote_path = (
+                f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                if host.os_family == "windows"
+                else f"/var/tmp/lux-stage/{run_id[:8]}/{art.filename}"
+            )
+            payload["artifact"] = {
+                "id": art.id,
+                "filename": art.filename,
+                "sha256": art.sha256,
+                "remote_path": remote_path,
+            }
+            payload["script"] = build_package_install_command(
+                os_family=host.os_family,
+                remote_path=remote_path,
+                kind=art.kind,
+                install_args=str(config.get("install_args") or ""),
+            )
+            payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
         elif job_type == "script":
             payload["script"] = str(config.get("script") or "")
             payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
@@ -567,12 +610,11 @@ class JobOrchestrator:
         try:
             await asyncio.wait_for(job.done_event.wait(), timeout=timeout_s)
         finally:
-            for chunk in job.stdout_chunks:
-                await log_out(chunk)
-            for chunk in job.stderr_chunks:
-                await log_err(chunk)
+            # Logs were already streamed live to SSE via agent_api.py; persist into DB buffers only
+            stdout_buf.extend(job.stdout_chunks)
+            stderr_buf.extend(job.stderr_chunks)
             self._agent_gateway.clear_job(result_id)
-        return int(job.exit_code if job.exit_code is not None else 1)
+        return int(job.exit_code if job.exit_code is not None else 1), bool(job.rebooted)
 
     async def _run_via_ssh(
         self,
@@ -737,8 +779,15 @@ class JobOrchestrator:
                     check_active_users=bool((chain.pre_hooks or {}).get("check_active_users", True)),
                 )
                 pre_res = await self._ssh.run_command(
-                    host, cred, encode_powershell_command(pre_ps), on_stdout=log_out, on_stderr=log_err
+                    host,
+                    cred,
+                    encode_powershell_command(pre_ps),
+                    on_stdout=log_out,
+                    on_stderr=log_err,
+                    jump_host=jump_host,
+                    jump_cred=jump_cred,
                 )
+                await _pin_if_needed(pre_res)
                 if pre_res.exit_code != 0:
                     return pre_res.exit_code
 
@@ -746,31 +795,58 @@ class JobOrchestrator:
                 for step in missing:
                     art = step.artifact
                     local_file = self._settings.vault_dir / art.rel_path
-                    remote_path = f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                    remote_path = (
+                        f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                        if host.os_family == "windows"
+                        else f"/var/tmp/lux-stage/{run_id[:8]}/{art.filename}"
+                    )
                     await log_out(f"[chain] Step {step.target_version}: staging {art.filename}...\n")
-                    await self._ssh.upload_and_verify(host, cred, local_file, remote_path, art.sha256)
-                    install_ps = build_package_install_command(
+                    up_check = await self._ssh.upload_and_verify(
+                        host,
+                        cred,
+                        local_file,
+                        remote_path,
+                        art.sha256,
+                        jump_host=jump_host,
+                        jump_cred=jump_cred,
+                    )
+                    if up_check and up_check.newly_pinned:
+                        host.ssh_host_key = up_check.pinned_key
+                        await session.commit()
+                    install_cmd = build_package_install_command(
                         os_family=host.os_family,
                         remote_path=remote_path,
                         kind=art.kind,
                         install_args=step.install_args,
                     )
+                    wire_cmd = encode_powershell_command(install_cmd) if host.os_family == "windows" else install_cmd
                     step_res = await self._ssh.run_command(
                         host,
                         cred,
-                        encode_powershell_command(install_ps),
+                        wire_cmd,
                         timeout=900,
                         on_stdout=log_out,
                         on_stderr=log_err,
+                        jump_host=jump_host,
+                        jump_cred=jump_cred,
                     )
+                    await _pin_if_needed(step_res)
                     if step_res.exit_code != 0:
                         await log_err(f"[chain] Aborted at step {step.target_version} (exit={step_res.exit_code})\n")
                         return step_res.exit_code
             finally:
                 if host.os_family == "windows" and chain.probe_slug == "qbd":
-                    await self._ssh.run_command(
-                        host, cred, encode_powershell_command(build_qbd_post_hook_ps1()), on_stdout=log_out
-                    )
+                    try:
+                        await self._ssh.run_command(
+                            host,
+                            cred,
+                            encode_powershell_command(build_qbd_post_hook_ps1()),
+                            on_stdout=log_out,
+                            jump_host=jump_host,
+                            jump_cred=jump_cred,
+                        )
+                    except Exception as post_exc:
+                        await log_err(f"[chain] Warning: post-hook failed: {post_exc}\n")
             return 0
 
         # Default: ad-hoc or saved script
@@ -804,9 +880,9 @@ class JobOrchestrator:
             failed = sum(1 for r in run.results if r.status == "failed")
             skipped = sum(1 for r in run.results if r.status == "skipped")
             total = len(run.results)
-            if failed == 0 and skipped == 0:
+            if total > 0 and ok == total:
                 run.status = "succeeded"
-            elif ok == 0 and failed > 0:
+            elif ok == 0 and (failed > 0 or skipped < total):
                 run.status = "failed"
             else:
                 run.status = "partial"

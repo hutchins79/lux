@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import secrets
+from pathlib import Path
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -21,7 +24,6 @@ from lux.db.models import (
 )
 from lux.runners.patch_chain import index_vault_directory, infer_artifact_kind, infer_version_tag
 from lux.scheduler.cron import compute_next_run
-from lux.transport.ssh_client import compute_file_sha256
 from lux.web.deps import (
     get_runtime,
     record_audit,
@@ -91,7 +93,7 @@ async def create_job_template(
     snapshot_before_run: str = Form(""),
     snapshot_retention: int = Form(2),
     reboot_policy: str = Form("never"),
-    uso_refresh: str = Form("1"),
+    uso_refresh: str = Form(""),
     security_only: str = Form(""),
     artifact_id: str = Form(""),
     install_args: str = Form(""),
@@ -104,12 +106,16 @@ async def create_job_template(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
+    resolved_install_args = install_args.strip()
+    if job_type == "package" and not resolved_install_args and script.strip():
+        resolved_install_args = script.strip()
+
     cfg = {
         "reboot_policy": reboot_policy,
         "uso_refresh": uso_refresh == "1",
         "security_only": security_only == "1",
         "artifact_id": artifact_id,
-        "install_args": install_args.strip(),
+        "install_args": resolved_install_args,
         "chain_id": chain_id,
         "script": script,
     }
@@ -198,15 +204,18 @@ async def run_adhoc_job(
     rt = get_runtime(request)
     if not host_ids:
         return RedirectResponse(url=f"/jobs?err={quote_plus('Select at least one target host.')}", status_code=303)
-    run_id = await rt.orchestrator.create_and_start_run(
-        host_ids=host_ids,
-        job_type=job_type,
-        job_name=f"Ad-hoc {job_type}",
-        config={"script": script, "uso_refresh": True},
-        triggered_by=auth,
-        rollout_strategy=rollout_strategy,
-        snapshot_before_run=snapshot_before_run == "1",
-    )
+    try:
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=host_ids,
+            job_type=job_type,
+            job_name=f"Ad-hoc {job_type}",
+            config={"script": script, "uso_refresh": True},
+            triggered_by=auth,
+            rollout_strategy=rollout_strategy,
+            snapshot_before_run=snapshot_before_run == "1",
+        )
+    except ValueError as exc:
+        return RedirectResponse(url=f"/jobs?err={quote_plus(str(exc))}", status_code=303)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
@@ -225,24 +234,50 @@ async def upload_artifact(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
-    filename = (file.filename or "artifact.bin").replace("\\", "/").split("/")[-1]
+    raw_name = (file.filename or "").replace("\\", "/").split("/")[-1].strip()
+    if not raw_name or raw_name in (".", "..") or raw_name.startswith("."):
+        return RedirectResponse(url=f"/jobs?err={quote_plus('Invalid artifact filename.')}", status_code=303)
+
     rt.settings.vault_dir.mkdir(parents=True, exist_ok=True)
-    dest = rt.settings.vault_dir / filename
-    content = await file.read()
-    dest.write_bytes(content)
-    sha = compute_file_sha256(dest)
+    max_bytes = 512 * 1024 * 1024  # 512 MB cap
+    tmp_path = rt.settings.vault_dir / f".upload-{secrets.token_hex(8)}.tmp"
+    hasher = hashlib.sha256()
+    total_size = 0
+    try:
+        with tmp_path.open("wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > max_bytes:
+                    raise ValueError("Artifact exceeds 512 MB upload limit.")
+                hasher.update(chunk)
+                out.write(chunk)
+    except Exception as exc:
+        tmp_path.unlink(missing_ok=True)
+        return RedirectResponse(url=f"/jobs?err={quote_plus(f'Upload failed: {exc}')}", status_code=303)
+
+    sha = hasher.hexdigest()
+    dest = rt.settings.vault_dir / raw_name
+    if dest.exists():
+        stem = Path(raw_name).stem
+        suffix = Path(raw_name).suffix
+        raw_name = f"{stem}-{sha[:8]}{suffix}"
+        dest = rt.settings.vault_dir / raw_name
+    tmp_path.replace(dest)
 
     async with rt.session_factory() as session:
         art_name = name.strip() or dest.stem
         session.add(
             Artifact(
                 name=art_name,
-                filename=filename,
-                rel_path=filename,
+                filename=raw_name,
+                rel_path=raw_name,
                 sha256=sha,
-                size_bytes=len(content),
-                kind=infer_artifact_kind(filename),
-                version_tag=version_tag.strip() or infer_version_tag(filename),
+                size_bytes=total_size,
+                kind=infer_artifact_kind(raw_name),
+                version_tag=version_tag.strip() or infer_version_tag(raw_name),
                 notes=notes.strip(),
             )
         )
@@ -250,9 +285,10 @@ async def upload_artifact(
             await session.commit()
         except Exception as exc:
             await session.rollback()
+            dest.unlink(missing_ok=True)
             return RedirectResponse(url=f"/jobs?err={quote_plus(f'Upload failed: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="artifact_uploaded", target=art_name, summary=f"sha256={sha[:12]}")
-    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Artifact {filename} staged in vault.')}", status_code=303)
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Artifact {raw_name} staged in vault.')}", status_code=303)
 
 
 @router.post("/vault/reindex")
@@ -277,8 +313,15 @@ async def delete_artifact(request: Request, artifact_id: str, csrf_token: str = 
     async with rt.session_factory() as session:
         art = await session.get(Artifact, artifact_id)
         if art:
-            await session.delete(art)
-            await session.commit()
+            try:
+                await session.delete(art)
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                return RedirectResponse(
+                    url=f"/jobs?err={quote_plus('Artifact is still referenced by a Patch Chain step. Remove the chain step first.')}",
+                    status_code=303,
+                )
     return RedirectResponse(url=f"/jobs?ok={quote_plus('Artifact removed from index.')}", status_code=303)
 
 
@@ -289,8 +332,8 @@ async def create_patch_chain(
     name: str = Form(...),
     probe_slug: str = Form("qbd"),
     description: str = Form(""),
-    stop_services: str = Form("1"),
-    check_active_users: str = Form("1"),
+    stop_services: str = Form(""),
+    check_active_users: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -306,7 +349,11 @@ async def create_patch_chain(
                 pre_hooks={"stop_services": stop_services == "1", "check_active_users": check_active_users == "1"},
             )
         )
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Could not create chain: {exc}')}", status_code=303)
     return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Patch chain {name.strip()} created.')}", status_code=303)
 
 
@@ -335,7 +382,11 @@ async def add_chain_step(
                 install_args=install_args.strip(),
             )
         )
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Could not add step: {exc}')}", status_code=303)
     return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Added step {target_version.strip()} to chain.')}", status_code=303)
 
 
@@ -393,7 +444,11 @@ async def approve_canary_run(request: Request, run_id: str, csrf_token: str = Fo
     if isinstance(auth, RedirectResponse):
         return auth
     require_csrf(request, csrf_token, auth)
-    get_runtime(request).orchestrator.approve_canary(run_id)
+    if not get_runtime(request).orchestrator.approve_canary(run_id):
+        return RedirectResponse(
+            url=f"/runs/{run_id}?err={quote_plus('No active canary gate waiting for this run.')}",
+            status_code=303,
+        )
     return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Canary approved; rolling remaining hosts.')}", status_code=303)
 
 
@@ -403,7 +458,11 @@ async def cancel_canary_run(request: Request, run_id: str, csrf_token: str = For
     if isinstance(auth, RedirectResponse):
         return auth
     require_csrf(request, csrf_token, auth)
-    get_runtime(request).orchestrator.cancel_canary(run_id)
+    if not get_runtime(request).orchestrator.cancel_canary(run_id):
+        return RedirectResponse(
+            url=f"/runs/{run_id}?err={quote_plus('No active canary gate waiting for this run.')}",
+            status_code=303,
+        )
     return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Rollout halted at canary gate.')}", status_code=303)
 
 
@@ -512,7 +571,11 @@ async def create_schedule(
                 next_run_at=next_at,
             )
         )
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/schedules?err={quote_plus(f'Could not create schedule: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="schedule_created", target=name.strip())
     return RedirectResponse(url=f"/schedules?ok={quote_plus(f'Schedule {name.strip()} created.')}", status_code=303)
 

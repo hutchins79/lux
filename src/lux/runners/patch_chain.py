@@ -64,9 +64,23 @@ def compute_missing_chain_steps(
     pending: list[PatchChainStep] = []
     for step in ordered:
         step_key = _version_sort_key(step.target_version)
-        if step_key > cur_key:
+        # If version schemes differ (e.g. '34.0.4005' vs 'R22'), do not silently skip.
+        if step_key[0] != cur_key[0] or step_key > cur_key:
             pending.append(step)
     return pending
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _safe_arg_tokens(raw_args: str) -> list[str]:
+    if not raw_args or not raw_args.strip():
+        return []
+    try:
+        return shlex.split(raw_args.strip())
+    except ValueError:
+        return raw_args.strip().split()
 
 
 def build_package_install_command(
@@ -76,45 +90,58 @@ def build_package_install_command(
     kind: str,
     install_args: str = "",
 ) -> str:
-    """Build a silent installation command for a staged package."""
+    """Build a silent installation command for a staged package with safe argument quoting."""
     if os_family == "windows":
         win_path = remote_path.replace("/", "\\")
         log_path = f"{win_path}.install.log"
-        if kind == "msp":
-            extra = install_args.strip() or "REINSTALL=ALL REINSTALLMODE=omus /qn /norestart"
-            return (
-                f"$p = Start-Process -FilePath 'msiexec.exe' "
-                f"-ArgumentList '/p \"{win_path}\" {extra} /L*v \"{log_path}\"' -Wait -PassThru; "
-                "Write-Output \"msiexec exit code: $($p.ExitCode)\"; "
-                "if ($p.ExitCode -notin @(0, 3010, 1641)) { exit $p.ExitCode }; "
-                "if ($p.ExitCode -in @(3010, 1641)) { Write-Output 'LUX_REBOOT_REQUIRED=true' }; exit 0"
+        wp_lit = _ps_quote(win_path)
+        lp_lit = _ps_quote(log_path)
+        if kind in ("msp", "msi"):
+            default_extra = (
+                "REINSTALL=ALL REINSTALLMODE=omus /qn /norestart"
+                if kind == "msp"
+                else "/qn /norestart"
             )
-        if kind == "msi":
-            extra = install_args.strip() or "/qn /norestart"
+            tokens = _safe_arg_tokens(install_args) or _safe_arg_tokens(default_extra)
+            flag = "/p" if kind == "msp" else "/i"
+            ps_args = ", ".join(
+                [_ps_quote(flag), wp_lit, *(_ps_quote(t) for t in tokens), _ps_quote("/L*v"), lp_lit]
+            )
             return (
-                f"$p = Start-Process -FilePath 'msiexec.exe' "
-                f"-ArgumentList '/i \"{win_path}\" {extra} /L*v \"{log_path}\"' -Wait -PassThru; "
+                f"$argList = @({ps_args}); "
+                "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $argList -Wait -PassThru; "
                 "Write-Output \"msiexec exit code: $($p.ExitCode)\"; "
                 "if ($p.ExitCode -notin @(0, 3010, 1641)) { exit $p.ExitCode }; "
                 "if ($p.ExitCode -in @(3010, 1641)) { Write-Output 'LUX_REBOOT_REQUIRED=true' }; exit 0"
             )
         if kind == "script":
-            return f"& '{win_path}' {install_args}"
-        extra = install_args.strip() or "/S"
+            tokens = _safe_arg_tokens(install_args)
+            ps_args = ", ".join(_ps_quote(t) for t in tokens)
+            if ps_args:
+                return f"$sArgs = @({ps_args}); & {wp_lit} @sArgs"
+            return f"& {wp_lit}"
+        tokens = _safe_arg_tokens(install_args) or ["/S"]
+        ps_args = ", ".join(_ps_quote(t) for t in tokens)
         return (
-            f"$p = Start-Process -FilePath '{win_path}' -ArgumentList '{extra}' -Wait -PassThru; "
+            f"$argList = @({ps_args}); "
+            f"$p = Start-Process -FilePath {wp_lit} -ArgumentList $argList -Wait -PassThru; "
             "Write-Output \"Installer exit code: $($p.ExitCode)\"; "
             "if ($p.ExitCode -notin @(0, 3010)) { exit $p.ExitCode }; exit 0"
         )
 
     q_path = shlex.quote(remote_path)
+    q_extra = " ".join(shlex.quote(t) for t in _safe_arg_tokens(install_args))
     if kind == "deb":
-        return f"sudo -n dpkg -i {q_path} || sudo -n apt-get install -f -y"
+        return (
+            f"(sudo -n env DEBIAN_FRONTEND=noninteractive dpkg -i {q_path} || "
+            f"(sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -f -y && "
+            f"sudo -n env DEBIAN_FRONTEND=noninteractive dpkg -i {q_path}))"
+        )
     if kind == "rpm":
         return f"sudo -n dnf install -y {q_path} || sudo -n rpm -Uvh {q_path}"
-    if kind == "script":
-        return f"chmod +x {q_path} && {q_path} {install_args}"
-    return f"chmod +x {q_path} && {q_path} {install_args}"
+    if q_extra:
+        return f"chmod +x {q_path} && {q_path} {q_extra}"
+    return f"chmod +x {q_path} && {q_path}"
 
 
 def build_qbd_pre_hook_ps1(*, stop_services: bool = True, check_active_users: bool = True) -> str:

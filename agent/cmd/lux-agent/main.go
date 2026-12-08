@@ -7,13 +7,14 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
-	"syscall"
+	"strings"
+	"time"
 
 	"github.com/hutchins79/lux/agent/internal/client"
 	"github.com/hutchins79/lux/agent/internal/config"
+	"github.com/hutchins79/lux/agent/internal/service"
 )
 
 func main() {
@@ -66,10 +67,12 @@ func main() {
 		if err != nil {
 			log.Fatalf("failed to load config %s: %v", target, err)
 		}
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer cancel()
 		log.Printf("Starting %s v%s (server=%s host_id=%s)", cfg.DisplayName, config.Version, cfg.ServerURL, cfg.HostID)
-		client.New(cfg).RunLoop(ctx)
+		if err := service.Run(cfg.ServiceName, func(ctx context.Context) {
+			client.New(cfg).RunLoop(ctx)
+		}); err != nil {
+			log.Fatalf("service exited with error: %v", err)
+		}
 
 	case "install":
 		fs := flag.NewFlagSet("install", flag.ExitOnError)
@@ -95,6 +98,16 @@ func main() {
 	}
 }
 
+func waitWindowsServiceDeleted(svcName string) {
+	for i := 0; i < 20; i++ {
+		out, err := exec.Command("sc.exe", "query", svcName).CombinedOutput()
+		if err != nil || strings.Contains(string(out), "1060") {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
 func installService(svcName, dispName string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -106,6 +119,7 @@ func installService(svcName, dispName string) error {
 		binCmd := fmt.Sprintf("\"%s\" run --service-name \"%s\"", exe, svcName)
 		_ = exec.Command("sc.exe", "stop", svcName).Run()
 		_ = exec.Command("sc.exe", "delete", svcName).Run()
+		waitWindowsServiceDeleted(svcName)
 		if out, err := exec.Command("sc.exe", "create", svcName, "binPath=", binCmd, "start=", "auto", "DisplayName=", dispName).CombinedOutput(); err != nil {
 			return fmt.Errorf("sc create failed: %v (%s)", err, string(out))
 		}
@@ -123,7 +137,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s run --service-name %s
+ExecStart="%s" run --service-name "%s"
 Restart=always
 RestartSec=5
 
@@ -143,7 +157,9 @@ WantedBy=multi-user.target
 func uninstallService(svcName string) error {
 	if runtime.GOOS == "windows" {
 		_ = exec.Command("sc.exe", "stop", svcName).Run()
-		return exec.Command("sc.exe", "delete", svcName).Run()
+		err := exec.Command("sc.exe", "delete", svcName).Run()
+		waitWindowsServiceDeleted(svcName)
+		return err
 	}
 	_ = exec.Command("systemctl", "disable", "--now", svcName+".service").Run()
 	_ = os.Remove(filepath.Join("/etc/systemd/system", svcName+".service"))

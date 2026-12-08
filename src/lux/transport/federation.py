@@ -105,35 +105,46 @@ async def ingest_remote_snapshot(
             session.add(host)
             await session.flush()
 
-        host.hostname = str(item.get("hostname") or host.hostname)
-        host.address = str(item.get("address") or host.address)
-        host.ssh_port = int(item.get("ssh_port") or 22)
-        host.transport_mode = str(item.get("transport_mode") or "ssh")
+        host.hostname = str(item.get("hostname") or host.hostname)[:255]
+        host.address = str(item.get("address") or host.address)[:255]
+        try:
+            host.ssh_port = int(item.get("ssh_port") or 22)
+        except (TypeError, ValueError):
+            host.ssh_port = 22
+        host.transport_mode = str(item.get("transport_mode") or "ssh")[:16]
         host.agent_online = bool(item.get("agent_online", False))
-        host.agent_version = item.get("agent_version")
-        host.os_family = str(item.get("os_family") or "unknown")
+        host.agent_version = str(item["agent_version"])[:32] if item.get("agent_version") else None
+        host.os_family = str(item.get("os_family") or "unknown")[:32]
         host.os_version_summary = str(item.get("os_version_summary") or "")[:256]
         host.domain_or_workgroup = str(item.get("domain_or_workgroup") or "")[:128]
-        host.tags = list(item.get("tags") or [])
-        host.status = str(item.get("status") or "active")
+        host.tags = list(item.get("tags") or []) if isinstance(item.get("tags"), list) else []
+        host.status = str(item.get("status") or "active")[:32]
         host.reboot_required = bool(item.get("reboot_required", False))
-        host.pending_updates_count = int(item.get("pending_updates_count") or 0)
-        host.disk_max_used_pct = item.get("disk_max_used_pct")
-        host.uptime_seconds = item.get("uptime_seconds")
+        try:
+            host.pending_updates_count = int(item.get("pending_updates_count") or 0)
+        except (TypeError, ValueError):
+            host.pending_updates_count = 0
+        host.disk_max_used_pct = item.get("disk_max_used_pct") if isinstance(item.get("disk_max_used_pct"), int) else None
+        host.uptime_seconds = item.get("uptime_seconds") if isinstance(item.get("uptime_seconds"), int) else None
         host.last_seen_at = _parse_iso(item.get("last_seen_at")) or now
         host.last_inventory_at = _parse_iso(item.get("last_inventory_at"))
 
-        # Sync custom facts
+        # Sync custom facts (deduplicated by probe_slug)
         await session.execute(delete(HostFact).where(HostFact.host_id == host.id))
+        seen_slugs: set[str] = set()
         for f in item.get("facts") or []:
             if isinstance(f, dict) and f.get("probe_slug"):
+                slug = str(f["probe_slug"])[:64]
+                if slug in seen_slugs:
+                    continue
+                seen_slugs.add(slug)
                 session.add(
                     HostFact(
                         host_id=host.id,
-                        probe_slug=str(f["probe_slug"])[:64],
+                        probe_slug=slug,
                         summary_badge=str(f.get("summary_badge", ""))[:128],
                         status=str(f.get("status", "ok"))[:32],
-                        data=f.get("data") or {},
+                        data=f.get("data") if isinstance(f.get("data"), dict) else {},
                     )
                 )
 

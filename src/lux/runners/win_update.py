@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import re
+
+_VALID_KB_RE = re.compile(r"^KB\d{4,10}$", re.IGNORECASE)
+_VALID_REBOOT_POLICIES = frozenset({"never", "if_required"})
 
 
 def build_windows_update_script(
@@ -13,17 +17,13 @@ def build_windows_update_script(
     reboot_policy: str = "never",  # never | if_required
     exclude_kbs: list[str] | None = None,
 ) -> str:
-    """Build a deterministic Windows Update PowerShell script.
-
-    When invoked over OpenSSH (`use_trampoline=True`), wraps WUA COM calls inside a
-    self-cleaning NT AUTHORITY\\SYSTEM Scheduled Task to bypass remote token E_ACCESSDENIED.
-    When invoked natively by `lux-agent` running as LocalSystem (`use_trampoline=False`),
-    executes directly in the local SYSTEM context.
-    """
+    """Build a deterministic Windows Update PowerShell script."""
     safe_run = re.sub(r"[^a-zA-Z0-9_-]", "", run_id)[:24] or "adhoc"
-    excluded_array = ",".join(f"'{kb.strip().upper()}'" for kb in (exclude_kbs or []) if kb.strip())
+    policy = reboot_policy if reboot_policy in _VALID_REBOOT_POLICIES else "never"
+    clean_kbs = [kb.strip().upper() for kb in (exclude_kbs or []) if _VALID_KB_RE.match(kb.strip())]
+    excluded_array = ",".join(f"'{kb}'" for kb in clean_kbs)
     uso_flag = "$true" if uso_refresh else "$false"
-    reboot_flag = "$true" if reboot_policy == "if_required" else "$false"
+    reboot_flag = "$true" if policy == "if_required" else "$false"
 
     inner_ps = f"""
 $ErrorActionPreference = 'Continue'
@@ -47,6 +47,7 @@ try {{
     $searcher = $session.CreateUpdateSearcher()
     $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
     $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
+    $instReboot = $false
 
     foreach ($u in $result.Updates) {{
         $kbs = @($u.KBArticleIDs | ForEach-Object {{ "KB$_".ToUpper() }})
@@ -69,12 +70,19 @@ try {{
         $downloader.Updates = $toInstall
         $dlRes = $downloader.Download()
         Write-LuxLog "Download result code: $($dlRes.ResultCode)"
+        if ($dlRes.ResultCode -notin @(2, 3)) {{
+            throw "Windows Update download failed with WUA ResultCode $($dlRes.ResultCode)"
+        }}
 
         Write-LuxLog "Installing $($toInstall.Count) update(s)..."
         $installer = $session.CreateUpdateInstaller()
         $installer.Updates = $toInstall
         $instRes = $installer.Install()
         Write-LuxLog "Install result code: $($instRes.ResultCode) | RebootRequired=$($instRes.RebootRequired)"
+        if ($instRes.RebootRequired) {{ $instReboot = $true }}
+        if ($instRes.ResultCode -notin @(2, 3)) {{
+            throw "Windows Update install failed with WUA ResultCode $($instRes.ResultCode)"
+        }}
     }}
 
     if ({uso_flag}) {{
@@ -82,14 +90,15 @@ try {{
         $uso = "$env:SystemRoot\\System32\\UsoClient.exe"
         if (Test-Path $uso) {{
             Start-Process -FilePath $uso -ArgumentList 'RefreshSettings' -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue
-            Start-Process -FilePath $uso -ArgumentList 'StartScan' -WindowStyle Hidden -ErrorAction SilentlyContinue
+            Start-Process -FilePath $uso -ArgumentList 'StartScan' -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 3
         }}
     }}
 
-    $rebootPending = (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') -or
+    $rebootPending = $instReboot -or
+                     (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') -or
                      (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired')
-    Write-LuxLog "LUX_REBOOT_REQUIRED=$rebootPending"
+    Write-LuxLog "LUX_REBOOT_REQUIRED=$($rebootPending.ToString().ToLower())"
     if ($rebootPending -and {reboot_flag}) {{
         Write-LuxLog 'Reboot policy=if_required; scheduling controlled restart in 15s...'
         shutdown.exe /r /t 15 /c "Lux scheduled maintenance reboot"
@@ -104,9 +113,6 @@ try {{
 
     if not use_trampoline:
         return inner_ps
-
-    # Escape single quotes inside here-string safely by Base64-encoding the inner runner
-    import base64
 
     inner_b64 = base64.b64encode(inner_ps.encode("utf-8")).decode("ascii")
     return f"""

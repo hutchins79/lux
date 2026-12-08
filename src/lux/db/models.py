@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -145,6 +146,7 @@ class Host(Base):
     __tablename__ = "hosts"
     __table_args__ = (
         UniqueConstraint("remote_instance_id", "hostname", name="uq_host_instance_hostname"),
+        Index("uq_local_host_hostname", "hostname", unique=True, sqlite_where=text("remote_instance_id IS NULL")),
     )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)

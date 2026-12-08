@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/v1", tags=["api"])
 class ApiRunJobRequest(BaseModel):
     template_name: str | None = None
     job_type: str = "inventory"
-    host_ids: list[str]
+    host_ids: list[str] = Field(..., min_length=1)
     config: dict[str, Any] = {}
 
 
@@ -232,21 +232,24 @@ async def api_trigger_job(
         )
         return {"status": "pending_approval", "approval_id": approval.id}
 
-    if body.template_name:
-        tpl = (
-            await session.execute(select(JobTemplate).where(JobTemplate.name == body.template_name))
-        ).scalar_one_or_none()
-        if not tpl:
-            raise HTTPException(status_code=404, detail=f"Job template '{body.template_name}' not found.")
-        run_id = await rt.orchestrator.start_from_template(
-            tpl.id, target_selector={"host_ids": body.host_ids}, triggered_by=f"api:{token.name}"
-        )
-    else:
-        run_id = await rt.orchestrator.create_and_start_run(
-            host_ids=body.host_ids,
-            job_type=body.job_type,
-            job_name=f"API {body.job_type}",
-            config=body.config,
-            triggered_by=f"api:{token.name}",
-        )
+    try:
+        if body.template_name:
+            tpl = (
+                await session.execute(select(JobTemplate).where(JobTemplate.name == body.template_name))
+            ).scalar_one_or_none()
+            if not tpl:
+                raise HTTPException(status_code=404, detail=f"Job template '{body.template_name}' not found.")
+            run_id = await rt.orchestrator.start_from_template(
+                tpl.id, target_selector={"host_ids": body.host_ids}, triggered_by=f"api:{token.name}"
+            )
+        else:
+            run_id = await rt.orchestrator.create_and_start_run(
+                host_ids=body.host_ids,
+                job_type=body.job_type,
+                job_name=f"API {body.job_type}",
+                config=body.config,
+                triggered_by=f"api:{token.name}",
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     return {"status": "started", "run_id": run_id}

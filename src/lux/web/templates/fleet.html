@@ -32,14 +32,14 @@
 
 <!-- Multi-Instance Federation Switcher -->
 <div class="pill-bar">
-  <a href="/?instance=all&os_filter={{ filter_os }}&q={{ filter_q }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
+  <a href="/?instance=all&os_filter={{ filter_os }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
     All Instances
   </a>
-  <a href="/?instance=local&os_filter={{ filter_os }}&q={{ filter_q }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
+  <a href="/?instance=local&os_filter={{ filter_os }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
     <span class="dot dot-ok"></span> {{ branding.instance_name }} (Local)
   </a>
   {% for inst in remote_instances %}
-  <a href="/?instance={{ inst.slug }}&os_filter={{ filter_os }}&q={{ filter_q }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
+  <a href="/?instance={{ inst.slug }}&os_filter={{ filter_os }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
     <span class="dot {% if inst.status == 'online' %}dot-ok{% elif inst.status == 'stale' %}dot-warn{% else %}dot-danger{% endif %}"></span>
     {{ inst.name }}
   </a>

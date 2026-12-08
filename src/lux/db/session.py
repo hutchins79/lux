@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import AsyncIterator
+from contextlib import closing
 from pathlib import Path
 
 from sqlalchemy import event
@@ -55,9 +56,9 @@ def hot_backup_sqlite(database_url: str, dest_path: Path) -> Path:
     """Create a consistent point-in-time SQLite snapshot using the online backup API."""
     if not database_url.startswith("sqlite"):
         raise ValueError("Hot SQLite backup is only supported for SQLite databases.")
-    raw_path = database_url.split(":///", 1)[-1]
+    raw_path = database_url.split(":///", 1)[-1].split("?", 1)[0]
     src_path = Path(raw_path)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(str(src_path)) as src, sqlite3.connect(str(dest_path)) as dst:
+    with closing(sqlite3.connect(str(src_path))) as src, closing(sqlite3.connect(str(dest_path))) as dst:
         src.backup(dst)
     return dest_path

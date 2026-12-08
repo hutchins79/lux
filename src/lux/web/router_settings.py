@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import re
+import tempfile
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
+from starlette.background import BackgroundTask
 
 from lux.branding.service import (
     ALLOWED_THEMES,
     HEX_COLOR_RE,
     THEME_PRESETS,
     load_branding,
+    sanitize_http_url,
     save_branding_asset,
     save_branding_settings,
 )
@@ -41,7 +47,6 @@ from lux.security.auth import (
     VALID_API_SCOPES,
     generate_prefixed_token,
     hash_password,
-    hash_token,
 )
 from lux.security.vault import compute_ssh_public_key_fingerprint, generate_ed25519_keypair
 from lux.transport.federation import pull_remote_instance
@@ -174,6 +179,11 @@ async def update_appearance(
         preset = THEME_PRESETS.get(theme_preset)
         accent_color = preset["accent"] if preset else "#f59e0b"
 
+    try:
+        clean_support_url = sanitize_http_url(support_url)
+    except ValueError as exc:
+        return RedirectResponse(url=f"/settings?tab=appearance&err={quote_plus(f'Support URL: {exc}')}", status_code=303)
+
     safe_svc = re.sub(r"[^a-zA-Z0-9_-]", "", agent_service_name.strip()) or "lux-agent"
 
     async with rt.session_factory() as session:
@@ -185,7 +195,7 @@ async def update_appearance(
                 "branding_instance_name": instance_name.strip() or "Primary Site",
                 "branding_login_headline": login_headline.strip(),
                 "branding_footer_text": footer_text.strip(),
-                "branding_support_url": support_url.strip(),
+                "branding_support_url": clean_support_url,
                 "branding_hide_powered_by": "true" if hide_powered_by == "1" else "false",
                 "branding_theme_default": theme_default,
                 "branding_theme_preset": theme_preset,
@@ -231,7 +241,7 @@ async def add_remote_instance(
     base_url: str = Form(""),
     remote_token: str = Form(""),
     badge_color: str = Form("#3b82f6"),
-    verify_tls: str = Form("1"),
+    verify_tls: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -255,33 +265,34 @@ async def add_remote_instance(
             status="unknown",
         )
         session.add(inst)
-        await session.flush()
-
-        if inst.mode == "spoke_relay":
-            full_tok, prefix, tok_hash = generate_prefixed_token("lux_fed")
-            inst.token_prefix = prefix
-            inst.token_hash = tok_hash
-            reveal_key = rt.one_time_secrets.put(
-                {
-                    "kind": "federation_spoke",
-                    "label": inst.name,
-                    "token": full_tok,
-                    "hub_url": f"{rt.settings.public_url.rstrip('/')}/api/v1/federation/sync",
-                }
-            )
-        else:
-            if not base_url.strip() or not remote_token.strip():
-                await session.rollback()
-                return RedirectResponse(
-                    url=f"/settings?tab=instances&err={quote_plus('Direct Pull requires remote Base URL and API/Federation token.')}",
-                    status_code=303,
-                )
-            inst.encrypted_token = rt.vault.encrypt_json(
-                {"token": remote_token.strip()}, aad=f"remote_instances:{inst.id}"
-            )
-            inst.token_hash = hash_token(remote_token.strip())
-
         try:
+            await session.flush()
+
+            if inst.mode == "spoke_relay":
+                full_tok, prefix, tok_hash = generate_prefixed_token("lux_fed")
+                inst.token_prefix = prefix
+                inst.token_hash = tok_hash
+                reveal_key = rt.one_time_secrets.put(
+                    {
+                        "kind": "federation_spoke",
+                        "label": inst.name,
+                        "token": full_tok,
+                        "hub_url": f"{rt.settings.public_url.rstrip('/')}/api/v1/federation/sync",
+                    }
+                )
+            else:
+                if not base_url.strip() or not remote_token.strip():
+                    await session.rollback()
+                    return RedirectResponse(
+                        url=f"/settings?tab=instances&err={quote_plus('Direct Pull requires remote Base URL and API/Federation token.')}",
+                        status_code=303,
+                    )
+                inst.encrypted_token = rt.vault.encrypt_json(
+                    {"token": remote_token.strip()}, aad=f"remote_instances:{inst.id}"
+                )
+                # Never store outbound pull tokens in token_hash (prevents inbound cross-direction auth)
+                inst.token_hash = None
+
             await session.commit()
         except Exception as exc:
             await session.rollback()
@@ -362,11 +373,18 @@ async def generate_ssh_credential(
             description=description.strip(),
         )
         session.add(cred)
-        await session.flush()
-        cred.encrypted_payload = rt.vault.encrypt_json(
-            {"username": cred.username, "private_key": priv}, aad=f"credentials:{cred.id}"
-        )
-        await session.commit()
+        try:
+            await session.flush()
+            cred.encrypted_payload = rt.vault.encrypt_json(
+                {"username": cred.username, "private_key": priv}, aad=f"credentials:{cred.id}"
+            )
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(
+                url=f"/settings?tab=credentials&err={quote_plus(f'Could not generate SSH key: {exc}')}",
+                status_code=303,
+            )
         await record_audit(session, actor=auth, action="ssh_key_generated", target=cred.name, summary=fp)
     return RedirectResponse(
         url=f"/settings?tab=credentials&ok={quote_plus(f'Generated Ed25519 key {cred.name} ({fp}).')}",
@@ -406,16 +424,24 @@ async def add_credential(
             description=description.strip(),
         )
         session.add(cred)
-        await session.flush()
-        payload = {
-            "username": username.strip(),
-            "private_key": private_key.strip(),
-            "passphrase": passphrase,
-            "password": password,
-            "api_token": api_token.strip(),
-        }
-        cred.encrypted_payload = rt.vault.encrypt_json(payload, aad=f"credentials:{cred.id}")
-        await session.commit()
+        resolved_passphrase = passphrase or (password if kind == "ssh_key" else "")
+        try:
+            await session.flush()
+            payload = {
+                "username": username.strip(),
+                "private_key": private_key.strip(),
+                "passphrase": resolved_passphrase,
+                "password": password,
+                "api_token": api_token.strip(),
+            }
+            cred.encrypted_payload = rt.vault.encrypt_json(payload, aad=f"credentials:{cred.id}")
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(
+                url=f"/settings?tab=credentials&err={quote_plus(f'Could not save credential: {exc}')}",
+                status_code=303,
+            )
         await record_audit(session, actor=auth, action="credential_added", target=cred.name, summary=kind)
     return RedirectResponse(url=f"/settings?tab=credentials&ok={quote_plus(f'Credential {name.strip()} encrypted & saved.')}", status_code=303)
 
@@ -478,10 +504,14 @@ def _build_channel_config_and_secrets(
             {"bot_token": bot_token.strip() or existing_secrets.get("bot_token", "")},
         )
     if kind == "email":
+        try:
+            parsed_port = int(smtp_port.strip() or 587)
+        except ValueError:
+            raise ValueError("SMTP Port must be a valid integer.") from None
         return (
             {
                 "smtp_host": smtp_host.strip(),
-                "smtp_port": int(smtp_port.strip() or 587),
+                "smtp_port": parsed_port,
                 "smtp_username": smtp_username.strip(),
                 "from_addr": from_addr.strip(),
                 "to_addr": to_addr.strip(),
@@ -529,35 +559,34 @@ async def save_alert_channel(
         ch = await session.get(AlertChannel, channel_id) if channel_id else None
         existing_secrets = decrypt_channel_secrets(ch, rt.vault) if ch else {}
 
-        cfg, sec = _build_channel_config_and_secrets(
-            kind=kind,
-            existing_secrets=existing_secrets,
-            chat_id=chat_id,
-            bot_token=bot_token,
-            smtp_host=smtp_host,
-            smtp_port=smtp_port,
-            smtp_username=smtp_username,
-            smtp_password=smtp_password,
-            from_addr=from_addr,
-            to_addr=to_addr,
-            use_starttls=use_starttls == "1",
-            webhook_url=webhook_url,
-            webhook_secret=webhook_secret,
-        )
-
-        if ch is None:
-            ch = AlertChannel(name=name.strip(), kind=kind)
-            session.add(ch)
-            await session.flush()
-
-        ch.name = name.strip()
-        ch.kind = kind
-        ch.is_enabled = is_enabled == "1"
-        ch.config = cfg
-        ch.events = list(events)
-        ch.encrypted_secrets = rt.vault.encrypt_json(sec, aad=f"alert_channels:{ch.id}")
-
         try:
+            cfg, sec = _build_channel_config_and_secrets(
+                kind=kind,
+                existing_secrets=existing_secrets,
+                chat_id=chat_id,
+                bot_token=bot_token,
+                smtp_host=smtp_host,
+                smtp_port=smtp_port,
+                smtp_username=smtp_username,
+                smtp_password=smtp_password,
+                from_addr=from_addr,
+                to_addr=to_addr,
+                use_starttls=use_starttls == "1",
+                webhook_url=webhook_url,
+                webhook_secret=webhook_secret,
+            )
+
+            if ch is None:
+                ch = AlertChannel(name=name.strip(), kind=kind)
+                session.add(ch)
+                await session.flush()
+
+            ch.name = name.strip()
+            ch.kind = kind
+            ch.is_enabled = is_enabled == "1"
+            ch.config = cfg
+            ch.events = list(events)
+            ch.encrypted_secrets = rt.vault.encrypt_json(sec, aad=f"alert_channels:{ch.id}")
             await session.commit()
         except Exception as exc:
             await session.rollback()
@@ -596,23 +625,23 @@ async def test_alert_draft(
     async with rt.session_factory() as session:
         existing = await session.get(AlertChannel, channel_id) if channel_id else None
         existing_secrets = decrypt_channel_secrets(existing, rt.vault) if existing else {}
-        cfg, sec = _build_channel_config_and_secrets(
-            kind=kind,
-            existing_secrets=existing_secrets,
-            chat_id=chat_id,
-            bot_token=bot_token,
-            smtp_host=smtp_host,
-            smtp_port=smtp_port,
-            smtp_username=smtp_username,
-            smtp_password=smtp_password,
-            from_addr=from_addr,
-            to_addr=to_addr,
-            use_starttls=use_starttls == "1",
-            webhook_url=webhook_url,
-            webhook_secret=webhook_secret,
-        )
-        branding = await load_branding(session, rt.settings)
         try:
+            cfg, sec = _build_channel_config_and_secrets(
+                kind=kind,
+                existing_secrets=existing_secrets,
+                chat_id=chat_id,
+                bot_token=bot_token,
+                smtp_host=smtp_host,
+                smtp_port=smtp_port,
+                smtp_username=smtp_username,
+                smtp_password=smtp_password,
+                from_addr=from_addr,
+                to_addr=to_addr,
+                use_starttls=use_starttls == "1",
+                webhook_url=webhook_url,
+                webhook_secret=webhook_secret,
+            )
+            branding = await load_branding(session, rt.settings)
             await send_via_config(
                 kind=kind,
                 config=cfg,
@@ -709,7 +738,11 @@ async def create_api_token(
                 is_active=True,
             )
         )
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/settings?tab=ai&err={quote_plus(f'Could not create token: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="api_token_created", target=name.strip(), summary=",".join(clean_scopes))
 
     reveal_key = rt.one_time_secrets.put({"kind": "api_token", "label": name.strip(), "token": full_tok})
@@ -746,17 +779,31 @@ async def decide_approval(
     rt = get_runtime(request)
 
     async with rt.session_factory() as session:
-        item = await session.get(PendingApproval, approval_id)
-        if not item or item.status != "pending":
+        # Atomically claim pending approval to prevent double-click execution races
+        claim = await session.execute(
+            update(PendingApproval)
+            .where(PendingApproval.id == approval_id, PendingApproval.status == "pending")
+            .values(
+                status="processing" if decision == "approve" else "rejected",
+                decision_note=note.strip(),
+                decided_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+        if claim.rowcount != 1:
             return RedirectResponse(url="/settings?tab=ai", status_code=303)
-        item.decision_note = note.strip()
-        item.decided_at = datetime.now(UTC)
+
+        item = await session.get(PendingApproval, approval_id)
+        if not item:
+            return RedirectResponse(url="/settings?tab=ai", status_code=303)
 
         if decision == "approve":
             payload = item.payload or {}
             host_ids = list(payload.get("host_ids") or [])
             tpl_name = payload.get("template_name")
             try:
+                if not host_ids:
+                    raise ValueError("Approval payload contains no target host IDs.")
                 if tpl_name:
                     tpl = (
                         await session.execute(select(JobTemplate).where(JobTemplate.name == tpl_name))
@@ -777,6 +824,7 @@ async def decide_approval(
                 item.status = "executed"
                 item.result_summary = f"Run started: {run_id}"
                 await session.commit()
+                await record_audit(session, actor=auth, action="approval_executed", target=item.id, summary=f"run_id={run_id}")
                 return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
             except Exception as exc:
                 item.status = "failed"
@@ -784,8 +832,6 @@ async def decide_approval(
                 await session.commit()
                 return RedirectResponse(url=f"/settings?tab=ai&err={quote_plus(str(exc))}", status_code=303)
         else:
-            item.status = "rejected"
-            await session.commit()
             await record_audit(session, actor=auth, action="approval_rejected", target=item.id)
     return RedirectResponse(url=f"/settings?tab=ai&ok={quote_plus('Request rejected.')}", status_code=303)
 
@@ -823,6 +869,13 @@ async def download_sqlite_backup(request: Request):
         return auth
     rt = get_runtime(request)
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    dest = rt.settings.data_dir / f"lux-hot-backup-{ts}.db"
-    hot_backup_sqlite(rt.settings.database_url, dest)
-    return FileResponse(dest, filename=dest.name, media_type="application/octet-stream")
+    fd, tmp_name = tempfile.mkstemp(prefix=f"lux-hot-backup-{ts}-", suffix=".db")
+    os.close(fd)
+    dest = Path(tmp_name)
+    await asyncio.to_thread(hot_backup_sqlite, rt.settings.database_url, dest)
+    return FileResponse(
+        dest,
+        filename=f"lux-hot-backup-{ts}.db",
+        media_type="application/octet-stream",
+        background=BackgroundTask(dest.unlink, missing_ok=True),
+    )

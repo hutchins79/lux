@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -103,7 +104,17 @@ class AgentGateway:
         return self._active_jobs.get(result_id)
 
     def clear_job(self, result_id: str) -> None:
-        self._active_jobs.pop(result_id, None)
+        job = self._active_jobs.pop(result_id, None)
+        if job:
+            queued = self._offline_queues.get(job.host_id)
+            if queued:
+                self._offline_queues[job.host_id] = [m for m in queued if m.get("result_id") != result_id]
+                if not self._offline_queues[job.host_id]:
+                    self._offline_queues.pop(job.host_id, None)
+
+
+def _ps_lit(s: str) -> str:
+    return "'" + s.replace("'", "''") + "'"
 
 
 def build_agent_install_windows(
@@ -114,15 +125,16 @@ def build_agent_install_windows(
     """Generate a 1-liner PowerShell installer downloading the compiled Go agent from this Lux server."""
     base = public_url.rstrip("/")
     svc = branding.agent_service_name
-    disp = branding.agent_display_name.replace("'", "''")
+    disp = branding.agent_display_name
+    dl_url = f"{base}/downloads/lux-agent-windows-amd64.exe"
     return (
         "$ErrorActionPreference='Stop'; "
-        f"$dir='C:\\Program Files\\{svc}'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
-        f"$bin=Join-Path $dir '{svc}.exe'; "
-        f"Invoke-WebRequest -Uri '{base}/downloads/lux-agent-windows-amd64.exe' -OutFile $bin; "
-        f"& $bin enroll --server '{base}' --token '{enrollment_token}' --service-name '{svc}' --display-name '{disp}'; "
-        f"& $bin install --service-name '{svc}' --display-name '{disp}'; "
-        f"Write-Host '{disp} enrolled and running.' -ForegroundColor Green"
+        f"$dir=Join-Path 'C:\\Program Files' {_ps_lit(svc)}; New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
+        f"$bin=Join-Path $dir {_ps_lit(svc + '.exe')}; "
+        f"Invoke-WebRequest -Uri {_ps_lit(dl_url)} -OutFile $bin; "
+        f"& $bin enroll --server {_ps_lit(base)} --token {_ps_lit(enrollment_token)} --service-name {_ps_lit(svc)} --display-name {_ps_lit(disp)}; "
+        f"& $bin install --service-name {_ps_lit(svc)} --display-name {_ps_lit(disp)}; "
+        f"Write-Host {_ps_lit(disp + ' enrolled and running.')} -ForegroundColor Green"
     )
 
 
@@ -132,13 +144,16 @@ def build_agent_install_linux(
     branding: BrandingConfig,
 ) -> str:
     """Generate a 1-liner Bash installer downloading the compiled Go agent from this Lux server."""
-    base = public_url.rstrip("/")
-    svc = branding.agent_service_name
+    base = shlex.quote(public_url.rstrip("/"))
+    base_prefix = shlex.quote(public_url.rstrip("/") + "/downloads/lux-agent-linux-")
+    tok = shlex.quote(enrollment_token)
+    svc = shlex.quote(branding.agent_service_name)
+    disp = shlex.quote(branding.agent_display_name)
     return (
         "ARCH=$(uname -m); "
         "case $ARCH in x86_64) GOARCH=amd64;; aarch64|arm64) GOARCH=arm64;; *) echo 'Unsupported arch'; exit 1;; esac; "
-        f"sudo curl -fsSL '{base}/downloads/lux-agent-linux-'$GOARCH -o /usr/local/bin/{svc} && "
+        f"sudo curl -fsSL {base_prefix}\"$GOARCH\" -o /usr/local/bin/{svc} && "
         f"sudo chmod +x /usr/local/bin/{svc} && "
-        f"sudo /usr/local/bin/{svc} enroll --server '{base}' --token '{enrollment_token}' --service-name '{svc}' && "
-        f"sudo /usr/local/bin/{svc} install --service-name '{svc}'"
+        f"sudo /usr/local/bin/{svc} enroll --server {base} --token {tok} --service-name {svc} --display-name {disp} && "
+        f"sudo /usr/local/bin/{svc} install --service-name {svc} --display-name {disp}"
     )

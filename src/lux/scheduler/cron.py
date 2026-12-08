@@ -41,6 +41,7 @@ class BackgroundScheduler:
         self._vault = vault
         self._trigger_schedule = trigger_schedule_cb
         self._task: asyncio.Task[None] | None = None
+        self._child_tasks: set[asyncio.Task[None]] = set()
         self._stop = asyncio.Event()
 
     def start(self) -> None:
@@ -80,18 +81,24 @@ class BackgroundScheduler:
         async with self._session_factory() as session:
             schedules = (await session.execute(select(Schedule).where(Schedule.is_enabled.is_(True)))).scalars().all()
             for sched in schedules:
-                if sched.next_run_at is None:
-                    sched.next_run_at = compute_next_run(sched.cron_expr, sched.timezone, now)
-                    await session.commit()
-                    continue
-                next_at = sched.next_run_at
-                if next_at.tzinfo is None:
-                    next_at = next_at.replace(tzinfo=UTC)
-                if next_at <= now:
-                    sched.last_run_at = now
-                    sched.next_run_at = compute_next_run(sched.cron_expr, sched.timezone, now)
-                    await session.commit()
-                    asyncio.create_task(self._trigger_schedule(sched.id))
+                try:
+                    if sched.next_run_at is None:
+                        sched.next_run_at = compute_next_run(sched.cron_expr, sched.timezone, now)
+                        await session.commit()
+                        continue
+                    next_at = sched.next_run_at
+                    if next_at.tzinfo is None:
+                        next_at = next_at.replace(tzinfo=UTC)
+                    if next_at <= now:
+                        sched.last_run_at = now
+                        sched.next_run_at = compute_next_run(sched.cron_expr, sched.timezone, now)
+                        await session.commit()
+                        task = asyncio.create_task(self._trigger_schedule(sched.id))
+                        self._child_tasks.add(task)
+                        task.add_done_callback(self._child_tasks.discard)
+                except Exception as exc:
+                    await session.rollback()
+                    log.warning("Schedule '%s' evaluation failed: %s", sched.name, exc)
 
     async def _sync_federated_instances(self) -> None:
         async with self._session_factory() as session:

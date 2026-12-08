@@ -3,7 +3,7 @@
 {% block heading %}Fleet-Wide Software Search{% endblock %}
 
 {% block topbar_actions %}
-  <a href="/software/export.csv?q={{ q }}" class="btn btn-sm">Export CSV</a>
+  <a href="/software/export.csv?q={{ q | urlencode }}" class="btn btn-sm">Export CSV</a>
 {% endblock %}
 
 {% block content %}

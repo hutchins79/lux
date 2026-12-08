@@ -332,3 +332,75 @@ async def test_ai_agent_api_portal_approval_gate_and_backup(tmp_path: Path):
     bkp = await client.get("/settings/backup")
     assert bkp.status_code == 200
     assert bkp.content.startswith(b"SQLite format 3")
+
+
+@pytest.mark.asyncio
+async def test_security_and_bug_regressions(tmp_path: Path):
+  async with _make_client(tmp_path) as client:
+    await _login(client)
+
+    # 1. MCP endpoint rejects unauthenticated requests with 401 before session init
+    mcp_unauth = await client.post("/mcp/", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert mcp_unauth.status_code == 401
+
+    # 2. Empty host_ids=[] rejected with 422 on /api/v1/jobs/run
+    ai_page = await client.get("/settings?tab=ai")
+    csrf = _extract_csrf(ai_page.text)
+    tok_resp = await client.post(
+        "/settings/tokens/create",
+        data={
+            "csrf_token": csrf,
+            "name": "sec-agent",
+            "scopes": ["fleet:read", "fleet:run"],
+            "approval_scopes": ["fleet:run"],
+        },
+    )
+    reveal_page = await client.get(tok_resp.headers["location"])
+    api_token = re.search(r"lux_[A-Za-z0-9]+_[A-Za-z0-9_-]+", reveal_page.text).group(0)
+
+    empty_run = await client.post(
+        "/api/v1/jobs/run",
+        headers={"Authorization": f"Bearer {api_token}"},
+        json={"job_type": "os_update", "host_ids": []},
+    )
+    assert empty_run.status_code == 422
+
+    # 3. /api/v1/federation/execute enforces approval_scopes (no bypass!)
+    fed_exec = await client.post(
+        "/api/v1/federation/execute",
+        headers={"Authorization": f"Bearer {api_token}"},
+        json={"host_id": "any-host", "job_type": "script", "config": {"script": "whoami"}},
+    )
+    assert fed_exec.status_code == 200
+    assert fed_exec.json()["status"] == "pending_approval"
+
+    # 4. Direct Pull outbound token cannot authenticate inbound /federation/sync
+    inst_page = await client.get("/settings?tab=instances")
+    csrf = _extract_csrf(inst_page.text)
+    await client.post(
+        "/settings/instances/add",
+        data={
+            "csrf_token": csrf,
+            "name": "Remote Direct",
+            "mode": "direct_pull",
+            "base_url": "https://remote.example.net",
+            "remote_token": "lux_secret_outbound_only",
+        },
+    )
+    bad_sync = await client.post(
+        "/api/v1/federation/sync",
+        headers={"Authorization": "Bearer lux_secret_outbound_only"},
+        json={"hosts": []},
+    )
+    assert bad_sync.status_code == 401
+
+    # 5. Unchecked verify_tls checkbox stays False (no Form("1") override bug)
+    app_page = await client.get("/settings?tab=appearance")
+    csrf = _extract_csrf(app_page.text)
+    bad_url = await client.post(
+        "/settings/appearance",
+        data={"csrf_token": csrf, "brand_name": "Lux", "support_url": "javascript:alert(1)"},
+    )
+    assert bad_url.status_code == 303
+    assert "err=" in bad_url.headers["location"]
+

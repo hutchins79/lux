@@ -18,7 +18,7 @@
     </span>
   </div>
 
-  <div id="canary-banner" style="{% if run.status != 'paused_canary' %}display:none;{% endif %}padding:14px 20px;background:var(--info-bg);border-bottom:1px solid var(--border-subtle);display:{% if run.status == 'paused_canary' %}flex{% else %}none{% endif %};justify-content:space-between;align-items:center;gap:12px;">
+  <div id="canary-banner" style="padding:14px 20px;background:var(--info-bg);border-bottom:1px solid var(--border-subtle);display:{% if run.status == 'paused_canary' %}flex{% else %}none{% endif %};justify-content:space-between;align-items:center;gap:12px;">
     <div><strong>Canary Gate Passed:</strong> Inspect the canary host output below before proceeding to the remaining fleet.</div>
     <div style="display:flex;gap:8px;">
       <form method="post" action="/runs/{{ run.id }}/canary/approve">
@@ -93,6 +93,8 @@
   });
   es.addEventListener("run_finished", (ev) => {
     const d = JSON.parse(ev.data);
+    const b = document.getElementById("canary-banner");
+    if (b) b.style.display = "none";
     const rp = document.getElementById("run-status-pill");
     if (rp) {
       rp.textContent = d.status;

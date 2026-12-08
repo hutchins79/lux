@@ -1,4 +1,4 @@
-/* Lux UI Helpers: Light/Dark/System Theme Engine, Clipboard, Keyboard Search, Live SSE */
+/* Lux UI Helpers: Light/Dark/System Theme Engine, Clipboard (HTTP+HTTPS), Confirmations, Live Preview */
 
 (function () {
   const STORAGE_KEY = "lux-theme-mode";
@@ -19,6 +19,39 @@
     });
   }
 
+  function hexToRgb(hex) {
+    const clean = hex.replace("#", "");
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+
+  function darkenHex(hex, factor) {
+    const [r, g, b] = hexToRgb(hex).map((v) => Math.max(0, Math.floor(v * factor)));
+    return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+  }
+
+  function fallbackCopyText(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch (_) {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
   window.luxSetTheme = function (mode) {
     try { localStorage.setItem(STORAGE_KEY, mode); } catch (_) {}
     applyTheme(mode);
@@ -27,12 +60,20 @@
   window.luxCopy = function (btn, targetId) {
     const el = document.getElementById(targetId);
     if (!el) return;
-    const text = el.innerText || el.value || "";
-    navigator.clipboard.writeText(text.trim()).then(() => {
+    const text = (el.innerText || el.value || "").trim();
+    const showFeedback = (label) => {
       const orig = btn.textContent;
-      btn.textContent = "Copied!";
+      btn.textContent = label;
       setTimeout(() => { btn.textContent = orig; }, 1600);
-    });
+    };
+
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text)
+        .then(() => showFeedback("Copied!"))
+        .catch(() => showFeedback(fallbackCopyText(text) ? "Copied!" : "Copy failed"));
+    } else {
+      showFeedback(fallbackCopyText(text) ? "Copied!" : "Copy failed");
+    }
   };
 
   window.luxApplyPreset = function (presetKey, hex) {
@@ -40,7 +81,16 @@
     const colorInput = document.getElementById("branding_accent_color");
     if (presetInput) presetInput.value = presetKey;
     if (colorInput) colorInput.value = hex;
-    document.documentElement.style.setProperty("--accent", hex);
+    if (/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      const [r, g, b] = hexToRgb(hex);
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const fg = lum > 0.62 ? "#09090b" : "#ffffff";
+      const root = document.documentElement.style;
+      root.setProperty("--accent", hex);
+      root.setProperty("--accent-hover", darkenHex(hex, 0.88));
+      root.setProperty("--accent-fg", fg);
+      root.setProperty("--accent-rgb", `${r}, ${g}, ${b}`);
+    }
   };
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -56,7 +106,18 @@
       });
     }
 
-    // Press "/" to focus fleet search bar
+    // Safe delegated confirmation handler (avoids inline JS string injection / apostrophe errors)
+    document.addEventListener("submit", (e) => {
+      const form = e.target;
+      if (form && form.matches && form.matches("form[data-confirm]")) {
+        const msg = form.getAttribute("data-confirm") || "Are you sure?";
+        if (!window.confirm(msg)) {
+          e.preventDefault();
+        }
+      }
+    });
+
+    // Press "/" to focus search bar
     document.addEventListener("keydown", (e) => {
       if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
         const search = document.getElementById("fleet-search");

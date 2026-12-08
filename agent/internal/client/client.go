@@ -11,8 +11,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hutchins79/lux/agent/internal/collector"
@@ -23,6 +25,7 @@ import (
 type Client struct {
 	cfg  *config.AgentConfig
 	http *http.Client
+	wg   sync.WaitGroup
 }
 
 func New(cfg *config.AgentConfig) *Client {
@@ -59,7 +62,10 @@ func Enroll(serverURL, enrollmentToken, serviceName, displayName string, insecur
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("enrollment failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
@@ -84,13 +90,24 @@ func (c *Client) authHeader() string {
 	return "Bearer " + c.cfg.AgentToken
 }
 
+func drainAndClose(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+}
+
 func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
 	payload := map[string]any{
 		"agent_version": config.Version,
 		"timestamp":     time.Now().UTC().Format(time.RFC3339),
 	}
 	if includeInventory {
-		if inv, err := collector.Collect(ctx); err == nil {
+		inv, err := collector.Collect(ctx)
+		if err != nil {
+			log.Printf("inventory collection skipped due to error: %v", err)
+		} else {
 			payload["inventory"] = inv
 		}
 	}
@@ -105,16 +122,59 @@ func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("checkin HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
 
+func (c *Client) downloadArtifact(ctx context.Context, artifactID, destPath, expectedSHA256 string) error {
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+		return err
+	}
+	dlClient := &http.Client{Transport: c.http.Transport, Timeout: 10 * time.Minute}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+"/api/v1/agent/artifacts/"+artifactID, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", c.authHeader())
+	resp, err := dlClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer drainAndClose(resp)
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("artifact download failed: HTTP %d", resp.StatusCode)
+	}
+	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, resp.Body)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(destPath)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(destPath)
+		return closeErr
+	}
+	if expectedSHA256 != "" {
+		if err := executor.VerifyFileSHA256(destPath, expectedSHA256); err != nil {
+			_ = os.Remove(destPath)
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *Client) postLog(resultID, stream, chunk string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	raw, _ := json.Marshal(map[string]string{"stream": stream, "chunk": chunk})
-	req, err := http.NewRequest(http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+resultID+"/log", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+resultID+"/log", bytes.NewReader(raw))
 	if err != nil {
 		return
 	}
@@ -122,25 +182,39 @@ func (c *Client) postLog(resultID, stream, chunk string) {
 	req.Header.Set("Authorization", c.authHeader())
 	resp, err := c.http.Do(req)
 	if err == nil {
-		resp.Body.Close()
+		drainAndClose(resp)
 	}
 }
 
 func (c *Client) postComplete(resultID string, exitCode int, rebooted bool) {
 	raw, _ := json.Marshal(map[string]any{"exit_code": exitCode, "rebooted": rebooted})
-	req, err := http.NewRequest(http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+resultID+"/complete", bytes.NewReader(raw))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", c.authHeader())
-	resp, err := c.http.Do(req)
-	if err == nil {
-		resp.Body.Close()
+	for attempt := 0; attempt < 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+resultID+"/complete", bytes.NewReader(raw))
+		if err != nil {
+			cancel()
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", c.authHeader())
+		resp, err := c.http.Do(req)
+		cancel()
+		if err == nil {
+			code := resp.StatusCode
+			drainAndClose(resp)
+			if code < 300 {
+				return
+			}
+			log.Printf("postComplete(%s) HTTP %d (attempt %d)", resultID, code, attempt+1)
+		} else {
+			log.Printf("postComplete(%s) error (attempt %d): %v", resultID, attempt+1, err)
+		}
+		time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
 	}
 }
 
 func (c *Client) handleJob(ctx context.Context, job map[string]any) {
+	defer c.wg.Done()
 	resultID, _ := job["result_id"].(string)
 	jobType, _ := job["job_type"].(string)
 	if resultID == "" {
@@ -158,6 +232,21 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 		return
 	}
 
+	// Stage artifact over HTTPS with SHA-256 verification when supplied (package jobs)
+	if art, ok := job["artifact"].(map[string]any); ok {
+		artID, _ := art["id"].(string)
+		remotePath, _ := art["remote_path"].(string)
+		sha, _ := art["sha256"].(string)
+		if artID != "" && remotePath != "" {
+			c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Downloading artifact %s over HTTPS + SHA-256 verify...\n", artID))
+			if err := c.downloadArtifact(ctx, artID, remotePath, sha); err != nil {
+				c.postLog(resultID, "stderr", fmt.Sprintf("artifact staging failed: %v\n", err))
+				c.postComplete(resultID, 1, false)
+				return
+			}
+		}
+	}
+
 	script, _ := job["script"].(string)
 	shell, _ := job["shell"].(string)
 	if script == "" {
@@ -170,18 +259,26 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 		c.postLog(resultID, stream, line)
 	})
 	c.postComplete(resultID, exitCode, rebooted)
-	// Push fresh inventory right after mutating jobs
 	_ = c.PushCheckin(ctx, true)
 }
 
-// RunLoop maintains both scheduled push check-ins and an outbound HTTPS SSE pull stream.
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// RunLoop maintains scheduled push check-ins and an outbound HTTPS SSE pull stream.
 func (c *Client) RunLoop(ctx context.Context) {
-	// Immediate startup push with full inventory
 	if err := c.PushCheckin(ctx, true); err != nil {
 		log.Printf("initial checkin failed: %v", err)
 	}
 
-	// Background push ticker
 	go func() {
 		hbTicker := time.NewTicker(time.Duration(c.cfg.CheckinIntervalSec) * time.Second)
 		invTicker := time.NewTicker(time.Duration(c.cfg.InventoryIntervalSec) * time.Second)
@@ -199,19 +296,20 @@ func (c *Client) RunLoop(ctx context.Context) {
 		}
 	}()
 
-	// Persistent outbound SSE command stream with exponential reconnect backoff
 	backoff := 3 * time.Second
 	streamClient := &http.Client{
 		Transport: c.http.Transport,
-		Timeout:   0, // Streaming connection
+		Timeout:   0,
 	}
 	for {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+"/api/v1/agent/stream", nil)
 		if err != nil {
-			time.Sleep(backoff)
+			if !sleepWithContext(ctx, backoff) {
+				break
+			}
 			continue
 		}
 		req.Header.Set("Authorization", c.authHeader())
@@ -219,14 +317,14 @@ func (c *Client) RunLoop(ctx context.Context) {
 
 		resp, err := streamClient.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
+			status := 0
 			if resp != nil {
-				resp.Body.Close()
+				status = resp.StatusCode
+				drainAndClose(resp)
 			}
-			log.Printf("SSE stream disconnected (retrying in %v): %v", backoff, err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
+			log.Printf("SSE stream disconnected (status=%d err=%v, retrying in %v)", status, err, backoff)
+			if !sleepWithContext(ctx, backoff) {
+				break
 			}
 			if backoff < 60*time.Second {
 				backoff *= 2
@@ -236,19 +334,29 @@ func (c *Client) RunLoop(ctx context.Context) {
 
 		backoff = 3 * time.Second
 		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
 			line := scanner.Text()
-			if strings.HasPrefix(line, "data: ") {
-				raw := strings.TrimPrefix(line, "data: ")
+			if strings.HasPrefix(line, "data:") {
+				raw := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
 				var msg map[string]any
-				if json.Unmarshal([]byte(raw), &msg) == nil {
-					if msg["event"] == "job" {
-						go c.handleJob(ctx, msg)
-					}
+				if json.Unmarshal([]byte(raw), &msg) == nil && msg["event"] == "job" {
+					c.wg.Add(1)
+					go c.handleJob(ctx, msg)
 				}
 			}
 		}
+		if scanErr := scanner.Err(); scanErr != nil && ctx.Err() == nil {
+			log.Printf("SSE stream read error: %v", scanErr)
+		}
 		resp.Body.Close()
+
+		// Prevent tight reconnect spin-loop on clean server EOF / proxy timeout
+		if !sleepWithContext(ctx, 3*time.Second) {
+			break
+		}
 	}
+
+	// Wait gracefully for any in-flight jobs before exiting
+	c.wg.Wait()
 }

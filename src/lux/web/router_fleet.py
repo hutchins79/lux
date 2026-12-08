@@ -118,9 +118,12 @@ async def serve_branding_asset(filename: str, request: Request):
     rt = get_runtime(request)
     safe_name = filename.replace("\\", "/").split("/")[-1]
     target = (rt.settings.branding_dir / safe_name).resolve()
-    if not target.is_file() or not str(target).startswith(str(rt.settings.branding_dir.resolve())):
+    if not target.is_file() or not target.is_relative_to(rt.settings.branding_dir.resolve()):
         raise HTTPException(status_code=404, detail="Branding asset not found.")
-    return FileResponse(target)
+    headers = {}
+    if target.suffix.lower() == ".svg":
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return FileResponse(target, headers=headers)
 
 
 @router.get("/downloads/{filename}")
@@ -128,7 +131,7 @@ async def download_compiled_agent(filename: str, request: Request):
     rt = get_runtime(request)
     safe_name = filename.replace("\\", "/").split("/")[-1]
     target = (rt.settings.downloads_dir / safe_name).resolve()
-    if not target.is_file() or not str(target).startswith(str(rt.settings.downloads_dir.resolve())):
+    if not target.is_file() or not target.is_relative_to(rt.settings.downloads_dir.resolve()):
         raise HTTPException(
             status_code=404,
             detail="Agent binary not built in downloads/. Build via Docker or `go build` in agent/.",
@@ -430,9 +433,12 @@ async def trigger_host_scan(request: Request, host_id: str, csrf_token: str = Fo
         return auth
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
-    run_id = await rt.orchestrator.create_and_start_run(
-        host_ids=[host_id], job_type="inventory", job_name="Inventory Scan", triggered_by=auth
-    )
+    try:
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id], job_type="inventory", job_name="Inventory Scan", triggered_by=auth
+        )
+    except ValueError as exc:
+        return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
@@ -449,14 +455,17 @@ async def trigger_host_update(
         return auth
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
-    run_id = await rt.orchestrator.create_and_start_run(
-        host_ids=[host_id],
-        job_type="os_update",
-        job_name="OS Patch Update",
-        config={"uso_refresh": True, "reboot_policy": reboot_policy},
-        triggered_by=auth,
-        snapshot_before_run=snapshot_before_run == "1",
-    )
+    try:
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="os_update",
+            job_name="OS Patch Update",
+            config={"uso_refresh": True, "reboot_policy": reboot_policy},
+            triggered_by=auth,
+            snapshot_before_run=snapshot_before_run == "1",
+        )
+    except ValueError as exc:
+        return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 

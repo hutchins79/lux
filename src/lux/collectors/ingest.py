@@ -57,10 +57,18 @@ async def ingest_host_inventory(
     host.pending_updates_count = len(pending_updates)
     host.reboot_required = bool(payload.get("reboot_required", False))
 
-    hw = payload.get("hardware_info") or {}
+    hw = payload.get("hardware_info")
+    if not isinstance(hw, dict):
+        hw = {}
     disks = hw.get("disks") or []
-    if disks:
-        used_vals = [int(d.get("used_pct", 0)) for d in disks if isinstance(d, dict) and d.get("used_pct") is not None]
+    if isinstance(disks, list) and disks:
+        used_vals: list[int] = []
+        for d in disks:
+            if isinstance(d, dict) and d.get("used_pct") is not None:
+                try:
+                    used_vals.append(int(d["used_pct"]))
+                except (TypeError, ValueError):
+                    pass
         host.disk_max_used_pct = max(used_vals) if used_vals else None
 
     if host.status in ("discovered", "offline"):
@@ -97,7 +105,7 @@ async def ingest_host_inventory(
                 )
             )
 
-    # Upsert custom fact probes (e.g. QBD, Docker)
+    # Upsert custom fact probes (e.g. QBD, Docker) with deduplication
     facts_list = payload.get("facts")
     if isinstance(facts_list, list):
         existing_facts = {
@@ -112,19 +120,19 @@ async def ingest_host_inventory(
             if row:
                 row.summary_badge = str(fact.get("summary_badge", ""))[:128]
                 row.status = str(fact.get("status", "ok"))[:32]
-                row.data = fact.get("data") or {}
+                row.data = fact.get("data") if isinstance(fact.get("data"), dict) else {}
                 row.updated_at = now
             else:
-                session.add(
-                    HostFact(
-                        host_id=host.id,
-                        probe_slug=slug,
-                        summary_badge=str(fact.get("summary_badge", ""))[:128],
-                        status=str(fact.get("status", "ok"))[:32],
-                        data=fact.get("data") or {},
-                        updated_at=now,
-                    )
+                new_fact = HostFact(
+                    host_id=host.id,
+                    probe_slug=slug,
+                    summary_badge=str(fact.get("summary_badge", ""))[:128],
+                    status=str(fact.get("status", "ok"))[:32],
+                    data=fact.get("data") if isinstance(fact.get("data"), dict) else {},
+                    updated_at=now,
                 )
+                session.add(new_fact)
+                existing_facts[slug] = new_fact
 
     await session.commit()
     return snapshot

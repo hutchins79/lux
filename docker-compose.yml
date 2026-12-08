@@ -8,7 +8,8 @@ services:
     ports:
       - "8080:8080"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       LUX_DATA_DIR: /data
       LUX_VAULT_DIR: /data/vault
