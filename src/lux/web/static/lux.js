@@ -117,8 +117,13 @@
       }
     });
 
-    // Press "/" to focus search bar
+    // Press "/" to focus search bar, or Ctrl+K / Cmd+K for global Command Palette
     document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        window.luxOpenPalette();
+        return;
+      }
       if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
         const search = document.getElementById("fleet-search");
         if (search) {
@@ -128,4 +133,117 @@
       }
     });
   });
+
+  // ---- Global Ctrl+K Command Palette ----
+  let paletteTimer = null;
+  let paletteItems = [];
+  let paletteIndex = 0;
+
+  function renderPaletteResults() {
+    const box = document.getElementById("lux-palette-results");
+    if (!box) return;
+    if (!paletteItems.length) {
+      box.innerHTML = '<div class="palette-empty">No matching assets, templates, runs, or settings.</div>';
+      return;
+    }
+    box.innerHTML = "";
+    paletteItems.forEach((item, idx) => {
+      const a = document.createElement("a");
+      a.href = item.url;
+      a.className = "palette-row" + (idx === paletteIndex ? " active" : "");
+      const left = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "palette-title";
+      title.textContent = item.title;
+      const sub = document.createElement("div");
+      sub.className = "palette-sub";
+      sub.textContent = item.sub || "";
+      left.appendChild(title);
+      left.appendChild(sub);
+      const grp = document.createElement("span");
+      grp.className = "badge badge-muted";
+      grp.textContent = item.group || "";
+      a.appendChild(left);
+      a.appendChild(grp);
+      box.appendChild(a);
+    });
+  }
+
+  async function queryPalette(q) {
+    try {
+      const resp = await fetch("/search/palette?q=" + encodeURIComponent(q || ""));
+      if (!resp.ok) return;
+      const data = await resp.json();
+      paletteItems = data.items || [];
+      paletteIndex = 0;
+      renderPaletteResults();
+    } catch (_) {}
+  }
+
+  window.luxOpenPalette = function () {
+    const dlg = document.getElementById("lux-palette");
+    const inp = document.getElementById("lux-palette-input");
+    if (!dlg || !inp) return;
+    if (!dlg.open) dlg.showModal();
+    inp.value = "";
+    inp.focus();
+    queryPalette("");
+    if (!inp.dataset.bound) {
+      inp.dataset.bound = "1";
+      inp.addEventListener("input", () => {
+        clearTimeout(paletteTimer);
+        paletteTimer = setTimeout(() => queryPalette(inp.value), 120);
+      });
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          paletteIndex = Math.min(paletteItems.length - 1, paletteIndex + 1);
+          renderPaletteResults();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          paletteIndex = Math.max(0, paletteIndex - 1);
+          renderPaletteResults();
+        } else if (e.key === "Enter" && paletteItems[paletteIndex]) {
+          e.preventDefault();
+          window.location.href = paletteItems[paletteIndex].url;
+        }
+      });
+      dlg.addEventListener("click", (e) => {
+        if (e.target === dlg) dlg.close();
+      });
+    }
+  };
+
+  // ---- Asset Inventory Bulk Selection ----
+  window.luxToggleAllHosts = function (masterCb) {
+    document.querySelectorAll(".host-select-cb").forEach((cb) => {
+      cb.checked = !!masterCb.checked;
+    });
+    window.luxUpdateBulkBar();
+  };
+
+  window.luxUpdateBulkBar = function () {
+    const checked = Array.from(document.querySelectorAll(".host-select-cb:checked"));
+    const bar = document.getElementById("bulk-action-bar");
+    const cnt = document.getElementById("bulk-count");
+    if (cnt) cnt.textContent = String(checked.length);
+    if (bar) bar.style.display = checked.length > 0 ? "flex" : "none";
+  };
+
+  window.luxSubmitBulk = function (actionName) {
+    const form = document.getElementById("bulk-action-form");
+    const actInput = document.getElementById("bulk-action-input");
+    if (!form || !actInput) return;
+    if (actionName === "delete" && !window.confirm("Delete all selected hosts? This cannot be undone.")) {
+      return;
+    }
+    actInput.value = actionName;
+    form.submit();
+  };
+
+  // ---- Cron Preset Helper ----
+  window.luxApplyCronPreset = function (targetId, expr) {
+    const inp = document.getElementById(targetId);
+    if (inp) inp.value = expr;
+  };
 })();

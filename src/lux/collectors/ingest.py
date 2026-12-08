@@ -60,6 +60,21 @@ async def ingest_host_inventory(
     hw = payload.get("hardware_info")
     if not isinstance(hw, dict):
         hw = {}
+    if hw.get("manufacturer"):
+        host.manufacturer = str(hw["manufacturer"])[:128]
+    if hw.get("model"):
+        host.model = str(hw["model"])[:128]
+    if hw.get("serial_number"):
+        host.serial_number = str(hw["serial_number"])[:128]
+    if hw.get("bios_version"):
+        host.bios_version = str(hw["bios_version"])[:128]
+    if hw.get("mac_address"):
+        host.mac_address = str(hw["mac_address"])[:64]
+    if isinstance(hw.get("ip_addresses"), list) and hw["ip_addresses"]:
+        host.ip_addresses = [str(ip)[:64] for ip in hw["ip_addresses"][:20]]
+    if hw.get("last_logged_in_user"):
+        host.last_logged_in_user = str(hw["last_logged_in_user"])[:128]
+
     disks = hw.get("disks") or []
     if isinstance(disks, list) and disks:
         used_vals: list[int] = []
@@ -73,23 +88,38 @@ async def ingest_host_inventory(
 
     if host.status in ("discovered", "offline"):
         host.status = "active"
+    host.offline_strikes = 0
     host.last_seen_at = now
     host.last_inventory_at = now
     if mark_agent_online:
         host.agent_online = True
+
+    sec_info = payload.get("security_info")
+    if not isinstance(sec_info, dict):
+        sec_info = {}
+
+    software_list = payload.get("installed_software")
+    sw_digest: list[dict[str, str]] = []
+    if isinstance(software_list, list):
+        for item in software_list[:2500]:
+            if isinstance(item, dict) and item.get("name"):
+                sw_digest.append(
+                    {"name": str(item.get("name", ""))[:256], "version": str(item.get("version", ""))[:128]}
+                )
 
     snapshot = InventorySnapshot(
         host_id=host.id,
         collected_at=now,
         os_info=payload.get("os_info") or {},
         hardware_info=hw,
+        security_info=sec_info,
+        software_digest=sw_digest,
         pending_updates=pending_updates,
         reboot_required=host.reboot_required,
     )
     session.add(snapshot)
 
     # Refresh installed software table when supplied
-    software_list = payload.get("installed_software")
     if isinstance(software_list, list):
         await session.execute(delete(InstalledSoftware).where(InstalledSoftware.host_id == host.id))
         for item in software_list[:2500]:

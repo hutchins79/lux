@@ -50,17 +50,21 @@ class SessionSigner:
         self._session = URLSafeTimedSerializer(secret, salt="lux-admin-session")
         self._csrf = URLSafeTimedSerializer(secret, salt="lux-csrf-token")
 
-    def create_session_cookie(self, username: str = "admin") -> str:
-        return self._session.dumps({"u": username, "n": secrets.token_hex(8)})
+    def create_session_cookie(self, username: str = "admin", role: str = "admin") -> str:
+        return self._session.dumps({"u": username, "r": role, "n": secrets.token_hex(8)})
 
-    def verify_session_cookie(self, cookie: str | None, max_age: int = 86400 * 7) -> str | None:
+    def verify_session_cookie_full(self, cookie: str | None, max_age: int = 86400 * 7) -> tuple[str, str] | None:
         if not cookie:
             return None
         try:
             data = self._session.loads(cookie, max_age=max_age)
-            return str(data.get("u", "admin"))
+            return str(data.get("u", "admin")), str(data.get("r", "admin"))
         except (BadSignature, SignatureExpired):
             return None
+
+    def verify_session_cookie(self, cookie: str | None, max_age: int = 86400 * 7) -> str | None:
+        res = self.verify_session_cookie_full(cookie, max_age=max_age)
+        return res[0] if res else None
 
     def create_csrf_token(self, session_marker: str) -> str:
         return self._csrf.dumps({"s": session_marker})

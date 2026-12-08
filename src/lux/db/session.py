@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
 
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -16,6 +16,43 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from lux.db.base import Base
+
+# Additive column migrations for upgrading existing SQLite databases in-place without data loss.
+_ADDITIVE_COLUMNS: list[tuple[str, str, str]] = [
+    ("hosts", "manufacturer", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "model", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "serial_number", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "bios_version", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "mac_address", "VARCHAR(64) DEFAULT ''"),
+    ("hosts", "ip_addresses", "JSON DEFAULT '[]'"),
+    ("hosts", "last_logged_in_user", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "asset_tag", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "owner", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "location", "VARCHAR(128) DEFAULT ''"),
+    ("hosts", "purchase_date", "VARCHAR(32) DEFAULT ''"),
+    ("hosts", "warranty_expires", "VARCHAR(32) DEFAULT ''"),
+    ("hosts", "maintenance_mode", "BOOLEAN DEFAULT 0"),
+    ("hosts", "offline_strikes", "INTEGER DEFAULT 0"),
+    ("hosts", "last_disk_alert_at", "DATETIME"),
+    ("inventory_snapshots", "security_info", "JSON DEFAULT '{}'"),
+    ("inventory_snapshots", "software_digest", "JSON DEFAULT '[]'"),
+    ("alert_channels", "quiet_hours_start", "VARCHAR(8) DEFAULT ''"),
+    ("alert_channels", "quiet_hours_end", "VARCHAR(8) DEFAULT ''"),
+    ("alert_channels", "quiet_hours_tz", "VARCHAR(64) DEFAULT 'UTC'"),
+]
+
+
+def _run_additive_migrations(sync_conn) -> None:
+    if sync_conn.dialect.name != "sqlite":
+        return
+    table_cols: dict[str, set[str]] = {}
+    for table, col, col_def in _ADDITIVE_COLUMNS:
+        if table not in table_cols:
+            rows = sync_conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            table_cols[table] = {r[1] for r in rows}
+        if table_cols[table] and col not in table_cols[table]:
+            sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}"))
+            table_cols[table].add(col)
 
 
 def create_engine_and_sessionmaker(database_url: str) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
@@ -43,6 +80,7 @@ def create_engine_and_sessionmaker(database_url: str) -> tuple[AsyncEngine, asyn
 async def init_db(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_run_additive_migrations)
 
 
 async def get_db_session(

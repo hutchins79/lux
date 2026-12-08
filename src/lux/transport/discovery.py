@@ -122,3 +122,48 @@ async def scan_cidrs(
 
     results = await asyncio.gather(*(_bounded(ip) for ip in targets))
     return [r for r in results if r is not None]
+
+
+async def discover_network(session, network) -> list[DiscoveredEndpoint]:
+    """Scan a Network's CIDRs and insert newly found endpoints into the Discovery Inbox."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+
+    from lux.db.models import Host
+
+    found = await scan_cidrs(
+        network.cidrs or [],
+        network.excluded_cidrs or [],
+        port=network.default_ssh_port or 22,
+    )
+    existing_rows = (
+        await session.execute(select(Host.address, Host.hostname).where(Host.remote_instance_id.is_(None)))
+    ).all()
+    known_ips = {r[0] for r in existing_rows}
+    known_names = {r[1].lower() for r in existing_rows}
+
+    newly_added: list[DiscoveredEndpoint] = []
+    now = datetime.now(UTC)
+    for ep in found:
+        if ep.ip in known_ips or ep.hostname.lower() in known_names:
+            continue
+        session.add(
+            Host(
+                hostname=ep.hostname,
+                address=ep.ip,
+                ssh_port=ep.port,
+                os_family=ep.inferred_os,
+                network_id=network.id,
+                ssh_banner=ep.ssh_banner[:256],
+                status="discovered",
+                last_seen_at=now,
+            )
+        )
+        known_ips.add(ep.ip)
+        known_names.add(ep.hostname.lower())
+        newly_added.append(ep)
+
+    network.last_scanned_at = now
+    await session.commit()
+    return newly_added

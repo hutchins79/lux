@@ -8,8 +8,65 @@ $ProgressPreference = 'SilentlyContinue'
 
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
+$csp = Get-CimInstance Win32_ComputerSystemProduct
+$bios = Get-CimInstance Win32_BIOS
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+
+$nics = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=TRUE")
+$macAddr = ''
+$ipList = @()
+foreach ($n in $nics) {
+    if (-not $macAddr -and $n.MACAddress) { $macAddr = [string]$n.MACAddress }
+    foreach ($ip in @($n.IPAddress)) {
+        if ($ip -and $ip -notlike 'fe80*' -and $ip -notlike '127.*' -and $ip -notlike '169.254.*') { $ipList += [string]$ip }
+    }
+}
+$ipList = @($ipList | Select-Object -Unique)
+$lastUser = if ($cs.UserName) { [string]$cs.UserName } else { '' }
+if (-not $lastUser) {
+    try { $lastUser = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI' -Name LastLoggedOnUser).LastLoggedOnUser } catch {}
+}
+
+# Security & health posture
+$bitlocker = 'Unknown'
+try {
+    $blv = @(Get-BitLockerVolume -ErrorAction Stop)
+    if ($blv.Count -gt 0) {
+        $bitlocker = ($blv | ForEach-Object { "$($_.MountPoint): $($_.ProtectionStatus) ($($_.EncryptionPercentage)%)" }) -join '; '
+    }
+} catch { $bitlocker = 'Unavailable' }
+
+$avInfo = [ordered]@{ product = 'Windows Defender'; enabled = $false; realtime = $false; sig_age_days = $null }
+try {
+    $mpSt = Get-MpComputerStatus -ErrorAction Stop
+    $avInfo.enabled = [bool]$mpSt.AntivirusEnabled
+    $avInfo.realtime = [bool]$mpSt.RealTimeProtectionEnabled
+    $avInfo.sig_age_days = [int]$mpSt.AntivirusSignatureAge
+} catch {}
+
+$fwProfiles = @()
+try {
+    $fwProfiles = @(Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object { "$($_.Name):$(if ($_.Enabled) {'On'} else {'Off'})" })
+} catch {}
+
+$localAdmins = @()
+try {
+    $localAdmins = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction Stop | Select-Object -First 25 | ForEach-Object { [string]$_.Name })
+} catch {}
+
+$listenPorts = @()
+try {
+    $listenPorts = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object -ExpandProperty LocalPort -Unique | Sort-Object | Select-Object -First 30)
+} catch {}
+
+$keyServices = @()
+try {
+    $svcNames = @('sshd','WinDefend','W32Time','wuauserv','LanmanServer','Spooler','QBCFMonitorService','lux-agent')
+    $keyServices = @(Get-Service -Name $svcNames -ErrorAction SilentlyContinue | ForEach-Object {
+        [ordered]@{ name = $_.Name; status = [string]$_.Status }
+    })
+} catch {}
 
 $displayVer = if ($cv.DisplayVersion) { $cv.DisplayVersion } else { $cv.ReleaseId }
 $buildStr = if ($cv.UBR -ne $null) { "$($cv.CurrentBuild).$($cv.UBR)" } else { "$($cv.CurrentBuild)" }
@@ -130,7 +187,22 @@ $payload = [ordered]@{
         cpu_cores = if ($cpu) { [int]$cpu.NumberOfLogicalProcessors } else { 0 }
         ram_total_mb = [int][math]::Round($cs.TotalPhysicalMemory / 1MB)
         ram_free_mb = [int][math]::Round($os.FreePhysicalMemory / 1KB)
+        manufacturer = if ($cs.Manufacturer) { $cs.Manufacturer.Trim() } else { '' }
+        model = if ($cs.Model) { $cs.Model.Trim() } else { '' }
+        serial_number = if ($bios -and $bios.SerialNumber) { $bios.SerialNumber.Trim() } elseif ($csp) { [string]$csp.IdentifyingNumber } else { '' }
+        bios_version = if ($bios -and $bios.SMBIOSBIOSVersion) { $bios.SMBIOSBIOSVersion.Trim() } else { '' }
+        mac_address = $macAddr
+        ip_addresses = $ipList
+        last_logged_in_user = $lastUser
         disks = $disks
+    }
+    security_info = [ordered]@{
+        disk_encryption = $bitlocker
+        antivirus = $avInfo
+        firewall = ($fwProfiles -join ', ')
+        local_admins = $localAdmins
+        listening_ports = $listenPorts
+        services = $keyServices
     }
     reboot_required = $rebootRequired
     pending_updates = $pendingUpdates

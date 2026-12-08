@@ -9,9 +9,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from lux.branding.service import load_branding
-from lux.db.models import ApiToken, PendingApproval, RemoteInstance
+from lux.db.models import ApiToken, JobRun, PendingApproval, RemoteInstance
 from lux.notifications.dispatcher import notify_event
 from lux.security.auth import hash_token
 from lux.transport.federation import build_local_federation_snapshot, ingest_remote_snapshot
@@ -162,3 +163,37 @@ async def execute_remote_job(
         summary=f"job_type={body.job_type} run_id={run_id}",
     )
     return {"status": "started", "run_id": run_id}
+
+
+@router.get("/runs/{run_id}")
+async def get_federated_run(
+    run_id: str,
+    authorization: str | None = Header(default=None),
+    session: AsyncSession = Depends(_get_session),
+) -> dict[str, Any]:
+    """Return status and logs of a federated run so a Hub can stream remote progress."""
+    await _verify_api_token_for_federation(authorization, session, "fleet:read")
+    run = (
+        await session.execute(select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id))
+    ).scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    return {
+        "id": run.id,
+        "status": run.status,
+        "job_name": run.job_name,
+        "job_type": run.job_type,
+        "summary": run.summary or {},
+        "results": [
+            {
+                "id": r.id,
+                "hostname": r.hostname,
+                "status": r.status,
+                "exit_code": r.exit_code,
+                "rebooted": r.rebooted,
+                "stdout_log": r.stdout_log,
+                "stderr_log": r.stderr_log,
+            }
+            for r in run.results
+        ],
+    }

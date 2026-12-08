@@ -24,16 +24,34 @@
               <div class="subtext">{{ t.job_type }} &middot; OS: {{ t.os_filter }}{% if t.snapshot_before_run %} &middot; Auto-Snapshot{% endif %}</div>
             </td>
             <td><span class="badge badge-muted">{{ t.rollout_strategy }}</span></td>
-            <td style="text-align:right;">
-              <form method="post" action="/jobs/templates/{{ t.id }}/run" style="display:inline-flex;gap:6px;align-items:center;">
+            <td style="text-align:right;white-space:nowrap;">
+              <form method="post" action="/jobs/templates/{{ t.id }}/run" style="display:inline-flex;gap:5px;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <select name="network_id" style="width:120px;padding:5px 8px;font-size:12px;">
+                <select name="network_id" id="run-net-{{ t.id }}" style="width:110px;padding:5px 6px;font-size:12px;">
                   <option value="">All active</option>
                   {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
                 </select>
+                <button type="button" class="btn btn-sm" onclick="luxPreviewTemplate('{{ t.id }}', '{{ csrf_token }}')">Preview</button>
                 <button type="submit" class="btn btn-primary btn-sm">Run</button>
               </form>
-              <form method="post" action="/jobs/templates/{{ t.id }}/delete" style="display:inline;">
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-tpl='{{ {
+                  "id": t.id,
+                  "name": t.name,
+                  "description": t.description,
+                  "job_type": t.job_type,
+                  "os_filter": t.os_filter,
+                  "rollout_strategy": t.rollout_strategy,
+                  "max_concurrency": t.max_concurrency,
+                  "snapshot_before_run": t.snapshot_before_run,
+                  "snapshot_retention": t.snapshot_retention,
+                  "config": t.config or {}
+                } | tojson }}'
+                onclick="luxOpenEditTemplate(JSON.parse(this.dataset.tpl))"
+              >Edit</button>
+              <form method="post" action="/jobs/templates/{{ t.id }}/delete" style="display:inline;" data-confirm="Delete template {{ t.name }}?">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-ghost btn-sm">&#10005;</button>
               </form>
@@ -180,12 +198,39 @@
       {% for c in chains %}
       <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;margin-bottom:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-          <strong>{{ c.name }}</strong>
-          <span class="badge badge-info">{{ c.steps|length }} step(s)</span>
+          <div>
+            <strong>{{ c.name }}</strong>
+            <span class="badge badge-info" style="margin-left:6px;">{{ c.steps|length }} step(s)</span>
+            <span class="subtext mono" style="margin-left:6px;">probe={{ c.probe_slug }}</span>
+          </div>
+          <form method="post" action="/chains/{{ c.id }}/delete" style="display:inline;" data-confirm="Delete patch chain {{ c.name }}?">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="btn btn-ghost btn-sm">&#10005;</button>
+          </form>
         </div>
         {% for s in c.steps %}
-          <div class="subtext mono" style="margin:3px 0;">#{{ s.step_order }} &rarr; {{ s.target_version }} ({{ s.artifact.filename }})</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:3px 0;">
+            <span class="subtext mono">#{{ s.step_order }} &rarr; {{ s.target_version }} ({{ s.artifact.filename }})</span>
+            <form method="post" action="/chains/{{ c.id }}/steps/{{ s.id }}/delete" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-ghost btn-sm" style="padding:1px 6px;font-size:11px;">Remove</button>
+            </form>
+          </div>
         {% endfor %}
+        <details style="margin-top:8px;">
+          <summary class="subtext" style="cursor:pointer;">Edit Chain Settings</summary>
+          <form method="post" action="/chains/{{ c.id }}/edit" style="margin-top:8px;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <div class="form-row">
+              <div class="field"><label class="field-label">Name</label><input type="text" name="name" value="{{ c.name }}" required /></div>
+              <div class="field"><label class="field-label">Probe Slug</label><input type="text" name="probe_slug" value="{{ c.probe_slug }}" /></div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <label class="check-label"><input type="checkbox" name="stop_services" value="1" {% if (c.pre_hooks or {}).get('stop_services', True) %}checked{% endif %} /> Stop/Restart QBD services</label>
+              <button type="submit" class="btn btn-sm btn-primary">Save Chain</button>
+            </div>
+          </form>
+        </details>
         {% if artifacts %}
         <form method="post" action="/chains/{{ c.id }}/steps/add" style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -256,4 +301,122 @@
     {% endif %}
   </div>
 </div>
+
+<!-- Dry-Run Preview Modal -->
+<dialog id="preview-modal" class="modal" style="max-width:720px;width:94vw;">
+  <div class="card-header">
+    <h3 class="card-title" id="preview-title">Pre-Flight Dry-Run Preview</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+  </div>
+  <div id="preview-body" class="card-body"></div>
+</dialog>
+
+<!-- Edit Job Template Modal -->
+<dialog id="edit-tpl-modal" class="modal" style="max-width:640px;width:94vw;">
+  <div class="card-header">
+    <h3 class="card-title">Edit Job Template</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+  </div>
+  <form id="edit-tpl-form" method="post" action="" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="form-row">
+      <div class="field"><label class="field-label">Template Name</label><input type="text" id="et-name" name="name" required /></div>
+      <div class="field">
+        <label class="field-label">Job Type</label>
+        <select id="et-type" name="job_type">
+          <option value="os_update">OS Update</option>
+          <option value="patch_chain">Ordered Patch Chain</option>
+          <option value="package">Single Package</option>
+          <option value="script">Custom Script</option>
+          <option value="inventory">Fleet Inventory Scan</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label class="field-label">Target OS</label><select id="et-os" name="os_filter"><option value="any">Any</option><option value="windows">Windows</option><option value="linux">Linux</option></select></div>
+      <div class="field"><label class="field-label">Rollout Strategy</label><select id="et-strat" name="rollout_strategy"><option value="parallel">Parallel</option><option value="canary">Canary First</option><option value="serial">Serial</option></select></div>
+      <div class="field"><label class="field-label">Reboot Policy</label><select id="et-reboot" name="reboot_policy"><option value="never">Never Auto-Reboot</option><option value="if_required">Reboot if Required</option></select></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label class="field-label">Artifact</label><select id="et-art" name="artifact_id"><option value="">— Optional —</option>{% for a in artifacts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.kind }})</option>{% endfor %}</select></div>
+      <div class="field"><label class="field-label">Patch Chain</label><select id="et-chain" name="chain_id"><option value="">— Optional —</option>{% for c in chains %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="field"><label class="field-label">Silent Install Args</label><input type="text" id="et-args" name="install_args" /></div>
+    <div class="field"><label class="field-label">Script Body</label><textarea id="et-script" name="script" rows="3"></textarea></div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:12px;">
+      <label class="check-label"><input type="checkbox" id="et-uso" name="uso_refresh" value="1" /> USO UI refresh</label>
+      <label class="check-label"><input type="checkbox" id="et-sec" name="security_only" value="1" /> Security-only (Linux)</label>
+      <label class="check-label"><input type="checkbox" id="et-ver" name="verify_after_reboot" value="1" /> Post-reboot auto-rescan</label>
+      <label class="check-label"><input type="checkbox" id="et-snap" name="snapshot_before_run" value="1" /> Proxmox snapshot</label>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="btn btn-primary btn-sm">Update Template</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+function luxOpenEditTemplate(t) {
+  const dlg = document.getElementById("edit-tpl-modal");
+  const form = document.getElementById("edit-tpl-form");
+  form.action = "/jobs/templates/" + t.id + "/edit";
+  document.getElementById("et-name").value = t.name || "";
+  document.getElementById("et-type").value = t.job_type || "script";
+  document.getElementById("et-os").value = t.os_filter || "any";
+  document.getElementById("et-strat").value = t.rollout_strategy || "parallel";
+  const cfg = t.config || {};
+  document.getElementById("et-reboot").value = cfg.reboot_policy || "never";
+  document.getElementById("et-art").value = cfg.artifact_id || "";
+  document.getElementById("et-chain").value = cfg.chain_id || "";
+  document.getElementById("et-args").value = cfg.install_args || "";
+  document.getElementById("et-script").value = cfg.script || "";
+  document.getElementById("et-uso").checked = !!cfg.uso_refresh;
+  document.getElementById("et-sec").checked = !!cfg.security_only;
+  document.getElementById("et-ver").checked = cfg.verify_after_reboot !== false;
+  document.getElementById("et-snap").checked = !!t.snapshot_before_run;
+  dlg.showModal();
+}
+
+async function luxPreviewTemplate(tplId, csrf) {
+  const dlg = document.getElementById("preview-modal");
+  const body = document.getElementById("preview-body");
+  const title = document.getElementById("preview-title");
+  body.innerHTML = '<div class="subtext">Resolving targets and credentials...</div>';
+  dlg.showModal();
+  const netSel = document.getElementById("run-net-" + tplId);
+  const fd = new FormData();
+  fd.append("csrf_token", csrf);
+  fd.append("network_id", netSel ? netSel.value : "");
+  try {
+    const resp = await fetch("/jobs/templates/" + tplId + "/preview", { method: "POST", body: fd });
+    const data = await resp.json();
+    if (!resp.ok) { body.textContent = data.error || "Preview failed."; return; }
+    title.textContent = "Dry-Run Preview: " + (data.template_name || "") + " (" + data.total + " host(s))";
+    if (!data.targets || !data.targets.length) {
+      body.innerHTML = '<div class="subtext">No active hosts match this template and network filter.</div>';
+      return;
+    }
+    const tbl = document.createElement("table");
+    tbl.innerHTML = "<thead><tr><th>Host</th><th>Transport</th><th>Credential</th><th>Snapshot</th><th>Steps</th></tr></thead>";
+    const tb = document.createElement("tbody");
+    data.targets.forEach((row) => {
+      const tr = document.createElement("tr");
+      const td1 = document.createElement("td"); td1.textContent = row.hostname + " (" + row.address + ")";
+      const td2 = document.createElement("td"); td2.textContent = row.transport;
+      const td3 = document.createElement("td"); td3.textContent = row.credential;
+      if (row.credential_error) td3.style.color = "var(--danger)";
+      const td4 = document.createElement("td"); td4.textContent = row.will_snapshot ? "Yes (PVE)" : "No";
+      const td5 = document.createElement("td"); td5.textContent = (row.chain_steps && row.chain_steps.length) ? row.chain_steps.join(" -> ") : "—";
+      tr.append(td1, td2, td3, td4, td5);
+      tb.appendChild(tr);
+    });
+    tbl.appendChild(tb);
+    body.innerHTML = "";
+    body.appendChild(tbl);
+  } catch (err) {
+    body.textContent = "Preview error: " + err;
+  }
+}
+</script>
 {% endblock %}

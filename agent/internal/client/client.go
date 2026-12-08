@@ -232,6 +232,16 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 		return
 	}
 
+	if jobType == "patch_chain" {
+		c.handlePatchChain(ctx, resultID, job)
+		return
+	}
+
+	if jobType == "self_update" {
+		c.handleSelfUpdate(ctx, resultID)
+		return
+	}
+
 	// Stage artifact over HTTPS with SHA-256 verification when supplied (package jobs)
 	if art, ok := job["artifact"].(map[string]any); ok {
 		artID, _ := art["id"].(string)
@@ -260,6 +270,178 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 	})
 	c.postComplete(resultID, exitCode, rebooted)
 	_ = c.PushCheckin(ctx, true)
+}
+
+func (c *Client) handlePatchChain(ctx context.Context, resultID string, job map[string]any) {
+	chain, ok := job["chain"].(map[string]any)
+	if !ok {
+		c.postLog(resultID, "stderr", "Missing patch_chain payload.\n")
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	shell, _ := chain["shell"].(string)
+	preScript, _ := chain["pre_script"].(string)
+	postScript, _ := chain["post_script"].(string)
+	steps, _ := chain["steps"].([]any)
+
+	if preScript != "" {
+		c.postLog(resultID, "stdout", "[agent] Running patch chain pre-hook...\n")
+		code, _ := executor.RunScript(ctx, shell, preScript, func(stream, line string) {
+			c.postLog(resultID, stream, line)
+		})
+		if code != 0 {
+			c.postComplete(resultID, code, false)
+			return
+		}
+	}
+
+	defer func() {
+		if postScript != "" {
+			c.postLog(resultID, "stdout", "[agent] Running patch chain post-hook...\n")
+			executor.RunScript(ctx, shell, postScript, func(stream, line string) {
+				c.postLog(resultID, stream, line)
+			})
+		}
+	}()
+
+	anyReboot := false
+	for _, rawStep := range steps {
+		step, ok := rawStep.(map[string]any)
+		if !ok {
+			continue
+		}
+		ver, _ := step["target_version"].(string)
+		if art, ok := step["artifact"].(map[string]any); ok {
+			artID, _ := art["id"].(string)
+			remotePath, _ := art["remote_path"].(string)
+			sha, _ := art["sha256"].(string)
+			c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Chain step %s: downloading artifact %s...\n", ver, artID))
+			if err := c.downloadArtifact(ctx, artID, remotePath, sha); err != nil {
+				c.postLog(resultID, "stderr", fmt.Sprintf("step %s download failed: %v\n", ver, err))
+				c.postComplete(resultID, 1, anyReboot)
+				return
+			}
+		}
+		stepScript, _ := step["script"].(string)
+		code, reb := executor.RunScript(ctx, shell, stepScript, func(stream, line string) {
+			c.postLog(resultID, stream, line)
+		})
+		if reb {
+			anyReboot = true
+		}
+		if code != 0 {
+			c.postLog(resultID, "stderr", fmt.Sprintf("[agent] Chain aborted at step %s (exit=%d)\n", ver, code))
+			c.postComplete(resultID, code, anyReboot)
+			return
+		}
+	}
+
+	c.postComplete(resultID, 0, anyReboot)
+	_ = c.PushCheckin(ctx, true)
+}
+
+func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
+	url := fmt.Sprintf("%s/api/v1/agent/version?os_name=%s&arch=%s", c.cfg.ServerURL, runtime.GOOS, runtime.GOARCH)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		c.postLog(resultID, "stderr", fmt.Sprintf("self-update request error: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	req.Header.Set("Authorization", c.authHeader())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.postLog(resultID, "stderr", fmt.Sprintf("self-update version check failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	var info struct {
+		Version      string `json:"version"`
+		DownloadPath string `json:"download_path"`
+		SHA256       string `json:"sha256"`
+		Available    bool   `json:"available"`
+	}
+	decErr := json.NewDecoder(resp.Body).Decode(&info)
+	drainAndClose(resp)
+	if decErr != nil || !info.Available || info.DownloadPath == "" || info.SHA256 == "" {
+		c.postLog(resultID, "stderr", "No matching agent binary available on server for self-update.\n")
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	if info.Version == config.Version {
+		c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Already running latest version %s.\n", config.Version))
+		c.postComplete(resultID, 0, false)
+		return
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		c.postLog(resultID, "stderr", fmt.Sprintf("cannot resolve executable path: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	tmpPath := exePath + ".new"
+	c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Downloading v%s (%s)...\n", info.Version, info.DownloadPath))
+
+	dlClient := &http.Client{Transport: c.http.Transport, Timeout: 5 * time.Minute}
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+info.DownloadPath, nil)
+	if err != nil {
+		c.postLog(resultID, "stderr", fmt.Sprintf("download build error: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	dlResp, err := dlClient.Do(dlReq)
+	if err != nil || dlResp.StatusCode != http.StatusOK {
+		if dlResp != nil {
+			drainAndClose(dlResp)
+		}
+		c.postLog(resultID, "stderr", fmt.Sprintf("binary download failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		drainAndClose(dlResp)
+		c.postLog(resultID, "stderr", fmt.Sprintf("write temp binary failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	_, copyErr := io.Copy(out, dlResp.Body)
+	closeErr := out.Close()
+	drainAndClose(dlResp)
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpPath)
+		c.postLog(resultID, "stderr", fmt.Sprintf("binary write error: %v %v\n", copyErr, closeErr))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	if err := executor.VerifyFileSHA256(tmpPath, info.SHA256); err != nil {
+		_ = os.Remove(tmpPath)
+		c.postLog(resultID, "stderr", fmt.Sprintf("SHA-256 verification failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+
+	backupPath := exePath + ".old"
+	_ = os.Remove(backupPath)
+	if err := os.Rename(exePath, backupPath); err != nil {
+		_ = os.Remove(tmpPath)
+		c.postLog(resultID, "stderr", fmt.Sprintf("swap backup failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		_ = os.Rename(backupPath, exePath)
+		c.postLog(resultID, "stderr", fmt.Sprintf("swap activate failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Upgraded to v%s (SHA-256 verified). Restarting service...\n", info.Version))
+	c.postComplete(resultID, 0, false)
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		os.Exit(0)
+	}()
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {

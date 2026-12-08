@@ -101,7 +101,7 @@
       </div>
       <form method="post" action="/logout">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <button type="submit" class="btn btn-ghost btn-sm" style="width:100%;">Sign out ({{ username }})</button>
+        <button type="submit" class="btn btn-ghost btn-sm" style="width:100%;">Sign out ({{ username }}{% if user_role %} &middot; {{ user_role }}{% endif %})</button>
       </form>
       {% if branding.footer_text %}
         <div class="powered-by">{{ branding.footer_text }}</div>
@@ -115,6 +115,10 @@
     <header class="topbar">
       <div class="topbar-title">{% block heading %}{{ branding.brand_name }}{% endblock %}</div>
       <div class="topbar-actions">
+        <button type="button" class="btn btn-sm palette-trigger" onclick="luxOpenPalette()" title="Command Palette (Ctrl+K)">
+          <span>Quick Jump</span>
+          <kbd class="kbd-chip">Ctrl K</kbd>
+        </button>
         {% block topbar_actions %}{% endblock %}
         <div class="theme-toggle" title="Theme">
           <button type="button" class="theme-btn" data-set-theme="light" onclick="luxSetTheme('light')">Light</button>
@@ -135,5 +139,14 @@
     </main>
   </div>
 </div>
+
+<!-- Global Ctrl+K Command Palette -->
+<dialog id="lux-palette" class="modal palette-modal">
+  <div class="palette-head">
+    <input id="lux-palette-input" type="text" placeholder="Jump to host, software, template, run, or setting..." autocomplete="off" />
+    <kbd class="kbd-chip">ESC</kbd>
+  </div>
+  <div id="lux-palette-results" class="palette-results"></div>
+</dialog>
 </body>
 </html>

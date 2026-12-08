@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lux import __version__
 from lux.collectors.ingest import ingest_host_inventory
 from lux.db.models import AgentEnrollment, Artifact, Host
 from lux.security.auth import generate_prefixed_token, hash_token
@@ -262,3 +264,36 @@ async def agent_download_artifact(
     if not full_path.is_file() or not full_path.is_relative_to(rt.settings.vault_dir.resolve()):
         raise HTTPException(status_code=404, detail="Artifact file missing on disk.")
     return FileResponse(path=full_path, filename=art.filename, headers={"X-Lux-SHA256": art.sha256})
+
+
+@router.get("/version")
+async def agent_latest_version(
+    request: Request,
+    os_name: str = "linux",
+    arch: str = "amd64",
+    host: Host = Depends(_authenticate_agent),
+) -> dict[str, Any]:
+    """Return latest server-bundled lux-agent version, download path, and SHA-256 for self-update."""
+    _ = host
+    rt = get_runtime(request)
+    os_clean = "windows" if os_name.lower() == "windows" else "linux"
+    arch_clean = "arm64" if arch.lower() == "arm64" else "amd64"
+    ext = ".exe" if os_clean == "windows" else ""
+    filename = f"lux-agent-{os_clean}-{arch_clean}{ext}"
+    binary = (rt.settings.downloads_dir / filename).resolve()
+    sha256 = ""
+    available = False
+    if binary.is_file() and binary.is_relative_to(rt.settings.downloads_dir.resolve()):
+        available = True
+        h = hashlib.sha256()
+        with binary.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        sha256 = h.hexdigest()
+    return {
+        "version": __version__,
+        "filename": filename,
+        "download_path": f"/downloads/{filename}",
+        "sha256": sha256,
+        "available": available,
+    }

@@ -4,27 +4,34 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+from datetime import UTC, datetime
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from lux.branding.service import load_branding
+from lux.collectors.diff import compute_host_change_history
 from lux.db.models import (
     AppSetting,
     Credential,
+    FleetMetricSample,
     Host,
     HostRunResult,
     InstalledSoftware,
     InventorySnapshot,
+    JobRun,
     JobTemplate,
     Network,
     ProxmoxServer,
+    User,
 )
 from lux.security.auth import verify_password
 from lux.transport.proxmox import ProxmoxClient
+from lux.transport.wol import send_wake_on_lan
 from lux.web.deps import (
     get_current_admin,
     get_runtime,
@@ -32,7 +39,10 @@ from lux.web.deps import (
     render_page,
     require_admin_or_redirect,
     require_csrf,
+    require_role,
 )
+
+_SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,80}$")
 
 router = APIRouter()
 
@@ -55,7 +65,7 @@ async def login_page(request: Request):
 
 
 @router.post("/login")
-async def login_submit(request: Request, password: str = Form(...)):
+async def login_submit(request: Request, password: str = Form(...), username: str = Form("admin")):
     rt = get_runtime(request)
     client_ip = request.client.host if request.client else "unknown"
     wait_sec = rt.rate_limiter.check_retry_after(client_ip)
@@ -65,19 +75,34 @@ async def login_submit(request: Request, password: str = Form(...)):
             status_code=303,
         )
 
+    uname = (username or "admin").strip() or "admin"
+    role = "admin"
     async with rt.session_factory() as session:
-        row = await session.get(AppSetting, "admin_password_hash")
-        valid = bool(row and verify_password(row.value, password))
+        user_row = (
+            await session.execute(select(User).where(User.username == uname, User.is_active.is_(True)))
+        ).scalar_one_or_none()
+        valid = False
+        if user_row and user_row.password_hash:
+            valid = verify_password(user_row.password_hash, password)
+            role = user_row.role or "operator"
+        elif uname == "admin":
+            row = await session.get(AppSetting, "admin_password_hash")
+            valid = bool(row and verify_password(row.value, password))
+            role = "admin"
+
         if not valid:
             lock = rt.rate_limiter.record_failure(client_ip)
-            await record_audit(session, actor=client_ip, action="login_failed", status="denied")
-            msg = f"Invalid password. Locked for {lock}s." if lock else "Invalid password."
+            await record_audit(session, actor=client_ip, action="login_failed", target=uname, status="denied")
+            msg = f"Invalid credentials. Locked for {lock}s." if lock else "Invalid username or password."
             return RedirectResponse(url=f"/login?err={quote_plus(msg)}", status_code=303)
 
+        if user_row:
+            user_row.last_login_at = datetime.now(UTC)
+            await session.commit()
         rt.rate_limiter.record_success(client_ip)
-        await record_audit(session, actor="admin", action="login_succeeded")
+        await record_audit(session, actor=uname, action="login_succeeded", summary=f"role={role}")
 
-    cookie = rt.signer.create_session_cookie("admin")
+    cookie = rt.signer.create_session_cookie(uname, role=role)
     resp = RedirectResponse(url="/", status_code=303)
     resp.set_cookie(
         "lux_session",
@@ -145,7 +170,10 @@ async def fleet_dashboard(
     instance: str = "all",
     os_filter: str = "all",
     q: str = "",
+    tag: str = "",
     attention: str = "",
+    sort: str = "hostname",
+    order: str = "asc",
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -172,19 +200,38 @@ async def fleet_dashboard(
             )
         ).scalars().all()
         proxmox_servers = (await session.execute(select(ProxmoxServer).order_by(ProxmoxServer.name))).scalars().all()
+        job_templates = (await session.execute(select(JobTemplate).order_by(JobTemplate.name))).scalars().all()
+        metric_samples = (
+            await session.execute(
+                select(FleetMetricSample).order_by(FleetMetricSample.sampled_at.desc()).limit(24)
+            )
+        ).scalars().all()
+        metric_samples = list(reversed(metric_samples))
 
-        # Global KPIs across all visible hosts (local + federated)
+        all_tags = sorted({t for h in all_hosts for t in (h.tags or []) if t})
+
+        total_cnt = len(all_hosts)
+        compliant_cnt = sum(
+            1 for h in all_hosts if h.pending_updates_count == 0 and not h.reboot_required and h.status != "offline"
+        )
         kpis = {
-            "total": len(all_hosts),
+            "total": total_cnt,
             "windows": sum(1 for h in all_hosts if h.os_family == "windows"),
             "linux": sum(1 for h in all_hosts if h.os_family == "linux"),
             "pending_hosts": sum(1 for h in all_hosts if h.pending_updates_count > 0),
             "pending_total": sum(h.pending_updates_count for h in all_hosts),
             "reboot_required": sum(1 for h in all_hosts if h.reboot_required),
             "agents_online": sum(1 for h in all_hosts if h.agent_online),
+            "compliance_pct": int(round((compliant_cnt / total_cnt) * 100)) if total_cnt else 100,
         }
 
-        # Apply UI filters
+        compliance_points = [
+            {"label": m.sampled_at.strftime("%m/%d %H:%M"), "pct": m.compliance_pct}
+            for m in metric_samples
+        ]
+        if not compliance_points:
+            compliance_points = [{"label": "Now", "pct": kpis["compliance_pct"]}]
+
         filtered = list(all_hosts)
         if instance == "local":
             filtered = [h for h in filtered if h.remote_instance_id is None]
@@ -193,6 +240,9 @@ async def fleet_dashboard(
 
         if os_filter in ("windows", "linux"):
             filtered = [h for h in filtered if h.os_family == os_filter]
+
+        if tag.strip():
+            filtered = [h for h in filtered if tag.strip() in (h.tags or [])]
 
         if attention == "1":
             filtered = [
@@ -213,9 +263,27 @@ async def fleet_dashboard(
                 if needle in h.hostname.lower()
                 or needle in h.address.lower()
                 or needle in (h.os_version_summary or "").lower()
+                or needle in (h.serial_number or "").lower()
+                or needle in (h.asset_tag or "").lower()
+                or needle in (h.owner or "").lower()
+                or needle in (h.model or "").lower()
                 or any(needle in t.lower() for t in (h.tags or []))
                 or any(needle in (f.summary_badge or "").lower() for f in h.facts)
             ]
+
+        rev = order == "desc"
+        if sort == "updates":
+            filtered.sort(key=lambda h: h.pending_updates_count, reverse=rev)
+        elif sort == "disk":
+            filtered.sort(key=lambda h: h.disk_max_used_pct if h.disk_max_used_pct is not None else -1, reverse=rev)
+        elif sort == "uptime":
+            filtered.sort(key=lambda h: h.uptime_seconds or 0, reverse=rev)
+        elif sort == "os":
+            filtered.sort(key=lambda h: (h.os_version_summary or h.os_family).lower(), reverse=rev)
+        elif sort == "status":
+            filtered.sort(key=lambda h: (h.status, h.reboot_required), reverse=rev)
+        else:
+            filtered.sort(key=lambda h: h.hostname.lower(), reverse=rev)
 
         return await render_page(
             request,
@@ -224,17 +292,270 @@ async def fleet_dashboard(
             {
                 "hosts": filtered,
                 "kpis": kpis,
+                "all_tags": all_tags,
                 "networks": networks,
                 "credentials": credentials,
                 "proxmox_servers": proxmox_servers,
+                "job_templates": job_templates,
+                "compliance_points": compliance_points,
                 "filter_instance": instance,
                 "filter_os": os_filter,
                 "filter_q": q,
+                "filter_tag": tag,
                 "filter_attention": attention,
+                "sort_by": sort,
+                "sort_order": order,
             },
             active_nav="fleet",
             username=auth,
         )
+
+
+@router.get("/hosts/export.csv")
+async def export_hosts_csv(request: Request):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        hosts = (
+            await session.execute(
+                select(Host)
+                .options(selectinload(Host.network), selectinload(Host.remote_instance))
+                .where(Host.status.in_(("active", "offline")))
+                .order_by(Host.hostname)
+            )
+        ).scalars().all()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "Instance", "Network", "Hostname", "Address", "OS", "OS Summary", "Status", "Transport",
+        "Pending Updates", "Reboot Required", "Max Disk %", "Manufacturer", "Model", "Serial Number",
+        "MAC Address", "Asset Tag", "Owner", "Location", "Warranty Expires", "Tags",
+    ])
+    for h in hosts:
+        writer.writerow([
+            h.remote_instance.name if h.remote_instance else "Local",
+            h.network.name if h.network else "",
+            h.hostname, h.address, h.os_family, h.os_version_summary, h.status, h.transport_mode,
+            h.pending_updates_count, h.reboot_required, h.disk_max_used_pct if h.disk_max_used_pct is not None else "",
+            h.manufacturer, h.model, h.serial_number, h.mac_address, h.asset_tag, h.owner, h.location,
+            h.warranty_expires, ", ".join(h.tags or []),
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=lux-asset-inventory.csv"},
+    )
+
+
+@router.get("/hosts/export.json")
+async def export_hosts_json(request: Request):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        hosts = (
+            await session.execute(
+                select(Host)
+                .options(selectinload(Host.network), selectinload(Host.remote_instance), selectinload(Host.facts))
+                .where(Host.status.in_(("active", "offline")))
+                .order_by(Host.hostname)
+            )
+        ).scalars().all()
+    payload = [
+        {
+            "id": h.id,
+            "instance": h.remote_instance.name if h.remote_instance else "Local",
+            "network": h.network.name if h.network else "",
+            "hostname": h.hostname,
+            "address": h.address,
+            "os_family": h.os_family,
+            "os_version_summary": h.os_version_summary,
+            "status": h.status,
+            "transport_mode": h.transport_mode,
+            "pending_updates_count": h.pending_updates_count,
+            "reboot_required": h.reboot_required,
+            "disk_max_used_pct": h.disk_max_used_pct,
+            "manufacturer": h.manufacturer,
+            "model": h.model,
+            "serial_number": h.serial_number,
+            "bios_version": h.bios_version,
+            "mac_address": h.mac_address,
+            "asset_tag": h.asset_tag,
+            "owner": h.owner,
+            "location": h.location,
+            "purchase_date": h.purchase_date,
+            "warranty_expires": h.warranty_expires,
+            "maintenance_mode": h.maintenance_mode,
+            "tags": h.tags or [],
+            "facts": [{"slug": f.probe_slug, "badge": f.summary_badge, "status": f.status} for f in h.facts],
+        }
+        for h in hosts
+    ]
+    return JSONResponse(
+        payload,
+        headers={"Content-Disposition": "attachment; filename=lux-asset-inventory.json"},
+    )
+
+
+@router.post("/hosts/bulk")
+async def bulk_host_action(
+    request: Request,
+    csrf_token: str = Form(...),
+    action: str = Form(...),
+    host_ids: list[str] = Form(default=[]),
+    tag_value: str = Form(""),
+    network_id: str = Form(""),
+    template_id: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    if not host_ids:
+        return RedirectResponse(url=f"/?err={quote_plus('Select at least one host first.')}", status_code=303)
+    rt = get_runtime(request)
+
+    if action == "scan":
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=host_ids, job_type="inventory", job_name="Bulk Inventory Scan", triggered_by=auth
+        )
+        return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    if action == "patch":
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=host_ids,
+            job_type="os_update",
+            job_name="Bulk OS Updates",
+            config={"uso_refresh": True, "reboot_policy": "never"},
+            triggered_by=auth,
+        )
+        return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    if action == "template" and template_id:
+        try:
+            run_id = await rt.orchestrator.start_from_template(
+                template_id, target_selector={"host_ids": host_ids}, triggered_by=auth
+            )
+            return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+        except Exception as exc:
+            return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+
+    async with rt.session_factory() as session:
+        hosts = (await session.execute(select(Host).where(Host.id.in_(host_ids)))).scalars().all()
+        if action == "add_tag" and tag_value.strip():
+            new_tag = tag_value.strip()
+            for h in hosts:
+                cur = list(h.tags or [])
+                if new_tag not in cur:
+                    cur.append(new_tag)
+                    h.tags = cur
+            await session.commit()
+            msg = f"Added tag '{new_tag}' to {len(hosts)} host(s)."
+        elif action == "remove_tag" and tag_value.strip():
+            rem_tag = tag_value.strip()
+            for h in hosts:
+                h.tags = [t for t in (h.tags or []) if t != rem_tag]
+            await session.commit()
+            msg = f"Removed tag '{rem_tag}' from {len(hosts)} host(s)."
+        elif action == "assign_network":
+            for h in hosts:
+                if not h.remote_instance_id:
+                    h.network_id = network_id or None
+            await session.commit()
+            msg = f"Updated network assignment for {len(hosts)} host(s)."
+        elif action in ("maintenance_on", "maintenance_off"):
+            state = action == "maintenance_on"
+            for h in hosts:
+                h.maintenance_mode = state
+            await session.commit()
+            msg = f"Maintenance mode {'enabled' if state else 'disabled'} for {len(hosts)} host(s)."
+        elif action == "delete":
+            for h in hosts:
+                await session.delete(h)
+            await session.commit()
+            msg = f"Deleted {len(hosts)} host(s)."
+        else:
+            return RedirectResponse(url=f"/?err={quote_plus('Invalid bulk action or missing parameter.')}", status_code=303)
+        await record_audit(session, actor=auth, action=f"bulk_{action}", summary=f"{len(hosts)} host(s)")
+    return RedirectResponse(url=f"/?ok={quote_plus(msg)}", status_code=303)
+
+
+@router.get("/search/palette")
+async def command_palette_search(request: Request, q: str = ""):
+    """Fast JSON lookup powering the global Ctrl+K Command Palette."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return JSONResponse({"items": []}, status_code=401)
+    rt = get_runtime(request)
+    needle = q.strip().lower()
+    items: list[dict[str, str]] = []
+
+    static_nav = [
+        {"group": "Navigate", "title": "Asset Inventory", "sub": "Main fleet dashboard", "url": "/"},
+        {"group": "Navigate", "title": "Jobs & Artifact Vault", "sub": "Templates, patch chains, ad-hoc runs", "url": "/jobs"},
+        {"group": "Navigate", "title": "Schedules", "sub": "Cron maintenance windows", "url": "/schedules"},
+        {"group": "Navigate", "title": "Software Audit", "sub": "Fleet-wide installed software search", "url": "/software"},
+        {"group": "Navigate", "title": "Networks & Agents", "sub": "CIDR discovery, compiled agents, Proxmox", "url": "/networks"},
+        {"group": "Settings", "title": "Appearance", "sub": "Brand, theme, logos & colors", "url": "/settings?tab=appearance"},
+        {"group": "Settings", "title": "Instances & Federation", "sub": "Hub & Spoke links", "url": "/settings?tab=instances"},
+        {"group": "Settings", "title": "Credentials Vault", "sub": "SSH keys, passwords & Proxmox tokens", "url": "/settings?tab=credentials"},
+        {"group": "Settings", "title": "Alerts & Digest", "sub": "Telegram, Email, Discord, Slack, ntfy, Pushover, Teams", "url": "/settings?tab=alerts"},
+        {"group": "Settings", "title": "Custom Fact Probes", "sub": "User-defined PowerShell/Bash probes", "url": "/settings?tab=probes"},
+        {"group": "Settings", "title": "AI Portal & API", "sub": "MCP tokens & human-in-the-loop approvals", "url": "/settings?tab=ai"},
+        {"group": "Settings", "title": "Users & System", "sub": "Multi-user RBAC, backups & audit log", "url": "/settings?tab=system"},
+    ]
+    for nav in static_nav:
+        if not needle or needle in nav["title"].lower() or needle in nav["sub"].lower():
+            items.append(nav)
+
+    async with rt.session_factory() as session:
+        hosts = (
+            await session.execute(
+                select(Host).where(Host.status.in_(("active", "offline"))).order_by(Host.hostname).limit(100)
+            )
+        ).scalars().all()
+        for h in hosts:
+            if not needle or needle in h.hostname.lower() or needle in h.address.lower() or needle in (h.serial_number or "").lower() or needle in (h.asset_tag or "").lower():
+                items.append({
+                    "group": "Assets",
+                    "title": h.hostname,
+                    "sub": f"{h.address} · {h.os_family.upper()} · {h.pending_updates_count} pending",
+                    "url": f"/hosts/{h.id}",
+                })
+                if len(items) >= 35:
+                    break
+
+        tpls = (await session.execute(select(JobTemplate).order_by(JobTemplate.name).limit(30))).scalars().all()
+        for t in tpls:
+            if not needle or needle in t.name.lower() or needle in t.job_type.lower():
+                items.append({"group": "Job Templates", "title": t.name, "sub": f"{t.job_type} ({t.rollout_strategy})", "url": "/jobs"})
+
+        runs = (await session.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(10))).scalars().all()
+        for r in runs:
+            if not needle or needle in r.job_name.lower() or needle in r.id.lower():
+                items.append({"group": "Recent Runs", "title": f"{r.job_name} ({r.status})", "sub": r.id[:8], "url": f"/runs/{r.id}"})
+
+        if needle and len(needle) >= 2:
+            sw_rows = (
+                await session.execute(
+                    select(InstalledSoftware.name)
+                    .where(InstalledSoftware.name.ilike(f"%{needle}%"))
+                    .distinct()
+                    .limit(6)
+                )
+            ).all()
+            for (sw_name,) in sw_rows:
+                items.append({
+                    "group": "Software",
+                    "title": sw_name,
+                    "sub": "Search in Software Audit",
+                    "url": f"/software?q={quote_plus(sw_name)}",
+                })
+
+    return JSONResponse({"items": items[:30]})
 
 
 @router.post("/hosts/add")
@@ -256,6 +577,7 @@ async def add_host(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -309,14 +631,24 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
         if not host:
             raise HTTPException(status_code=404, detail="Host not found.")
 
-        latest_snap = (
+        recent_snaps = (
             await session.execute(
                 select(InventorySnapshot)
                 .where(InventorySnapshot.host_id == host.id)
                 .order_by(InventorySnapshot.collected_at.desc())
-                .limit(1)
+                .limit(20)
             )
-        ).scalar_one_or_none()
+        ).scalars().all()
+        latest_snap = recent_snaps[0] if recent_snaps else None
+        latest_sec = next((s.security_info for s in recent_snaps if s.security_info), {})
+        change_history = compute_host_change_history(recent_snaps)
+
+        disk_trend: list[dict] = []
+        for s in reversed(recent_snaps):
+            disks = (s.hardware_info or {}).get("disks") or []
+            pcts = [int(d["used_pct"]) for d in disks if isinstance(d, dict) and d.get("used_pct") is not None]
+            if pcts:
+                disk_trend.append({"label": s.collected_at.strftime("%m/%d"), "used_pct": max(pcts)})
 
         sw_query = select(InstalledSoftware).where(InstalledSoftware.host_id == host.id)
         if sw_q.strip():
@@ -349,6 +681,9 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
             {
                 "host": host,
                 "snapshot": latest_snap,
+                "security_info": latest_sec,
+                "change_history": change_history,
+                "disk_trend": disk_trend,
                 "software": software,
                 "sw_q": sw_q,
                 "recent_results": recent_results,
@@ -377,12 +712,20 @@ async def edit_host(
     proxmox_server_id: str = Form(""),
     proxmox_node: str = Form(""),
     proxmox_vmid: str = Form(""),
+    mac_address: str = Form(""),
+    asset_tag: str = Form(""),
+    owner: str = Form(""),
+    location: str = Form(""),
+    purchase_date: str = Form(""),
+    warranty_expires: str = Form(""),
+    maintenance_mode: str = Form(""),
     tags: str = Form(""),
     notes: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -399,6 +742,13 @@ async def edit_host(
         host.proxmox_server_id = proxmox_server_id or None
         host.proxmox_node = proxmox_node.strip() or None
         host.proxmox_vmid = int(proxmox_vmid) if proxmox_vmid.strip().isdigit() else None
+        host.mac_address = mac_address.strip()[:64]
+        host.asset_tag = asset_tag.strip()[:128]
+        host.owner = owner.strip()[:128]
+        host.location = location.strip()[:128]
+        host.purchase_date = purchase_date.strip()[:32]
+        host.warranty_expires = warranty_expires.strip()[:32]
+        host.maintenance_mode = maintenance_mode == "1"
         host.tags = [t.strip() for t in tags.split(",") if t.strip()]
         host.notes = notes.strip()
         await session.commit()
@@ -406,11 +756,175 @@ async def edit_host(
     return RedirectResponse(url=f"/hosts/{host_id}?ok={quote_plus('Host settings saved.')}", status_code=303)
 
 
+@router.post("/hosts/{host_id}/test-connection")
+async def test_host_connection_route(request: Request, host_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    result = await rt.orchestrator.test_host_connection(host_id)
+    key = "ok" if result.get("ok") else "err"
+    return RedirectResponse(url=f"/hosts/{host_id}?{key}={quote_plus(str(result.get('detail', '')))}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/self-update")
+async def trigger_agent_self_update(request: Request, host_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    try:
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id], job_type="self_update", job_name="Agent Self-Update", triggered_by=auth
+        )
+    except ValueError as exc:
+        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/wol")
+async def host_wake_on_lan(request: Request, host_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or not host.mac_address:
+            return RedirectResponse(
+                url=f"/hosts/{host_id}?err={quote_plus('No MAC address recorded for this host. Scan or edit host first.')}",
+                status_code=303,
+            )
+        try:
+            norm = send_wake_on_lan(host.mac_address)
+            await record_audit(session, actor=auth, action="host_wol_sent", target=host.hostname, summary=norm)
+            return RedirectResponse(
+                url=f"/hosts/{host_id}?ok={quote_plus(f'Wake-on-LAN magic packet sent to {norm}.')}",
+                status_code=303,
+            )
+        except Exception as exc:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(f'WoL failed: {exc}')}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/proxmox/power")
+async def host_proxmox_power(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    power_action: str = Form(...),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or not host.proxmox_server_id or not host.proxmox_node or not host.proxmox_vmid:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Host is not mapped to a Proxmox VM.')}", status_code=303)
+        pve = await session.get(ProxmoxServer, host.proxmox_server_id)
+        cred = await session.get(Credential, pve.credential_id) if pve and pve.credential_id else None
+        if not pve or not cred:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Proxmox API token missing.')}", status_code=303)
+        sec = rt.vault.decrypt_json(cred.encrypted_payload, aad=f"credentials:{cred.id}")
+        client = ProxmoxClient(pve.api_url, sec["api_token"], verify_tls=pve.verify_tls)
+        try:
+            await client.vm_power(host.proxmox_node, int(host.proxmox_vmid), power_action)
+            await record_audit(session, actor=auth, action=f"proxmox_{power_action}", target=host.hostname)
+            return RedirectResponse(url=f"/hosts/{host_id}?ok={quote_plus(f'Proxmox VM {power_action} completed.')}", status_code=303)
+        except Exception as exc:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(f'Proxmox {power_action} failed: {exc}')}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/proxmox/snapshot")
+async def host_proxmox_snapshot_action(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    snap_action: str = Form("create"),
+    snapname: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or not host.proxmox_server_id or not host.proxmox_node or not host.proxmox_vmid:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Host is not mapped to a Proxmox VM.')}", status_code=303)
+        pve = await session.get(ProxmoxServer, host.proxmox_server_id)
+        cred = await session.get(Credential, pve.credential_id) if pve and pve.credential_id else None
+        if not pve or not cred:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Proxmox API token missing.')}", status_code=303)
+        sec = rt.vault.decrypt_json(cred.encrypted_payload, aad=f"credentials:{cred.id}")
+        client = ProxmoxClient(pve.api_url, sec["api_token"], verify_tls=pve.verify_tls)
+        try:
+            clean_name = re.sub(r"[^a-zA-Z0-9_-]", "", snapname.strip())
+            if snap_action == "rollback":
+                if not clean_name:
+                    raise ValueError("Provide the snapshot name to roll back to.")
+                await client.rollback_snapshot(host.proxmox_node, int(host.proxmox_vmid), clean_name)
+                msg = f"Rolled back VM to snapshot '{clean_name}'."
+            else:
+                name = clean_name or f"lux-manual-{datetime.now(UTC).strftime('%Y%m%d%H%M')}"
+                await client.create_snapshot(host.proxmox_node, int(host.proxmox_vmid), name, description="Manual snapshot via Lux")
+                msg = f"Created Proxmox snapshot '{name}'."
+            await record_audit(session, actor=auth, action=f"proxmox_snapshot_{snap_action}", target=host.hostname, summary=msg)
+            return RedirectResponse(url=f"/hosts/{host_id}?ok={quote_plus(msg)}", status_code=303)
+        except Exception as exc:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(f'Snapshot action failed: {exc}')}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/service/restart")
+async def restart_host_service(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    service_name: str = Form(...),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    svc = service_name.strip()
+    if not _SAFE_SERVICE_RE.match(svc):
+        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Invalid service name.')}", status_code=303)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host:
+            raise HTTPException(status_code=404, detail="Host not found.")
+        script = (
+            f"Restart-Service -Name '{svc}' -Force; (Get-Service -Name '{svc}').Status"
+            if host.os_family == "windows"
+            else f"sudo systemctl restart '{svc}' && systemctl is-active '{svc}'"
+        )
+    run_id = await rt.orchestrator.create_and_start_run(
+        host_ids=[host_id],
+        job_type="script",
+        job_name=f"Restart Service: {svc}",
+        config={"script": script},
+        triggered_by=auth,
+    )
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
 @router.post("/hosts/{host_id}/repin-key")
 async def repin_host_key(request: Request, host_id: str, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -431,6 +945,7 @@ async def trigger_host_scan(request: Request, host_id: str, csrf_token: str = Fo
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     try:
@@ -453,6 +968,7 @@ async def trigger_host_update(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     try:
@@ -480,6 +996,7 @@ async def proxmox_breakglass(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -549,6 +1066,7 @@ async def delete_host(request: Request, host_id: str, csrf_token: str = Form(...
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:

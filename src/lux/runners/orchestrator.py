@@ -21,6 +21,7 @@ from lux.config import Settings
 from lux.db.models import (
     Artifact,
     Credential,
+    CustomProbe,
     Host,
     HostFact,
     HostRunResult,
@@ -44,7 +45,7 @@ from lux.runners.win_update import build_windows_update_script
 from lux.security.hostkeys import HostKeyMismatchError
 from lux.security.vault import SecretVault
 from lux.transport.agent_hub import AgentGateway, PendingAgentJob
-from lux.transport.federation import trigger_remote_job
+from lux.transport.federation import fetch_remote_run, trigger_remote_job
 from lux.transport.proxmox import ProxmoxClient
 from lux.transport.ssh_client import (
     SSHSessionManager,
@@ -254,6 +255,134 @@ class JobOrchestrator:
             hosts = [h for h in hosts if req_tags.issubset(set(h.tags or []))]
         return [h.id for h in hosts]
 
+    async def preview_run(
+        self,
+        *,
+        job_type: str,
+        target_selector: dict[str, Any],
+        os_filter: str = "any",
+        config: dict[str, Any] | None = None,
+        snapshot_before_run: bool = False,
+    ) -> dict[str, Any]:
+        """Pre-flight Dry-Run preview: resolve target hosts, credential tiers, snapshots, and chain steps."""
+        cfg = config or {}
+        async with self._session_factory() as session:
+            host_ids = await self.resolve_targets(session, target_selector, os_filter=os_filter)
+            if not host_ids:
+                return {"total": 0, "targets": [], "job_type": job_type}
+            hosts = (
+                await session.execute(
+                    select(Host)
+                    .options(selectinload(Host.facts), selectinload(Host.remote_instance), selectinload(Host.network))
+                    .where(Host.id.in_(host_ids))
+                    .order_by(Host.hostname)
+                )
+            ).scalars().all()
+
+            chain = None
+            if job_type == "patch_chain" and cfg.get("chain_id"):
+                chain = (
+                    await session.execute(
+                        select(PatchChain)
+                        .options(selectinload(PatchChain.steps).selectinload(PatchChainStep.artifact))
+                        .where(PatchChain.id == str(cfg["chain_id"]))
+                    )
+                ).scalar_one_or_none()
+
+            rows: list[dict[str, Any]] = []
+            for h in hosts:
+                transport = self._pick_transport(h)
+                cred_label = "—"
+                cred_error = ""
+                if transport == "federation":
+                    cred_label = f"Federated ({h.remote_instance.name if h.remote_instance else 'remote'})"
+                elif transport == "agent":
+                    cred_label = f"Compiled Agent ({'online' if self._agent_gateway.is_connected(h.id) else 'offline queue'})"
+                else:
+                    try:
+                        cred = await resolve_host_credential(session, self._vault, h)
+                        cred_label = cred.audit_label
+                    except Exception as exc:
+                        cred_label = "Missing Credential"
+                        cred_error = str(exc)
+
+                chain_steps: list[str] = []
+                if chain:
+                    fact = next((f for f in h.facts if f.probe_slug == chain.probe_slug), None)
+                    cur_ver = (fact.data or {}).get("release_level") if fact else None
+                    missing = compute_missing_chain_steps(chain.steps, cur_ver)
+                    chain_steps = [s.target_version for s in missing]
+
+                rows.append(
+                    {
+                        "host_id": h.id,
+                        "hostname": h.hostname,
+                        "address": h.address,
+                        "os_family": h.os_family,
+                        "status": h.status,
+                        "transport": transport,
+                        "credential": cred_label,
+                        "credential_error": cred_error,
+                        "will_snapshot": bool(
+                            snapshot_before_run and h.proxmox_server_id and h.proxmox_node and h.proxmox_vmid
+                        ),
+                        "chain_steps": chain_steps,
+                    }
+                )
+            return {"total": len(rows), "targets": rows, "job_type": job_type}
+
+    async def test_host_connection(self, host_id: str) -> dict[str, Any]:
+        """Run a lightweight 1-click connectivity & auth check without creating a job run."""
+        async with self._session_factory() as session:
+            host = await session.get(Host, host_id)
+            if not host:
+                return {"ok": False, "detail": "Host not found."}
+            if host.remote_instance_id:
+                inst = await session.get(RemoteInstance, host.remote_instance_id)
+                return {
+                    "ok": bool(inst and inst.status == "online"),
+                    "transport": "federation",
+                    "detail": f"Federated via '{inst.name}' (status={inst.status})" if inst else "Invalid instance",
+                }
+            transport = self._pick_transport(host)
+            if transport == "agent":
+                online = self._agent_gateway.is_connected(host.id)
+                return {
+                    "ok": online,
+                    "transport": "agent",
+                    "detail": (
+                        f"Compiled agent v{host.agent_version or '?'} connected over live SSE stream."
+                        if online
+                        else "Compiled agent is currently offline (jobs will queue until next check-in)."
+                    ),
+                }
+            try:
+                cred = await resolve_host_credential(session, self._vault, host)
+                cmd = "hostname" if host.os_family == "linux" else encode_powershell_command("$env:COMPUTERNAME")
+                cmd_res = await self._ssh.run_command(host, cred, cmd, timeout=15)
+                if cmd_res.host_key_check and cmd_res.host_key_check.newly_pinned:
+                    host.ssh_host_key = cmd_res.host_key_check.pinned_key
+                host.last_seen_at = datetime.now(UTC)
+                host.offline_strikes = 0
+                if host.status == "offline":
+                    host.status = "active"
+                await session.commit()
+                if cmd_res.exit_code == 0:
+                    return {
+                        "ok": True,
+                        "transport": "ssh",
+                        "credential": cred.audit_label,
+                        "detail": f"SSH OK via {cred.audit_label} -> remote host '{cmd_res.stdout.strip()}'",
+                    }
+                return {
+                    "ok": False,
+                    "transport": "ssh",
+                    "credential": cred.audit_label,
+                    "detail": f"SSH command exited {cmd_res.exit_code}: {cmd_res.stderr.strip()[:200]}",
+                }
+            except Exception as exc:
+                return {"ok": False, "transport": "ssh", "detail": str(exc)[:300]}
+
     def _pick_transport(self, host: Host) -> str:
         if host.remote_instance_id:
             return "federation"
@@ -428,6 +557,22 @@ class JobOrchestrator:
                     res.stderr_log = "".join(stderr_buf)
                     res.exit_code = exit_code
                     res.rebooted = agent_rebooted or ("lux_reboot_required=true" in full_out.lower())
+
+                    # Post-reboot verification wait loop & automatic inventory re-scan (#27)
+                    if (
+                        exit_code == 0
+                        and job_type in ("os_update", "package", "patch_chain")
+                        and str(config.get("reboot_policy", "never")) == "if_required"
+                        and res.rebooted
+                        and bool(config.get("verify_after_reboot", True))
+                        and transport in ("ssh", "agent")
+                    ):
+                        await self._post_reboot_verify(
+                            session, run_id, host, res, transport, config, _append_out, _append_err
+                        )
+                        res.stdout_log = "".join(stdout_buf)
+                        res.stderr_log = "".join(stderr_buf)
+
                     res.status = "succeeded" if exit_code == 0 else "failed"
                     res.finished_at = datetime.now(UTC)
                     await session.commit()
@@ -533,8 +678,96 @@ class JobOrchestrator:
             job_type=job_type,
             config=config,
         )
-        await log_out(f"[federation] Remote run started: {resp.get('run_id', 'ok')}\n")
+        if resp.get("status") == "pending_approval":
+            await log_out(f"[federation] Queued for approval on '{inst.name}' (approval_id={resp.get('approval_id')}).\n")
+            return 0
+        remote_run_id = str(resp.get("run_id") or "")
+        await log_out(f"[federation] Remote run started: {remote_run_id or 'ok'}\n")
+        if not remote_run_id:
+            return 0
+
+        # Poll remote run until completion and proxy logs back into Hub console (#20)
+        seen_len = 0
+        deadline = asyncio.get_running_loop().time() + int(config.get("timeout", 900))
+        while asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(2.0)
+            try:
+                rinfo = await fetch_remote_run(self._vault, inst, remote_run_id)
+            except Exception as exc:
+                await log_out(f"[federation] Warning polling remote run: {exc}\n")
+                return 0
+            results = rinfo.get("results") or []
+            if results:
+                out_text = str(results[0].get("stdout_log") or "")
+                if len(out_text) > seen_len:
+                    await log_out(out_text[seen_len:])
+                    seen_len = len(out_text)
+            st = str(rinfo.get("status") or "")
+            if st in ("succeeded", "failed", "partial", "cancelled"):
+                await log_out(f"[federation] Remote run finished: {st}\n")
+                if results and results[0].get("exit_code") is not None:
+                    return int(results[0]["exit_code"])
+                return 0 if st == "succeeded" else 1
+        await log_out("[federation] Timed out waiting for remote run status.\n")
         return 0
+
+    async def _post_reboot_verify(
+        self,
+        session: AsyncSession,
+        run_id: str,
+        host: Host,
+        res: HostRunResult,
+        transport: str,
+        config: dict[str, Any],
+        log_out,
+        log_err,
+    ) -> None:
+        """Wait for a rebooted host to come back online and trigger an automatic verification scan."""
+        wait_timeout = int(config.get("reboot_wait_timeout", 300))
+        initial_delay = int(config.get("reboot_initial_delay", 20))
+        await log_out(f"[reboot-verify] Host rebooted; waiting {initial_delay}s before polling reconnect (max {wait_timeout}s)...\n")
+        await asyncio.sleep(max(0, initial_delay))
+
+        deadline = asyncio.get_running_loop().time() + wait_timeout
+        came_back = False
+        while asyncio.get_running_loop().time() < deadline:
+            if transport == "agent":
+                if self._agent_gateway.is_connected(host.id):
+                    came_back = True
+                    break
+            else:
+                try:
+                    _, writer = await asyncio.wait_for(
+                        asyncio.open_connection(host.address, host.ssh_port or 22), timeout=3.0
+                    )
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
+                    came_back = True
+                    break
+                except Exception:
+                    pass
+            await asyncio.sleep(5.0)
+
+        if not came_back:
+            await log_out("[reboot-verify] Host did not reconnect within timeout; skipping automatic re-scan.\n")
+            return
+
+        await log_out("[reboot-verify] Host is back online! Running post-reboot verification inventory scan...\n")
+        if transport == "ssh":
+            try:
+                await self._run_via_ssh(session, run_id, host, res, "inventory", {}, log_out, log_err)
+                await log_out(
+                    f"[reboot-verify] Verified: pending_updates={host.pending_updates_count}, "
+                    f"reboot_required={host.reboot_required}\n"
+                )
+            except Exception as exc:
+                await log_err(f"[reboot-verify] Verification scan error: {exc}\n")
+        else:
+            # Trigger agent-side inventory via a lightweight sub-job
+            await log_out("[reboot-verify] Agent reconnected and will push fresh inventory on check-in.\n")
 
     async def _run_via_agent(
         self,
@@ -595,6 +828,74 @@ class JobOrchestrator:
                 install_args=str(config.get("install_args") or ""),
             )
             payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
+        elif job_type == "patch_chain":
+            chain_id = str(config.get("chain_id") or "")
+            chain = (
+                await session.execute(
+                    select(PatchChain)
+                    .options(selectinload(PatchChain.steps).selectinload(PatchChainStep.artifact))
+                    .where(PatchChain.id == chain_id)
+                )
+            ).scalar_one_or_none()
+            if not chain:
+                raise ValueError("Patch chain not found.")
+            fact = (
+                await session.execute(
+                    select(HostFact).where(HostFact.host_id == host.id, HostFact.probe_slug == chain.probe_slug)
+                )
+            ).scalar_one_or_none()
+            cur_ver = (fact.data or {}).get("release_level") if fact else None
+            missing = compute_missing_chain_steps(chain.steps, cur_ver)
+            if not missing:
+                await log_out(f"[chain] Host already at {cur_ver}; zero missing steps in '{chain.name}'.\n")
+                return 0, False
+            steps_payload = []
+            for step in missing:
+                art = step.artifact
+                remote_path = (
+                    f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                    if host.os_family == "windows"
+                    else f"/var/tmp/lux-stage/{run_id[:8]}/{art.filename}"
+                )
+                steps_payload.append(
+                    {
+                        "target_version": step.target_version,
+                        "artifact": {
+                            "id": art.id,
+                            "filename": art.filename,
+                            "sha256": art.sha256,
+                            "remote_path": remote_path,
+                        },
+                        "script": build_package_install_command(
+                            os_family=host.os_family,
+                            remote_path=remote_path,
+                            kind=art.kind,
+                            install_args=step.install_args,
+                        ),
+                    }
+                )
+            payload["chain"] = {
+                "name": chain.name,
+                "shell": "powershell" if host.os_family == "windows" else "sh",
+                "pre_script": (
+                    build_qbd_pre_hook_ps1(
+                        stop_services=bool((chain.pre_hooks or {}).get("stop_services", True)),
+                        check_active_users=bool((chain.pre_hooks or {}).get("check_active_users", True)),
+                    )
+                    if host.os_family == "windows" and chain.probe_slug == "qbd"
+                    else ""
+                ),
+                "post_script": (
+                    build_qbd_post_hook_ps1()
+                    if host.os_family == "windows" and chain.probe_slug == "qbd"
+                    else ""
+                ),
+                "steps": steps_payload,
+            }
+        elif job_type == "self_update":
+            payload["self_update"] = {
+                "target_version": str(config.get("target_version") or ""),
+            }
         elif job_type == "script":
             payload["script"] = str(config.get("script") or "")
             payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
@@ -675,6 +976,7 @@ class JobOrchestrator:
                 return cmd_res.exit_code
             parsed = parse_collector_json(cmd_res.stdout)
             await ingest_host_inventory(session, host, parsed)
+            await self._run_custom_probes_ssh(session, host, cred, jump_host, jump_cred, log_out)
             await log_out(
                 f"[inventory] OK: {host.os_version_summary} | pending={host.pending_updates_count} "
                 f"| reboot_required={host.reboot_required}\n"
@@ -866,6 +1168,73 @@ class JobOrchestrator:
         )
         await _pin_if_needed(cmd_res)
         return cmd_res.exit_code
+
+    async def _run_custom_probes_ssh(
+        self,
+        session: AsyncSession,
+        host: Host,
+        cred,
+        jump_host: str | None,
+        jump_cred,
+        log_out,
+    ) -> None:
+        """Execute user-defined CustomProbe scripts matching the host's OS family and upsert HostFacts."""
+        probes = (
+            await session.execute(
+                select(CustomProbe).where(
+                    CustomProbe.is_enabled.is_(True),
+                    CustomProbe.os_family.in_(("any", host.os_family)),
+                )
+            )
+        ).scalars().all()
+        now = datetime.now(UTC)
+        for probe in probes:
+            if not probe.script.strip():
+                continue
+            try:
+                cmd = encode_powershell_command(probe.script) if host.os_family == "windows" else probe.script
+                res = await self._ssh.run_command(
+                    host, cred, cmd, timeout=45, jump_host=jump_host, jump_cred=jump_cred
+                )
+                badge = f"{probe.name}: exit {res.exit_code}"
+                status = "ok" if res.exit_code == 0 else "error"
+                data: dict[str, Any] = {"exit_code": res.exit_code, "raw": res.stdout.strip()[:2000]}
+                try:
+                    parsed = parse_collector_json(res.stdout)
+                    if isinstance(parsed, dict):
+                        badge = str(parsed.get("summary_badge") or parsed.get("badge") or probe.name)[:128]
+                        status = str(parsed.get("status") or ("ok" if res.exit_code == 0 else "warning"))[:32]
+                        data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+                except Exception:
+                    first_line = res.stdout.strip().splitlines()[0] if res.stdout.strip() else ""
+                    if first_line and res.exit_code == 0:
+                        badge = first_line[:128]
+
+                existing = (
+                    await session.execute(
+                        select(HostFact).where(HostFact.host_id == host.id, HostFact.probe_slug == probe.slug)
+                    )
+                ).scalar_one_or_none()
+                if existing:
+                    existing.summary_badge = badge
+                    existing.status = status
+                    existing.data = data
+                    existing.updated_at = now
+                else:
+                    session.add(
+                        HostFact(
+                            host_id=host.id,
+                            probe_slug=probe.slug,
+                            summary_badge=badge,
+                            status=status,
+                            data=data,
+                            updated_at=now,
+                        )
+                    )
+                await session.commit()
+                await log_out(f"[probe:{probe.slug}] {badge} ({status})\n")
+            except Exception as exc:
+                await log_out(f"[probe:{probe.slug}] warning: {exc}\n")
 
     async def _finalize_run(self, run_id: str) -> None:
         async with self._session_factory() as session:

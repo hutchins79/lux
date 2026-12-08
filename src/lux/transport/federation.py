@@ -46,6 +46,16 @@ async def build_local_federation_snapshot(session: AsyncSession, instance_name: 
                 "pending_updates_count": h.pending_updates_count,
                 "disk_max_used_pct": h.disk_max_used_pct,
                 "uptime_seconds": h.uptime_seconds,
+                "manufacturer": h.manufacturer,
+                "model": h.model,
+                "serial_number": h.serial_number,
+                "bios_version": h.bios_version,
+                "mac_address": h.mac_address,
+                "asset_tag": h.asset_tag,
+                "owner": h.owner,
+                "location": h.location,
+                "warranty_expires": h.warranty_expires,
+                "maintenance_mode": h.maintenance_mode,
                 "last_seen_at": h.last_seen_at.isoformat() if h.last_seen_at else None,
                 "last_inventory_at": h.last_inventory_at.isoformat() if h.last_inventory_at else None,
                 "facts": [
@@ -126,6 +136,16 @@ async def ingest_remote_snapshot(
             host.pending_updates_count = 0
         host.disk_max_used_pct = item.get("disk_max_used_pct") if isinstance(item.get("disk_max_used_pct"), int) else None
         host.uptime_seconds = item.get("uptime_seconds") if isinstance(item.get("uptime_seconds"), int) else None
+        host.manufacturer = str(item.get("manufacturer") or "")[:128]
+        host.model = str(item.get("model") or "")[:128]
+        host.serial_number = str(item.get("serial_number") or "")[:128]
+        host.bios_version = str(item.get("bios_version") or "")[:128]
+        host.mac_address = str(item.get("mac_address") or "")[:64]
+        host.asset_tag = str(item.get("asset_tag") or "")[:128]
+        host.owner = str(item.get("owner") or "")[:128]
+        host.location = str(item.get("location") or "")[:128]
+        host.warranty_expires = str(item.get("warranty_expires") or "")[:32]
+        host.maintenance_mode = bool(item.get("maintenance_mode", False))
         host.last_seen_at = _parse_iso(item.get("last_seen_at")) or now
         host.last_inventory_at = _parse_iso(item.get("last_inventory_at"))
 
@@ -220,6 +240,48 @@ async def trigger_remote_job(
             url,
             headers={"Authorization": f"Bearer {token}"},
             json={"host_id": remote_host_id, "job_type": job_type, "config": config},
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def fetch_remote_run(
+    vault: SecretVault,
+    instance: RemoteInstance,
+    remote_run_id: str,
+) -> dict[str, Any]:
+    """Fetch remote run status and host logs from a Direct Pull federated Lux instance."""
+    if instance.mode != "direct_pull" or not instance.base_url or not instance.encrypted_token:
+        raise RuntimeError("Direct Pull instance credentials required.")
+    secret = vault.decrypt_json(instance.encrypted_token, aad=f"remote_instances:{instance.id}")
+    token = secret["token"]
+    url = f"{instance.base_url.rstrip('/')}/api/v1/federation/runs/{remote_run_id}"
+    async with httpx.AsyncClient(verify=instance.verify_tls, timeout=20.0) as client:
+        resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+        resp.raise_for_status()
+        return resp.json()
+
+
+async def push_snapshot_to_hub(
+    session: AsyncSession,
+    *,
+    hub_url: str,
+    spoke_token: str,
+    instance_name: str,
+    verify_tls: bool = True,
+) -> dict[str, Any]:
+    """Spoke-side outbound relay: push this instance's local fleet snapshot to a Hub Lux server."""
+    if not hub_url.strip() or not spoke_token.strip():
+        raise ValueError("Hub URL and spoke federation token are required.")
+    target = hub_url.strip().rstrip("/")
+    if not target.endswith("/api/v1/federation/sync"):
+        target = f"{target}/api/v1/federation/sync"
+    snapshot = await build_local_federation_snapshot(session, instance_name)
+    async with httpx.AsyncClient(verify=verify_tls, timeout=30.0) as client:
+        resp = await client.post(
+            target,
+            headers={"Authorization": f"Bearer {spoke_token.strip()}"},
+            json=snapshot,
         )
         resp.raise_for_status()
         return resp.json()

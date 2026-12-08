@@ -18,11 +18,24 @@
             <td class="mono subtext">{{ s.cron_expr }} ({{ s.timezone }})</td>
             <td class="mono subtext">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</td>
             <td style="text-align:right;white-space:nowrap;">
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-sched='{{ {
+                  "id": s.id,
+                  "name": s.name,
+                  "job_template_id": s.job_template_id,
+                  "cron_expr": s.cron_expr,
+                  "timezone": s.timezone,
+                  "selector": s.target_selector or {}
+                } | tojson }}'
+                onclick="luxOpenEditSchedule(JSON.parse(this.dataset.sched))"
+              >Edit</button>
               <form method="post" action="/schedules/{{ s.id }}/toggle" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-sm">{{ 'Pause' if s.is_enabled else 'Resume' }}</button>
               </form>
-              <form method="post" action="/schedules/{{ s.id }}/delete" style="display:inline;">
+              <form method="post" action="/schedules/{{ s.id }}/delete" style="display:inline;" data-confirm="Delete schedule {{ s.name }}?">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-danger btn-sm">Delete</button>
               </form>
@@ -49,8 +62,17 @@
           {% for t in job_templates %}<option value="{{ t.id }}">{{ t.name }} ({{ t.job_type }})</option>{% endfor %}
         </select>
       </div>
+      <div class="field">
+        <label class="field-label">Quick Presets</label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm" onclick="luxApplyCronPreset('new-cron-expr', '0 3 * * *')">Daily 3am</button>
+          <button type="button" class="btn btn-sm" onclick="luxApplyCronPreset('new-cron-expr', '0 2 * * 0')">Weekly Sun 2am</button>
+          <button type="button" class="btn btn-sm" onclick="luxApplyCronPreset('new-cron-expr', '0 4 * * 1-5')">Weekdays 4am</button>
+          <button type="button" class="btn btn-sm" onclick="luxApplyCronPreset('new-cron-expr', '0 3 1 * *')">Monthly 1st 3am</button>
+        </div>
+      </div>
       <div class="form-row">
-        <div class="field"><label class="field-label">5-Field Cron Expression</label><input type="text" name="cron_expr" placeholder="0 3 * * 0" required /></div>
+        <div class="field"><label class="field-label">5-Field Cron Expression</label><input type="text" id="new-cron-expr" name="cron_expr" placeholder="0 3 * * 0" required /></div>
         <div class="field"><label class="field-label">Timezone</label><input type="text" name="timezone" value="{{ default_tz }}" /></div>
       </div>
       <div class="form-row">
@@ -71,4 +93,51 @@
     </form>
   </div>
 </div>
+
+<!-- Edit Schedule Modal -->
+<dialog id="edit-sched-modal" class="modal" style="max-width:560px;width:92vw;">
+  <div class="card-header">
+    <h3 class="card-title">Edit Schedule</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+  </div>
+  <form id="edit-sched-form" method="post" action="" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field"><label class="field-label">Schedule Name</label><input type="text" id="es-name" name="name" required /></div>
+    <div class="field">
+      <label class="field-label">Job Template</label>
+      <select id="es-tpl" name="job_template_id" required>
+        {% for t in job_templates %}<option value="{{ t.id }}">{{ t.name }} ({{ t.job_type }})</option>{% endfor %}
+      </select>
+    </div>
+    <div class="form-row">
+      <div class="field"><label class="field-label">Cron Expression</label><input type="text" id="es-cron" name="cron_expr" required /></div>
+      <div class="field"><label class="field-label">Timezone</label><input type="text" id="es-tz" name="timezone" /></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label class="field-label">Network</label><select id="es-net" name="network_id"><option value="">All Networks</option>{% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}</select></div>
+      <div class="field"><label class="field-label">OS Filter</label><select id="es-os" name="os_family"><option value="any">Any</option><option value="windows">Windows</option><option value="linux">Linux</option></select></div>
+      <div class="field"><label class="field-label">Tag</label><input type="text" id="es-tag" name="tag" /></div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="btn btn-primary btn-sm">Update Schedule</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+function luxOpenEditSchedule(s) {
+  const dlg = document.getElementById("edit-sched-modal");
+  document.getElementById("edit-sched-form").action = "/schedules/" + s.id + "/edit";
+  document.getElementById("es-name").value = s.name || "";
+  document.getElementById("es-tpl").value = s.job_template_id || "";
+  document.getElementById("es-cron").value = s.cron_expr || "";
+  document.getElementById("es-tz").value = s.timezone || "UTC";
+  const sel = s.selector || {};
+  document.getElementById("es-net").value = (sel.network_ids && sel.network_ids[0]) || "";
+  document.getElementById("es-os").value = sel.os_family || "any";
+  document.getElementById("es-tag").value = (sel.tags && sel.tags[0]) || "";
+  dlg.showModal();
+}
+</script>
 {% endblock %}

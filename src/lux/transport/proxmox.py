@@ -125,6 +125,33 @@ class ProxmoxClient:
             pruned.append(name)
         return pruned
 
+    async def list_snapshots(self, node: str, vmid: int) -> list[dict[str, Any]]:
+        snaps = await self._request("GET", f"/nodes/{node}/qemu/{vmid}/snapshot") or []
+        out = [s for s in snaps if isinstance(s, dict) and s.get("name") and s.get("name") != "current"]
+        out.sort(key=lambda s: int(s.get("snaptime") or 0), reverse=True)
+        return out
+
+    async def rollback_snapshot(self, node: str, vmid: int, snapname: str) -> str:
+        upid = await self._request("POST", f"/nodes/{node}/qemu/{vmid}/snapshot/{snapname}/rollback")
+        if upid:
+            await self.wait_for_task(node, str(upid))
+        return snapname
+
+    async def delete_snapshot(self, node: str, vmid: int, snapname: str) -> str:
+        upid = await self._request("DELETE", f"/nodes/{node}/qemu/{vmid}/snapshot/{snapname}")
+        if upid:
+            await self.wait_for_task(node, str(upid))
+        return snapname
+
+    async def vm_power(self, node: str, vmid: int, action: str) -> str:
+        """Perform a Proxmox QEMU VM power action: start, shutdown, reboot, stop."""
+        if action not in ("start", "shutdown", "reboot", "stop"):
+            raise ValueError(f"Unsupported Proxmox power action: {action}")
+        upid = await self._request("POST", f"/nodes/{node}/qemu/{vmid}/status/{action}")
+        if upid:
+            await self.wait_for_task(node, str(upid), timeout=120)
+        return action
+
     async def guest_exec(
         self,
         node: str,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 import re
 import tempfile
@@ -30,15 +31,19 @@ from lux.db.models import (
     AppSetting,
     AuditEvent,
     Credential,
+    CustomProbe,
     JobTemplate,
     PendingApproval,
     RemoteInstance,
+    User,
 )
 from lux.db.session import hot_backup_sqlite
 from lux.notifications.dispatcher import (
     ALERT_CHANNEL_KINDS,
     ALERT_EVENT_CATALOG,
+    build_fleet_digest_report,
     decrypt_channel_secrets,
+    notify_event,
     send_via_config,
     summarize_channel_target,
     test_alert_channel,
@@ -57,6 +62,7 @@ from lux.web.deps import (
     render_page,
     require_admin_or_redirect,
     require_csrf,
+    require_role,
 )
 
 router = APIRouter()
@@ -85,6 +91,8 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         credentials = (await session.execute(select(Credential).order_by(Credential.name))).scalars().all()
         instances = (await session.execute(select(RemoteInstance).order_by(RemoteInstance.name))).scalars().all()
         alert_channels = (await session.execute(select(AlertChannel).order_by(AlertChannel.name))).scalars().all()
+        custom_probes = (await session.execute(select(CustomProbe).order_by(CustomProbe.name))).scalars().all()
+        users = (await session.execute(select(User).order_by(User.username))).scalars().all()
         api_tokens = (await session.execute(select(ApiToken).order_by(ApiToken.created_at.desc()))).scalars().all()
         approvals = (
             await session.execute(select(PendingApproval).order_by(PendingApproval.created_at.desc()).limit(30))
@@ -94,6 +102,24 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         ).scalars().all()
         def_win = await session.get(AppSetting, "default_windows_credential_id")
         def_lnx = await session.get(AppSetting, "default_linux_credential_id")
+
+        async def _get_set(key: str, default: str = "") -> str:
+            r = await session.get(AppSetting, key)
+            return r.value if r and r.value is not None else default
+
+        spoke_cfg = {
+            "enabled": (await _get_set("spoke_hub_enabled", "false")) == "true",
+            "hub_url": await _get_set("spoke_hub_url", ""),
+            "verify_tls": (await _get_set("spoke_hub_verify_tls", "true")) != "false",
+            "has_token": bool(await _get_set("spoke_hub_token_enc", "")),
+            "last_push_at": await _get_set("spoke_last_push_at", ""),
+            "last_error": await _get_set("spoke_last_error", ""),
+        }
+        digest_cfg = {
+            "enabled": (await _get_set("digest_enabled", "false")) == "true",
+            "cron": await _get_set("digest_cron", "0 8 * * 1"),
+            "last_sent_at": await _get_set("digest_last_sent_at", ""),
+        }
 
         onboarding_scripts: dict[str, dict[str, str]] = {}
         for c in credentials:
@@ -113,6 +139,9 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
                 "target": summarize_channel_target(ch),
                 "config": ch.config or {},
                 "events": ch.events or [],
+                "quiet_hours_start": ch.quiet_hours_start or "",
+                "quiet_hours_end": ch.quiet_hours_end or "",
+                "quiet_hours_tz": ch.quiet_hours_tz or rt.settings.default_timezone,
                 "has_secrets": bool(ch.encrypted_secrets),
                 "last_test_status": ch.last_test_status,
                 "last_tested_at": ch.last_tested_at,
@@ -133,13 +162,18 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
                 "default_windows_cred": def_win.value if def_win else "",
                 "default_linux_cred": def_lnx.value if def_lnx else "",
                 "instances": instances,
+                "spoke_cfg": spoke_cfg,
+                "digest_cfg": digest_cfg,
                 "alert_rows": alert_rows,
                 "alert_kinds": ALERT_CHANNEL_KINDS,
                 "alert_event_catalog": ALERT_EVENT_CATALOG,
+                "custom_probes": custom_probes,
+                "users": users,
                 "api_tokens": api_tokens,
                 "approvals": approvals,
                 "audit_rows": audit_rows,
                 "revealed": revealed,
+                "default_tz": rt.settings.default_timezone,
                 "public_url": rt.settings.public_url.rstrip("/"),
             },
             active_nav="settings",
@@ -170,6 +204,7 @@ async def update_appearance(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -219,6 +254,7 @@ async def upload_appearance_asset(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -246,6 +282,7 @@ async def add_remote_instance(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -311,6 +348,7 @@ async def sync_remote_instance(request: Request, instance_id: str, csrf_token: s
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -335,6 +373,7 @@ async def delete_remote_instance(request: Request, instance_id: str, csrf_token:
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -343,6 +382,52 @@ async def delete_remote_instance(request: Request, instance_id: str, csrf_token:
             await session.delete(inst)
             await session.commit()
     return RedirectResponse(url=f"/settings?tab=instances&ok={quote_plus('Remote instance unlinked.')}", status_code=303)
+
+
+@router.post("/settings/spoke/save")
+async def save_spoke_outbound_config(
+    request: Request,
+    csrf_token: str = Form(...),
+    spoke_enabled: str = Form(""),
+    hub_url: str = Form(""),
+    spoke_token: str = Form(""),
+    verify_tls: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        await _upsert_setting(session, "spoke_hub_enabled", "true" if spoke_enabled == "1" else "false")
+        await _upsert_setting(session, "spoke_hub_url", hub_url.strip().rstrip("/"))
+        await _upsert_setting(session, "spoke_hub_verify_tls", "true" if verify_tls == "1" else "false")
+        if spoke_token.strip():
+            enc = rt.vault.encrypt_json({"token": spoke_token.strip()}, aad="app_settings:spoke_hub_token")
+            await _upsert_setting(session, "spoke_hub_token_enc", base64.b64encode(enc).decode("ascii"))
+        await session.commit()
+        await record_audit(session, actor=auth, action="spoke_config_updated", target=hub_url.strip())
+    return RedirectResponse(url=f"/settings?tab=instances&ok={quote_plus('Outbound Spoke Relay settings saved.')}", status_code=303)
+
+
+@router.post("/settings/spoke/push-now")
+async def push_spoke_now(request: Request, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    if rt.scheduler is None:
+        return RedirectResponse(url=f"/settings?tab=instances&err={quote_plus('Scheduler unavailable.')}", status_code=303)
+    ok = await rt.scheduler.push_spoke_to_hub_if_enabled()
+    if ok:
+        return RedirectResponse(url=f"/settings?tab=instances&ok={quote_plus('Pushed fleet snapshot to Hub successfully.')}", status_code=303)
+    return RedirectResponse(
+        url=f"/settings?tab=instances&err={quote_plus('Spoke push failed or disabled — check Hub URL, token, and status below.')}",
+        status_code=303,
+    )
 
 
 # ---- Encrypted Credentials Vault ----
@@ -358,6 +443,7 @@ async def generate_ssh_credential(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -409,6 +495,7 @@ async def add_credential(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -456,6 +543,7 @@ async def save_default_credentials(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -470,6 +558,7 @@ async def delete_credential(request: Request, cred_id: str, csrf_token: str = Fo
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -478,6 +567,49 @@ async def delete_credential(request: Request, cred_id: str, csrf_token: str = Fo
             await session.delete(c)
             await session.commit()
     return RedirectResponse(url=f"/settings?tab=credentials&ok={quote_plus('Credential deleted.')}", status_code=303)
+
+
+@router.post("/settings/credentials/{cred_id}/edit")
+async def edit_credential(
+    request: Request,
+    cred_id: str,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    username: str = Form(""),
+    description: str = Form(""),
+    password: str = Form(""),
+    passphrase: str = Form(""),
+    api_token: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        cred = await session.get(Credential, cred_id)
+        if not cred:
+            return RedirectResponse(url=f"/settings?tab=credentials&err={quote_plus('Credential not found.')}", status_code=303)
+        payload = rt.vault.decrypt_json(cred.encrypted_payload, aad=f"credentials:{cred.id}")
+        cred.name = name.strip()
+        cred.username = username.strip() or None
+        cred.description = description.strip()
+        payload["username"] = username.strip()
+        if password:
+            payload["password"] = password
+        if passphrase:
+            payload["passphrase"] = passphrase
+        if api_token.strip():
+            payload["api_token"] = api_token.strip()
+        cred.encrypted_payload = rt.vault.encrypt_json(payload, aad=f"credentials:{cred.id}")
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/settings?tab=credentials&err={quote_plus(f'Update failed: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="credential_updated", target=cred.name)
+    return RedirectResponse(url=f"/settings?tab=credentials&ok={quote_plus(f'Credential {name.strip()} updated.')}", status_code=303)
 
 
 # ---- Extensible Alerts Management ----
@@ -497,6 +629,11 @@ def _build_channel_config_and_secrets(
     use_starttls: bool,
     webhook_url: str,
     webhook_secret: str,
+    ntfy_server: str = "",
+    ntfy_topic: str = "",
+    ntfy_token: str = "",
+    pushover_user: str = "",
+    pushover_token: str = "",
 ) -> tuple[dict, dict[str, str]]:
     if kind == "telegram":
         return (
@@ -518,6 +655,34 @@ def _build_channel_config_and_secrets(
                 "use_starttls": use_starttls,
             },
             {"smtp_password": smtp_password if smtp_password else existing_secrets.get("smtp_password", "")},
+        )
+    if kind == "discord":
+        return (
+            {},
+            {"discord_webhook_url": webhook_url.strip() or existing_secrets.get("discord_webhook_url", "")},
+        )
+    if kind == "slack":
+        return (
+            {},
+            {"slack_webhook_url": webhook_url.strip() or existing_secrets.get("slack_webhook_url", "")},
+        )
+    if kind == "teams":
+        return (
+            {},
+            {"teams_webhook_url": webhook_url.strip() or existing_secrets.get("teams_webhook_url", "")},
+        )
+    if kind == "ntfy":
+        return (
+            {
+                "ntfy_server": (ntfy_server.strip() or "https://ntfy.sh").rstrip("/"),
+                "ntfy_topic": ntfy_topic.strip(),
+            },
+            {"ntfy_token": ntfy_token.strip() or existing_secrets.get("ntfy_token", "")},
+        )
+    if kind == "pushover":
+        return (
+            {"pushover_user": pushover_user.strip()},
+            {"pushover_token": pushover_token.strip() or existing_secrets.get("pushover_token", "")},
         )
     return (
         {"webhook_url": webhook_url.strip()},
@@ -544,11 +709,20 @@ async def save_alert_channel(
     use_starttls: str = Form(""),
     webhook_url: str = Form(""),
     webhook_secret: str = Form(""),
+    ntfy_server: str = Form("https://ntfy.sh"),
+    ntfy_topic: str = Form(""),
+    ntfy_token: str = Form(""),
+    pushover_user: str = Form(""),
+    pushover_token: str = Form(""),
+    quiet_hours_start: str = Form(""),
+    quiet_hours_end: str = Form(""),
+    quiet_hours_tz: str = Form("UTC"),
     events: list[str] = Form(default=[]),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -574,6 +748,11 @@ async def save_alert_channel(
                 use_starttls=use_starttls == "1",
                 webhook_url=webhook_url,
                 webhook_secret=webhook_secret,
+                ntfy_server=ntfy_server,
+                ntfy_topic=ntfy_topic,
+                ntfy_token=ntfy_token,
+                pushover_user=pushover_user,
+                pushover_token=pushover_token,
             )
 
             if ch is None:
@@ -586,6 +765,9 @@ async def save_alert_channel(
             ch.is_enabled = is_enabled == "1"
             ch.config = cfg
             ch.events = list(events)
+            ch.quiet_hours_start = quiet_hours_start.strip()[:8]
+            ch.quiet_hours_end = quiet_hours_end.strip()[:8]
+            ch.quiet_hours_tz = (quiet_hours_tz.strip() or rt.settings.default_timezone)[:64]
             ch.encrypted_secrets = rt.vault.encrypt_json(sec, aad=f"alert_channels:{ch.id}")
             await session.commit()
         except Exception as exc:
@@ -614,11 +796,17 @@ async def test_alert_draft(
     use_starttls: str = Form(""),
     webhook_url: str = Form(""),
     webhook_secret: str = Form(""),
+    ntfy_server: str = Form("https://ntfy.sh"),
+    ntfy_topic: str = Form(""),
+    ntfy_token: str = Form(""),
+    pushover_user: str = Form(""),
+    pushover_token: str = Form(""),
 ):
     """Test an alert directly from the Add/Edit modal without losing form state."""
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return JSONResponse({"ok": False, "detail": "Not authenticated."}, status_code=401)
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -640,6 +828,11 @@ async def test_alert_draft(
                 use_starttls=use_starttls == "1",
                 webhook_url=webhook_url,
                 webhook_secret=webhook_secret,
+                ntfy_server=ntfy_server,
+                ntfy_topic=ntfy_topic,
+                ntfy_token=ntfy_token,
+                pushover_user=pushover_user,
+                pushover_token=pushover_token,
             )
             branding = await load_branding(session, rt.settings)
             await send_via_config(
@@ -656,11 +849,128 @@ async def test_alert_draft(
             return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
 
 
+@router.post("/settings/alerts/digest")
+async def save_digest_settings(
+    request: Request,
+    csrf_token: str = Form(...),
+    digest_enabled: str = Form(""),
+    digest_cron: str = Form("0 8 * * 1"),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        await _upsert_setting(session, "digest_enabled", "true" if digest_enabled == "1" else "false")
+        await _upsert_setting(session, "digest_cron", digest_cron.strip() or "0 8 * * 1")
+        await session.commit()
+    return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus('Fleet Health Digest schedule saved.')}", status_code=303)
+
+
+@router.post("/settings/alerts/digest/send-now")
+async def send_digest_now(request: Request, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        branding = await load_branding(session, rt.settings)
+        title, body = await build_fleet_digest_report(session, branding)
+        outcomes = await notify_event(session, rt.vault, branding, event="fleet_digest", title=title, body=body, force=True)
+        await _upsert_setting(session, "digest_last_sent_at", datetime.now(UTC).isoformat())
+        await session.commit()
+    summary = ", ".join(f"{k}:{v}" for k, v in outcomes.items()) or "no enabled channels"
+    return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus(f'Fleet digest dispatched ({summary}).')}", status_code=303)
+
+
+# ---- Custom Fact Probes (#26) ----
+
+@router.post("/settings/probes/save")
+async def save_custom_probe(
+    request: Request,
+    csrf_token: str = Form(...),
+    probe_id: str = Form(""),
+    name: str = Form(...),
+    slug: str = Form(...),
+    os_family: str = Form("any"),
+    description: str = Form(""),
+    script: str = Form(...),
+    is_enabled: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    clean_slug = re.sub(r"[^a-z0-9_-]", "", slug.strip().lower())
+    if not clean_slug or clean_slug in ("qbd", "docker"):
+        return RedirectResponse(
+            url=f"/settings?tab=probes&err={quote_plus('Slug must be lowercase alphanumeric and not collide with built-in qbd/docker.')}",
+            status_code=303,
+        )
+    async with rt.session_factory() as session:
+        probe = await session.get(CustomProbe, probe_id) if probe_id else None
+        if probe is None:
+            probe = CustomProbe(name=name.strip(), slug=clean_slug)
+            session.add(probe)
+        probe.name = name.strip()
+        probe.slug = clean_slug
+        probe.os_family = os_family if os_family in ("windows", "linux", "any") else "any"
+        probe.description = description.strip()
+        probe.script = script
+        probe.is_enabled = is_enabled == "1"
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/settings?tab=probes&err={quote_plus(f'Could not save probe: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="custom_probe_saved", target=clean_slug)
+    return RedirectResponse(url=f"/settings?tab=probes&ok={quote_plus(f'Custom probe {name.strip()} saved.')}", status_code=303)
+
+
+@router.post("/settings/probes/{probe_id}/toggle")
+async def toggle_custom_probe(request: Request, probe_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        p = await session.get(CustomProbe, probe_id)
+        if p:
+            p.is_enabled = not p.is_enabled
+            await session.commit()
+    return RedirectResponse(url="/settings?tab=probes", status_code=303)
+
+
+@router.post("/settings/probes/{probe_id}/delete")
+async def delete_custom_probe(request: Request, probe_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        p = await session.get(CustomProbe, probe_id)
+        if p:
+            await session.delete(p)
+            await session.commit()
+    return RedirectResponse(url=f"/settings?tab=probes&ok={quote_plus('Custom probe deleted.')}", status_code=303)
+
+
 @router.post("/settings/alerts/{channel_id}/test")
 async def test_saved_alert(request: Request, channel_id: str, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -678,6 +988,7 @@ async def toggle_alert_channel(request: Request, channel_id: str, csrf_token: st
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -693,6 +1004,7 @@ async def delete_alert_channel(request: Request, channel_id: str, csrf_token: st
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -719,6 +1031,7 @@ async def create_api_token(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -754,6 +1067,7 @@ async def revoke_api_token(request: Request, token_id: str, csrf_token: str = Fo
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -775,6 +1089,7 @@ async def decide_approval(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -848,6 +1163,7 @@ async def change_admin_password(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     if len(new_password) < 8 or new_password != confirm_password:
         return RedirectResponse(
@@ -855,11 +1171,110 @@ async def change_admin_password(
             status_code=303,
         )
     rt = get_runtime(request)
+    pw_hash = hash_password(new_password)
     async with rt.session_factory() as session:
-        await _upsert_setting(session, "admin_password_hash", hash_password(new_password))
+        await _upsert_setting(session, "admin_password_hash", pw_hash)
+        admin_user = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
+        if admin_user:
+            admin_user.password_hash = pw_hash
         await session.commit()
         await record_audit(session, actor=auth, action="admin_password_changed")
     return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus('Admin password updated (Argon2id).')}", status_code=303)
+
+
+@router.post("/settings/users/create")
+async def create_user_account(
+    request: Request,
+    csrf_token: str = Form(...),
+    username: str = Form(...),
+    display_name: str = Form(""),
+    role: str = Form("operator"),
+    password: str = Form(...),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    uname = re.sub(r"[^a-zA-Z0-9_.-]", "", username.strip().lower())
+    if not uname or len(password) < 8:
+        return RedirectResponse(
+            url=f"/settings?tab=system&err={quote_plus('Username required and password must be at least 8 characters.')}",
+            status_code=303,
+        )
+    clean_role = role if role in ("admin", "operator", "viewer") else "operator"
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        session.add(
+            User(
+                username=uname,
+                display_name=display_name.strip() or uname,
+                password_hash=hash_password(password),
+                role=clean_role,
+                is_active=True,
+            )
+        )
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/settings?tab=system&err={quote_plus(f'Could not create user: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="user_created", target=uname, summary=f"role={clean_role}")
+    return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus(f'User {uname} ({clean_role}) created.')}", status_code=303)
+
+
+@router.post("/settings/users/{user_id}/update")
+async def update_user_account(
+    request: Request,
+    user_id: str,
+    csrf_token: str = Form(...),
+    role: str = Form("operator"),
+    is_active: str = Form(""),
+    new_password: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        u = await session.get(User, user_id)
+        if not u:
+            return RedirectResponse(url=f"/settings?tab=system&err={quote_plus('User not found.')}", status_code=303)
+        if u.username == "admin":
+            u.role = "admin"
+            u.is_active = True
+        else:
+            if role in ("admin", "operator", "viewer"):
+                u.role = role
+            u.is_active = is_active == "1"
+        if new_password and len(new_password) >= 8:
+            u.password_hash = hash_password(new_password)
+            if u.username == "admin":
+                await _upsert_setting(session, "admin_password_hash", u.password_hash)
+        await session.commit()
+        await record_audit(session, actor=auth, action="user_updated", target=u.username, summary=f"role={u.role}")
+    return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus(f'User {u.username} updated.')}", status_code=303)
+
+
+@router.post("/settings/users/{user_id}/delete")
+async def delete_user_account(request: Request, user_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        u = await session.get(User, user_id)
+        if u and u.username != "admin":
+            uname = u.username
+            await session.delete(u)
+            await session.commit()
+            await record_audit(session, actor=auth, action="user_deleted", target=uname)
+            return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus(f'User {uname} deleted.')}", status_code=303)
+    return RedirectResponse(url=f"/settings?tab=system&err={quote_plus('Cannot delete default admin account.')}", status_code=303)
 
 
 @router.get("/settings/backup")
@@ -867,6 +1282,7 @@ async def download_sqlite_backup(request: Request):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     rt = get_runtime(request)
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     fd, tmp_name = tempfile.mkstemp(prefix=f"lux-hot-backup-{ts}-", suffix=".db")

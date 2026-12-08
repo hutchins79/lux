@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -30,6 +30,7 @@ from lux.web.deps import (
     render_page,
     require_admin_or_redirect,
     require_csrf,
+    require_role,
 )
 
 router = APIRouter()
@@ -103,6 +104,7 @@ async def create_job_template(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -142,6 +144,100 @@ async def create_job_template(
     return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Job template {name.strip()} saved.')}", status_code=303)
 
 
+@router.post("/jobs/templates/{template_id}/edit")
+async def edit_job_template(
+    request: Request,
+    template_id: str,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    description: str = Form(""),
+    job_type: str = Form(...),
+    os_filter: str = Form("any"),
+    rollout_strategy: str = Form("parallel"),
+    max_concurrency: int = Form(4),
+    snapshot_before_run: str = Form(""),
+    snapshot_retention: int = Form(2),
+    reboot_policy: str = Form("never"),
+    uso_refresh: str = Form(""),
+    security_only: str = Form(""),
+    verify_after_reboot: str = Form(""),
+    artifact_id: str = Form(""),
+    install_args: str = Form(""),
+    chain_id: str = Form(""),
+    script: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        tpl = await session.get(JobTemplate, template_id)
+        if not tpl:
+            return RedirectResponse(url=f"/jobs?err={quote_plus('Template not found.')}", status_code=303)
+        tpl.name = name.strip()
+        tpl.description = description.strip()
+        tpl.job_type = job_type
+        tpl.os_filter = os_filter
+        tpl.rollout_strategy = rollout_strategy
+        tpl.max_concurrency = max(1, max_concurrency)
+        tpl.snapshot_before_run = snapshot_before_run == "1"
+        tpl.snapshot_retention = max(1, snapshot_retention)
+        tpl.config = {
+            "reboot_policy": reboot_policy,
+            "uso_refresh": uso_refresh == "1",
+            "security_only": security_only == "1",
+            "verify_after_reboot": verify_after_reboot == "1",
+            "artifact_id": artifact_id,
+            "install_args": install_args.strip(),
+            "chain_id": chain_id,
+            "script": script,
+        }
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Could not update template: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="job_template_updated", target=tpl.name)
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Template {name.strip()} updated.')}", status_code=303)
+
+
+@router.post("/jobs/templates/{template_id}/preview")
+async def preview_job_template(
+    request: Request,
+    template_id: str,
+    csrf_token: str = Form(...),
+    network_id: str = Form(""),
+    tag: str = Form(""),
+):
+    """Pre-flight Dry-Run preview returning exact resolved targets, credentials, snapshots & chain steps."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return JSONResponse({"error": "Not authenticated"}, status_code=401)
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        tpl = await session.get(JobTemplate, template_id)
+        if not tpl:
+            return JSONResponse({"error": "Template not found"}, status_code=404)
+        selector: dict = {}
+        if network_id:
+            selector["network_ids"] = [network_id]
+        if tag.strip():
+            selector["tags"] = [tag.strip()]
+        preview = await rt.orchestrator.preview_run(
+            job_type=tpl.job_type,
+            target_selector=selector,
+            os_filter=tpl.os_filter,
+            config=tpl.config or {},
+            snapshot_before_run=tpl.snapshot_before_run,
+        )
+        preview["template_name"] = tpl.name
+        preview["rollout_strategy"] = tpl.rollout_strategy
+        return JSONResponse(preview)
+
+
 @router.post("/jobs/templates/{template_id}/run")
 async def run_job_template(
     request: Request,
@@ -154,6 +250,7 @@ async def run_job_template(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -177,6 +274,7 @@ async def delete_job_template(request: Request, template_id: str, csrf_token: st
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -200,6 +298,7 @@ async def run_adhoc_job(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     if not host_ids:
@@ -231,6 +330,7 @@ async def upload_artifact(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -296,6 +396,7 @@ async def reindex_vault(request: Request, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -308,6 +409,7 @@ async def delete_artifact(request: Request, artifact_id: str, csrf_token: str = 
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -338,6 +440,7 @@ async def create_patch_chain(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -370,6 +473,7 @@ async def add_chain_step(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -390,11 +494,61 @@ async def add_chain_step(
     return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Added step {target_version.strip()} to chain.')}", status_code=303)
 
 
+@router.post("/chains/{chain_id}/edit")
+async def edit_patch_chain(
+    request: Request,
+    chain_id: str,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    probe_slug: str = Form("qbd"),
+    description: str = Form(""),
+    stop_services: str = Form(""),
+    check_active_users: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        chain = await session.get(PatchChain, chain_id)
+        if not chain:
+            return RedirectResponse(url=f"/jobs?err={quote_plus('Chain not found.')}", status_code=303)
+        chain.name = name.strip()
+        chain.probe_slug = probe_slug.strip() or "qbd"
+        chain.description = description.strip()
+        chain.pre_hooks = {"stop_services": stop_services == "1", "check_active_users": check_active_users == "1"}
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Could not update chain: {exc}')}", status_code=303)
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Patch chain {name.strip()} updated.')}", status_code=303)
+
+
+@router.post("/chains/{chain_id}/steps/{step_id}/delete")
+async def delete_chain_step(request: Request, chain_id: str, step_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        step = await session.get(PatchChainStep, step_id)
+        if step and step.chain_id == chain_id:
+            await session.delete(step)
+            await session.commit()
+    return RedirectResponse(url=f"/jobs?ok={quote_plus('Chain step removed.')}", status_code=303)
+
+
 @router.post("/chains/{chain_id}/delete")
 async def delete_chain(request: Request, chain_id: str, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -443,6 +597,7 @@ async def approve_canary_run(request: Request, run_id: str, csrf_token: str = Fo
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     if not get_runtime(request).orchestrator.approve_canary(run_id):
         return RedirectResponse(
@@ -457,6 +612,7 @@ async def cancel_canary_run(request: Request, run_id: str, csrf_token: str = For
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     if not get_runtime(request).orchestrator.cancel_canary(run_id):
         return RedirectResponse(
@@ -543,6 +699,7 @@ async def create_schedule(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -580,11 +737,61 @@ async def create_schedule(
     return RedirectResponse(url=f"/schedules?ok={quote_plus(f'Schedule {name.strip()} created.')}", status_code=303)
 
 
+@router.post("/schedules/{schedule_id}/edit")
+async def edit_schedule(
+    request: Request,
+    schedule_id: str,
+    csrf_token: str = Form(...),
+    name: str = Form(...),
+    job_template_id: str = Form(...),
+    cron_expr: str = Form(...),
+    timezone: str = Form("UTC"),
+    network_id: str = Form(""),
+    tag: str = Form(""),
+    os_family: str = Form("any"),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    try:
+        next_at = compute_next_run(cron_expr.strip(), timezone.strip() or "UTC")
+    except Exception as exc:
+        return RedirectResponse(url=f"/schedules?err={quote_plus(f'Invalid cron expression: {exc}')}", status_code=303)
+    selector: dict = {}
+    if network_id:
+        selector["network_ids"] = [network_id]
+    if tag.strip():
+        selector["tags"] = [tag.strip()]
+    if os_family in ("windows", "linux"):
+        selector["os_family"] = os_family
+    async with rt.session_factory() as session:
+        row = await session.get(Schedule, schedule_id)
+        if not row:
+            return RedirectResponse(url=f"/schedules?err={quote_plus('Schedule not found.')}", status_code=303)
+        row.name = name.strip()
+        row.job_template_id = job_template_id
+        row.cron_expr = cron_expr.strip()
+        row.timezone = timezone.strip() or "UTC"
+        row.target_selector = selector
+        row.next_run_at = next_at
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/schedules?err={quote_plus(f'Could not update schedule: {exc}')}", status_code=303)
+        await record_audit(session, actor=auth, action="schedule_updated", target=row.name)
+    return RedirectResponse(url=f"/schedules?ok={quote_plus(f'Schedule {name.strip()} updated.')}", status_code=303)
+
+
 @router.post("/schedules/{schedule_id}/toggle")
 async def toggle_schedule(request: Request, schedule_id: str, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -602,6 +809,7 @@ async def delete_schedule(request: Request, schedule_id: str, csrf_token: str = 
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:

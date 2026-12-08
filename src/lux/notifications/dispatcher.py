@@ -1,11 +1,12 @@
-"""Extensible alert dispatcher supporting Telegram, Email (SMTP), Webhook, and future providers."""
+"""Extensible alert dispatcher supporting Telegram, Email, Webhook, Discord, Slack, ntfy, Pushover, and Teams."""
 
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import aiosmtplib
 import httpx
@@ -13,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lux.branding.service import BrandingConfig
-from lux.db.models import AlertChannel
+from lux.db.models import AlertChannel, Host
 from lux.security.vault import SecretVault
 
 log = logging.getLogger("lux.notifications")
@@ -22,6 +23,11 @@ ALERT_CHANNEL_KINDS: dict[str, str] = {
     "telegram": "Telegram",
     "email": "Email (SMTP)",
     "webhook": "Webhook",
+    "discord": "Discord",
+    "slack": "Slack",
+    "ntfy": "ntfy",
+    "pushover": "Pushover",
+    "teams": "Microsoft Teams",
 }
 
 ALERT_EVENT_CATALOG: list[tuple[str, str]] = [
@@ -30,7 +36,34 @@ ALERT_EVENT_CATALOG: list[tuple[str, str]] = [
     ("host_key_changed", "SSH Key Changed"),
     ("approval_pending", "AI Approval Needed"),
     ("host_offline", "Host Offline"),
+    ("disk_warning", "Disk Space Warning"),
+    ("warranty_expiring", "Warranty Expiring"),
+    ("fleet_digest", "Fleet Health Digest"),
 ]
+
+
+def is_in_quiet_hours(channel: AlertChannel, now: datetime | None = None) -> bool:
+    """Return True if `now` falls within the channel's configured HH:MM quiet hours window."""
+    start_s = (channel.quiet_hours_start or "").strip()
+    end_s = (channel.quiet_hours_end or "").strip()
+    if not start_s or not end_s:
+        return False
+    try:
+        sh, sm = (int(x) for x in start_s.split(":", 1))
+        eh, em = (int(x) for x in end_s.split(":", 1))
+        tz = ZoneInfo(channel.quiet_hours_tz or "UTC")
+    except Exception:
+        return False
+    local_now = (now or datetime.now(UTC)).astimezone(tz)
+    cur_min = local_now.hour * 60 + local_now.minute
+    start_min = sh * 60 + sm
+    end_min = eh * 60 + em
+    if start_min == end_min:
+        return False
+    if start_min < end_min:
+        return start_min <= cur_min < end_min
+    # Wraps across midnight (e.g. 22:00 -> 07:00)
+    return cur_min >= start_min or cur_min < end_min
 
 
 async def send_telegram(bot_token: str, chat_id: str, text: str) -> None:
@@ -94,6 +127,92 @@ async def send_webhook(url: str, payload: dict[str, Any], *, bearer_secret: str 
         resp.raise_for_status()
 
 
+async def send_discord(webhook_url: str, title: str, body: str) -> None:
+    if not webhook_url:
+        raise ValueError("Discord requires a Webhook URL.")
+    payload = {
+        "embeds": [
+            {
+                "title": title[:256],
+                "description": body[:4000],
+                "color": 0xF59E0B,
+            }
+        ]
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(webhook_url, json=payload)
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Discord webhook HTTP {exc.response.status_code}") from None
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"Discord request failed: {type(exc).__name__}") from None
+
+
+async def send_slack(webhook_url: str, title: str, body: str) -> None:
+    if not webhook_url:
+        raise ValueError("Slack requires an Incoming Webhook URL.")
+    payload = {"text": f"*{title}*\n{body}"}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(webhook_url, json=payload)
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Slack webhook HTTP {exc.response.status_code}") from None
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"Slack request failed: {type(exc).__name__}") from None
+
+
+async def send_ntfy(server_url: str, topic: str, title: str, body: str, *, token: str = "") -> None:
+    if not topic:
+        raise ValueError("ntfy requires a Topic name.")
+    base = (server_url or "https://ntfy.sh").rstrip("/")
+    url = f"{base}/{topic.lstrip('/')}"
+    headers = {"Title": title[:200]}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(url, content=body.encode("utf-8"), headers=headers)
+        resp.raise_for_status()
+
+
+async def send_pushover(app_token: str, user_key: str, title: str, body: str) -> None:
+    if not app_token or not user_key:
+        raise ValueError("Pushover requires both App API Token and User Key.")
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                "https://api.pushover.net/1/messages.json",
+                data={"token": app_token, "user": user_key, "title": title[:250], "message": body[:1024]},
+            )
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Pushover API HTTP {exc.response.status_code}") from None
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"Pushover request failed: {type(exc).__name__}") from None
+
+
+async def send_teams(webhook_url: str, title: str, body: str) -> None:
+    if not webhook_url:
+        raise ValueError("Microsoft Teams requires an Incoming Webhook URL.")
+    payload = {
+        "@type": "MessageCard",
+        "@context": "http://schema.org/extensions",
+        "themeColor": "F59E0B",
+        "summary": title[:200],
+        "title": title[:256],
+        "text": body.replace("\n", "  \n"),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(webhook_url, json=payload)
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Teams webhook HTTP {exc.response.status_code}") from None
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"Teams request failed: {type(exc).__name__}") from None
+
+
 def summarize_channel_target(channel: AlertChannel) -> str:
     cfg = channel.config or {}
     if channel.kind == "telegram":
@@ -102,6 +221,13 @@ def summarize_channel_target(channel: AlertChannel) -> str:
         return f"{cfg.get('to_addr', '—')} via {cfg.get('smtp_host', '—')}:{cfg.get('smtp_port', 587)}"
     if channel.kind == "webhook":
         return str(cfg.get("webhook_url", "—"))
+    if channel.kind in ("discord", "slack", "teams"):
+        return "Webhook configured" if (channel.encrypted_secrets or cfg.get("webhook_url")) else "—"
+    if channel.kind == "ntfy":
+        return f"{(cfg.get('ntfy_server') or 'https://ntfy.sh').rstrip('/')}/{cfg.get('ntfy_topic', '—')}"
+    if channel.kind == "pushover":
+        uk = str(cfg.get("pushover_user") or "")
+        return f"User {uk[:6]}..." if uk else "—"
     return "—"
 
 
@@ -150,6 +276,30 @@ async def send_via_config(
             {"brand": branding.brand_name, "event": event, "title": title, "body": body},
             bearer_secret=str(secrets.get("webhook_secret") or ""),
         )
+    elif kind == "discord":
+        url = str(secrets.get("discord_webhook_url") or config.get("webhook_url") or "")
+        await send_discord(url, full_subject, body)
+    elif kind == "slack":
+        url = str(secrets.get("slack_webhook_url") or config.get("webhook_url") or "")
+        await send_slack(url, full_subject, body)
+    elif kind == "ntfy":
+        await send_ntfy(
+            str(config.get("ntfy_server") or "https://ntfy.sh"),
+            str(config.get("ntfy_topic") or ""),
+            full_subject,
+            body,
+            token=str(secrets.get("ntfy_token") or ""),
+        )
+    elif kind == "pushover":
+        await send_pushover(
+            str(secrets.get("pushover_token") or ""),
+            str(config.get("pushover_user") or ""),
+            full_subject,
+            body,
+        )
+    elif kind == "teams":
+        url = str(secrets.get("teams_webhook_url") or config.get("webhook_url") or "")
+        await send_teams(url, full_subject, body)
     else:
         raise ValueError(f"Unsupported alert channel type: {kind}")
 
@@ -203,6 +353,9 @@ async def notify_event(
     for ch in channels:
         if not force and event not in (ch.events or []):
             continue
+        if not force and is_in_quiet_hours(ch):
+            outcomes[ch.name] = "quiet_hours"
+            continue
         try:
             secrets = decrypt_channel_secrets(ch, vault)
             await send_via_config(
@@ -219,3 +372,41 @@ async def notify_event(
             log.warning("Alert channel '%s' (%s) failed: %s", ch.name, ch.kind, exc)
             outcomes[ch.name] = f"error: {exc}"
     return outcomes
+
+
+async def build_fleet_digest_report(session: AsyncSession, branding: BrandingConfig) -> tuple[str, str]:
+    """Generate a concise fleet compliance, disk, offline, and warranty health digest."""
+    hosts = (
+        await session.execute(select(Host).where(Host.status.in_(("active", "offline"))).order_by(Host.hostname))
+    ).scalars().all()
+    total = len(hosts)
+    compliant = sum(1 for h in hosts if h.pending_updates_count == 0 and not h.reboot_required and h.status != "offline")
+    pct = int(round((compliant / total) * 100)) if total else 100
+    pending_hosts = [h for h in hosts if h.pending_updates_count > 0]
+    reboot_hosts = [h for h in hosts if h.reboot_required]
+    offline_hosts = [h for h in hosts if h.status == "offline" and not h.maintenance_mode]
+    disk_warn = [h for h in hosts if h.disk_max_used_pct is not None and h.disk_max_used_pct >= 85]
+
+    today = date.today()
+    soon_cutoff = today + timedelta(days=45)
+    expiring_warranties: list[str] = []
+    for h in hosts:
+        if h.warranty_expires:
+            try:
+                wdate = date.fromisoformat(h.warranty_expires)
+                if wdate <= soon_cutoff:
+                    expiring_warranties.append(f"{h.hostname} ({h.warranty_expires})")
+            except ValueError:
+                pass
+
+    title = f"Fleet Health Digest ({branding.instance_name}) — {pct}% Compliant"
+    lines = [
+        f"Managed Assets: {total} ({compliant}/{total} compliant — {pct}%)",
+        f"Pending Updates: {sum(h.pending_updates_count for h in pending_hosts)} across {len(pending_hosts)} host(s)",
+        f"Reboot Required: {len(reboot_hosts)}" + (f" ({', '.join(h.hostname for h in reboot_hosts[:8])})" if reboot_hosts else ""),
+        f"Offline Hosts: {len(offline_hosts)}" + (f" ({', '.join(h.hostname for h in offline_hosts[:8])})" if offline_hosts else ""),
+        f"Disk Warnings (>=85%): {len(disk_warn)}" + (f" ({', '.join(f'{h.hostname} {h.disk_max_used_pct}%' for h in disk_warn[:8])})" if disk_warn else ""),
+    ]
+    if expiring_warranties:
+        lines.append(f"Warranties Expiring <=45d: {', '.join(expiring_warranties[:8])}")
+    return title, "\n".join(lines)

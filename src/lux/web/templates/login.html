@@ -47,7 +47,11 @@
 
       <form method="post" action="/login">
         <div class="field">
-          <label class="field-label" for="password">Admin Password</label>
+          <label class="field-label" for="username">Username</label>
+          <input id="username" name="username" type="text" value="admin" autocomplete="username" required />
+        </div>
+        <div class="field">
+          <label class="field-label" for="password">Password</label>
           <input id="password" name="password" type="password" autocomplete="current-password" autofocus required />
         </div>
         <button type="submit" class="btn btn-primary" style="width:100%;padding:10px;">Sign in</button>

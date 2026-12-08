@@ -17,7 +17,12 @@ from lux.db.models import Schedule
 from lux.db.session import create_engine_and_sessionmaker, init_db
 from lux.mcp.server import MCPBearerAuthMiddleware, build_mcp_server
 from lux.scheduler.cron import BackgroundScheduler
-from lux.web.deps import STATIC_DIR, build_runtime, ensure_initial_admin_password
+from lux.web.deps import (
+    STATIC_DIR,
+    build_runtime,
+    ensure_initial_admin_password,
+    ensure_starter_templates,
+)
 from lux.web.router_fleet import router as fleet_router
 from lux.web.router_jobs import router as jobs_router
 from lux.web.router_networks import router as networks_router
@@ -56,6 +61,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await init_db(engine)
         async with session_factory() as session:
             await ensure_initial_admin_password(session, cfg)
+            await ensure_starter_templates(session)
         runtime.scheduler.start()
         async with mcp_http_app.lifespan(mcp_http_app):
             yield

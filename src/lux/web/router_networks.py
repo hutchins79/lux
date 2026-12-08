@@ -22,6 +22,7 @@ from lux.web.deps import (
     render_page,
     require_admin_or_redirect,
     require_csrf,
+    require_role,
 )
 
 router = APIRouter()
@@ -108,6 +109,7 @@ async def save_network(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -145,6 +147,7 @@ async def delete_network(request: Request, network_id: str, csrf_token: str = Fo
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -160,6 +163,7 @@ async def scan_network_now(request: Request, network_id: str, csrf_token: str = 
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -217,6 +221,7 @@ async def adopt_discovered_host(request: Request, host_id: str, csrf_token: str 
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -232,6 +237,7 @@ async def ignore_discovered_host(request: Request, host_id: str, csrf_token: str
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -255,6 +261,7 @@ async def create_enrollment_token(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -285,6 +292,7 @@ async def revoke_enrollment_token(request: Request, enrollment_id: str, csrf_tok
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -307,6 +315,7 @@ async def add_proxmox_server(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
@@ -332,6 +341,7 @@ async def sync_proxmox_vms(request: Request, server_id: str, csrf_token: str = F
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -376,6 +386,7 @@ async def delete_proxmox_server(request: Request, server_id: str, csrf_token: st
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:

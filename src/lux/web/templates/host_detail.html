@@ -3,6 +3,23 @@
 {% block heading %}{{ host.hostname }}{% endblock %}
 
 {% block topbar_actions %}
+  {% if user_role in ('admin', 'operator') %}
+  <form method="post" action="/hosts/{{ host.id }}/test-connection" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn btn-sm">Test Connection</button>
+  </form>
+  {% if host.mac_address and not host.remote_instance_id %}
+  <form method="post" action="/hosts/{{ host.id }}/wol" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn btn-sm">Wake-on-LAN</button>
+  </form>
+  {% endif %}
+  {% if host.transport_mode in ('agent', 'hybrid') and not host.remote_instance_id %}
+  <form method="post" action="/hosts/{{ host.id }}/self-update" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn btn-sm">Update Agent</button>
+  </form>
+  {% endif %}
   <form method="post" action="/hosts/{{ host.id }}/scan" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn btn-sm">Scan Inventory</button>
@@ -14,6 +31,7 @@
       {% if host.proxmox_server_id %}Snapshot &amp; Patch{% else %}Run OS Updates{% endif %}
     </button>
   </form>
+  {% endif %}
 {% endblock %}
 
 {% block content %}
@@ -36,7 +54,25 @@
     </div>
     <div class="card-body">
       <p style="margin:0 0 10px;"><strong>OS:</strong> {{ host.os_version_summary or 'Not scanned yet' }}</p>
-      <p style="margin:0 0 10px;"><strong>Identity:</strong> {{ host.domain_or_workgroup or '—' }} &middot; <strong>Uptime:</strong> {{ host.uptime_seconds|human_uptime }}</p>
+      <p style="margin:0 0 10px;"><strong>Identity:</strong> {{ host.domain_or_workgroup or '—' }} &middot; <strong>Uptime:</strong> {{ host.uptime_seconds|human_uptime }}{% if host.last_logged_in_user %} &middot; <strong>Last User:</strong> <span class="mono">{{ host.last_logged_in_user }}</span>{% endif %}</p>
+      {% if host.manufacturer or host.model or host.serial_number or host.bios_version or host.mac_address %}
+      <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);margin-bottom:12px;font-size:12.5px;">
+        <div><strong>Hardware:</strong> {{ host.manufacturer or '—' }} {{ host.model or '' }}</div>
+        <div class="subtext mono" style="margin-top:3px;">
+          S/N: {{ host.serial_number or '—' }} &middot; BIOS: {{ host.bios_version or '—' }} &middot; MAC: {{ host.mac_address or '—' }}
+        </div>
+        {% if host.ip_addresses %}<div class="subtext mono" style="margin-top:3px;">IPs: {{ host.ip_addresses|join(', ') }}</div>{% endif %}
+      </div>
+      {% endif %}
+      {% if host.asset_tag or host.owner or host.location or host.warranty_expires or host.maintenance_mode %}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        {% if host.maintenance_mode %}<span class="badge badge-warn">Maintenance Mode (Alerts Muted)</span>{% endif %}
+        {% if host.asset_tag %}<span class="badge badge-muted">Asset: {{ host.asset_tag }}</span>{% endif %}
+        {% if host.owner %}<span class="badge badge-muted">Owner: {{ host.owner }}</span>{% endif %}
+        {% if host.location %}<span class="badge badge-muted">Loc: {{ host.location }}</span>{% endif %}
+        {% if host.warranty_expires %}<span class="badge badge-info">Warranty: {{ host.warranty_expires }}</span>{% endif %}
+      </div>
+      {% endif %}
       {% if snapshot and snapshot.hardware_info %}
         <p style="margin:0 0 10px;"><strong>CPU:</strong> {{ snapshot.hardware_info.get('cpu_model', '—') }} ({{ snapshot.hardware_info.get('cpu_cores', 0) }} cores) &middot; <strong>RAM:</strong> {{ snapshot.hardware_info.get('ram_total_mb', 0) }} MB</p>
         {% for d in snapshot.hardware_info.get('disks', []) %}
@@ -48,6 +84,21 @@
             </span>
           </div>
         {% endfor %}
+      {% endif %}
+
+      {% if disk_trend|length > 1 %}
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-subtle);">
+        <div class="field-label">Disk Usage Trend (Max Volume %)</div>
+        <svg class="chart-svg" style="height:68px;" viewBox="0 0 400 68" preserveAspectRatio="none">
+          {% set dn = disk_trend|length %}
+          <polyline
+            fill="none"
+            stroke="var(--accent)"
+            stroke-width="2"
+            points="{% for p in disk_trend %}{{ ((loop.index0 * 380) / (dn - 1) + 10)|round(1) }},{{ (62 - (p.used_pct * 0.55))|round(1) }} {% endfor %}"
+          />
+        </svg>
+      </div>
       {% endif %}
 
       {% if host.facts %}
@@ -102,13 +153,39 @@
     <div class="card">
       <div class="card-header">
         <div>
-          <h3 class="card-title">Proxmox VE Break-Glass Recovery</h3>
+          <h3 class="card-title">Proxmox VE Power, Snapshots &amp; Break-Glass</h3>
           <div class="card-subtitle mono">{{ host.proxmox_server.name }} &middot; {{ host.proxmox_node }}/vm/{{ host.proxmox_vmid }}</div>
         </div>
-        <span class="badge badge-warn">qm guest exec</span>
+        <span class="badge badge-warn">PVE API</span>
       </div>
       <div class="card-body">
-        <p class="subtext" style="margin-top:0;">Out-of-band hypervisor recovery if TCP 22 or the compiled agent becomes unreachable.</p>
+        <div class="field-label">VM Power Controls</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          {% for pact, plbl, pcls in [('start', 'Start VM', 'btn-primary'), ('reboot', 'Graceful Reboot', ''), ('shutdown', 'Shutdown', ''), ('stop', 'Force Stop', 'btn-danger')] %}
+          <form method="post" action="/hosts/{{ host.id }}/proxmox/power" data-confirm="Execute Proxmox {{ pact }} on {{ host.hostname }}?">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="power_action" value="{{ pact }}" />
+            <button type="submit" class="btn btn-sm {{ pcls }}">{{ plbl }}</button>
+          </form>
+          {% endfor %}
+        </div>
+        <div class="field-label">Manual Snapshot / Rollback</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <form method="post" action="/hosts/{{ host.id }}/proxmox/snapshot" style="display:flex;gap:6px;flex:1;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="snap_action" value="create" />
+            <input type="text" name="snapname" placeholder="lux-manual-... (optional)" />
+            <button type="submit" class="btn btn-sm">Create Snapshot</button>
+          </form>
+          <form method="post" action="/hosts/{{ host.id }}/proxmox/snapshot" style="display:flex;gap:6px;flex:1;" data-confirm="Roll back {{ host.hostname }} to this snapshot? Unsaved VM state will be lost.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <input type="hidden" name="snap_action" value="rollback" />
+            <input type="text" name="snapname" placeholder="Snapshot name to rollback..." required />
+            <button type="submit" class="btn btn-danger btn-sm">Rollback</button>
+          </form>
+        </div>
+
+        <div class="field-label">Out-of-Band Break-Glass (qm guest exec)</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
           {% for act, lbl in [('restart_sshd', 'Restart OpenSSH'), ('allow_ssh_fw', 'Allow TCP 22 Firewall'), ('net_info', 'Inspect Network IPs')] %}
           <form method="post" action="/hosts/{{ host.id }}/breakglass">
@@ -130,6 +207,69 @@
       </div>
     </div>
     {% endif %}
+  </div>
+</div>
+
+<!-- Security & Health Posture + Change & Drift History -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Security &amp; Health Posture</h3></div>
+    <div class="card-body">
+      {% if security_info %}
+        <p style="margin:0 0 8px;"><strong>Disk Encryption:</strong> <span class="mono">{{ security_info.get('disk_encryption', '—') }}</span></p>
+        <p style="margin:0 0 8px;"><strong>Firewall:</strong> <span class="mono">{{ security_info.get('firewall', '—') }}</span></p>
+        {% set av = security_info.get('antivirus') or {} %}
+        <p style="margin:0 0 8px;"><strong>Antivirus:</strong> {{ av.get('product', '—') }}
+          <span class="badge {% if av.get('enabled') %}badge-ok{% else %}badge-warn{% endif %}">{{ 'Active' if av.get('enabled') else 'Inactive / Unknown' }}</span>
+          {% if av.get('sig_age_days') is not none %}<span class="subtext"> (sig age {{ av.get('sig_age_days') }}d)</span>{% endif %}
+        </p>
+        {% if security_info.get('local_admins') %}
+          <p style="margin:0 0 8px;"><strong>Local Admins:</strong> <span class="mono subtext">{{ security_info.get('local_admins')|join(', ') }}</span></p>
+        {% endif %}
+        {% if security_info.get('listening_ports') %}
+          <p style="margin:0 0 10px;"><strong>Listening TCP Ports:</strong> <span class="mono subtext">{{ security_info.get('listening_ports')|join(', ') }}</span></p>
+        {% endif %}
+        {% if security_info.get('services') %}
+          <div class="field-label">Key Services</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            {% for svc in security_info.get('services') %}
+            <form method="post" action="/hosts/{{ host.id }}/service/restart" style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:var(--radius-sm);background:var(--bg-elevated);" data-confirm="Restart service {{ svc.name }} on {{ host.hostname }}?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <input type="hidden" name="service_name" value="{{ svc.name }}" />
+              <span class="mono" style="font-size:12px;">{{ svc.name }}</span>
+              <span class="badge {% if svc.status in ('Running', 'active') %}badge-ok{% else %}badge-warn{% endif %}">{{ svc.status }}</span>
+              {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
+              <button type="submit" class="btn btn-ghost btn-sm" style="padding:1px 5px;font-size:11px;" title="Restart {{ svc.name }}">&#8635;</button>
+              {% endif %}
+            </form>
+            {% endfor %}
+          </div>
+        {% endif %}
+      {% else %}
+        <div class="subtext">Run an inventory scan to populate disk encryption, firewall, antivirus, local admins, and services.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Change &amp; Drift History ("What Changed?")</h3></div>
+    <div class="card-body" style="max-height:320px;overflow-y:auto;">
+      {% if change_history %}
+        {% for entry in change_history %}
+        <div class="timeline-item">
+          <div class="subtext mono" style="margin-bottom:4px;">{{ entry.collected_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
+          {% for c in entry.changes %}
+            <div style="font-size:12.5px;margin:2px 0;">
+              <span class="badge {% if c.category == 'sw_added' %}badge-ok{% elif c.category == 'sw_removed' %}badge-danger{% elif c.category == 'sw_upgraded' %}badge-info{% else %}badge-muted{% endif %}">{{ c.label }}</span>
+              <span class="mono" style="margin-left:5px;">{{ c.detail }}</span>
+            </div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      {% else %}
+        <div class="subtext">No changes detected yet. Drift entries appear automatically once at least two inventory scans record a difference.</div>
+      {% endif %}
+    </div>
   </div>
 </div>
 
@@ -240,9 +380,20 @@
         <div class="field"><label class="field-label">Node</label><input type="text" name="proxmox_node" value="{{ host.proxmox_node or '' }}" /></div>
         <div class="field"><label class="field-label">VMID</label><input type="text" name="proxmox_vmid" value="{{ host.proxmox_vmid or '' }}" /></div>
       </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">Asset Tag</label><input type="text" name="asset_tag" value="{{ host.asset_tag or '' }}" placeholder="AT-1042" /></div>
+        <div class="field"><label class="field-label">Owner / Assignee</label><input type="text" name="owner" value="{{ host.owner or '' }}" placeholder="Operations" /></div>
+        <div class="field"><label class="field-label">Location</label><input type="text" name="location" value="{{ host.location or '' }}" placeholder="Rack A / Office 2" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">MAC Address (for WoL)</label><input type="text" name="mac_address" value="{{ host.mac_address or '' }}" placeholder="AA:BB:CC:DD:EE:FF" /></div>
+        <div class="field"><label class="field-label">Purchase Date</label><input type="date" name="purchase_date" value="{{ host.purchase_date or '' }}" /></div>
+        <div class="field"><label class="field-label">Warranty Expires</label><input type="date" name="warranty_expires" value="{{ host.warranty_expires or '' }}" /></div>
+      </div>
       <div class="field"><label class="field-label">Tags</label><input type="text" name="tags" value="{{ (host.tags or [])|join(', ') }}" /></div>
       <div class="field"><label class="field-label">Notes</label><textarea name="notes" rows="2">{{ host.notes }}</textarea></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <label class="check-label"><input type="checkbox" name="maintenance_mode" value="1" {% if host.maintenance_mode %}checked{% endif %} /> Maintenance Mode (mute alerts)</label>
         <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
       </div>
     </form>

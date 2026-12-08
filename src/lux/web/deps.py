@@ -17,7 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from lux import __version__
 from lux.branding.service import THEME_PRESETS, BrandingConfig, load_branding
 from lux.config import Settings
-from lux.db.models import AppSetting, AuditEvent, Host, PendingApproval, RemoteInstance
+from lux.db.models import (
+    AppSetting,
+    AuditEvent,
+    Host,
+    JobTemplate,
+    PendingApproval,
+    RemoteInstance,
+    User,
+)
 from lux.runners.orchestrator import JobOrchestrator
 from lux.scheduler.cron import BackgroundScheduler
 from lux.security.auth import LoginRateLimiter, OneTimeSecretStore, SessionSigner, hash_password
@@ -110,11 +118,86 @@ def build_runtime(settings: Settings, engine: AsyncEngine, session_factory: asyn
 async def ensure_initial_admin_password(session: AsyncSession, settings: Settings) -> None:
     row = await session.get(AppSetting, "admin_password_hash")
     if row and row.value:
+        pw_hash = row.value
+    else:
+        initial = settings.admin_password.strip()
+        if not initial or initial.startswith("CHANGE_ME"):
+            initial = "admin"
+        pw_hash = hash_password(initial)
+        session.add(AppSetting(key="admin_password_hash", value=pw_hash))
+
+    # Ensure matching default 'admin' row exists in multi-user RBAC table
+    admin_user = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
+    if not admin_user:
+        session.add(
+            User(
+                username="admin",
+                display_name="Administrator",
+                password_hash=pw_hash,
+                role="admin",
+                is_active=True,
+            )
+        )
+    await session.commit()
+
+
+STARTER_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "name": "Fleet Inventory Scan",
+        "description": "Collect hardware, OS build, pending updates, installed software, security posture, and custom facts.",
+        "job_type": "inventory",
+        "os_filter": "any",
+        "rollout_strategy": "parallel",
+        "max_concurrency": 6,
+        "snapshot_before_run": False,
+        "config": {},
+    },
+    {
+        "name": "Windows Updates + USO Refresh",
+        "description": "Install pending Windows Updates via SYSTEM trampoline and refresh Settings -> Windows Update UI.",
+        "job_type": "os_update",
+        "os_filter": "windows",
+        "rollout_strategy": "canary",
+        "max_concurrency": 4,
+        "snapshot_before_run": True,
+        "config": {"reboot_policy": "never", "uso_refresh": True, "verify_after_reboot": True},
+    },
+    {
+        "name": "Linux Security Updates",
+        "description": "Apply unattended security updates via apt/dnf/yum/apk without rebooting.",
+        "job_type": "os_update",
+        "os_filter": "linux",
+        "rollout_strategy": "canary",
+        "max_concurrency": 4,
+        "snapshot_before_run": True,
+        "config": {"reboot_policy": "never", "security_only": True, "verify_after_reboot": True},
+    },
+    {
+        "name": "Disk & Service Health Check",
+        "description": "Quick cross-platform health check reporting hostname, uptime, and free disk space.",
+        "job_type": "script",
+        "os_filter": "any",
+        "rollout_strategy": "parallel",
+        "max_concurrency": 8,
+        "snapshot_before_run": False,
+        "config": {"script": "hostname; df -h 2>/dev/null || Get-Volume"},
+    },
+]
+
+
+async def ensure_starter_templates(session: AsyncSession) -> None:
+    """Seed helpful built-in job templates once on first boot without re-adding user-deleted ones."""
+    marker = await session.get(AppSetting, "starter_templates_seeded")
+    if marker and marker.value == "true":
         return
-    initial = settings.admin_password.strip()
-    if not initial or initial.startswith("CHANGE_ME"):
-        initial = "admin"
-    session.add(AppSetting(key="admin_password_hash", value=hash_password(initial)))
+    existing_names = {n for (n,) in (await session.execute(select(JobTemplate.name))).all()}
+    for tpl in STARTER_TEMPLATES:
+        if tpl["name"] not in existing_names:
+            session.add(JobTemplate(**tpl))
+    if marker:
+        marker.value = "true"
+    else:
+        session.add(AppSetting(key="starter_templates_seeded", value="true"))
     await session.commit()
 
 
@@ -122,22 +205,41 @@ def get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
-def get_current_admin(request: Request) -> str | None:
+def get_current_user_info(request: Request) -> tuple[str, str] | None:
     rt = get_runtime(request)
     header_name = rt.settings.trusted_auth_header.strip()
     if header_name:
         fwd = request.headers.get(header_name, "").strip()
         if fwd:
-            return fwd
+            return fwd, "admin"
     cookie = request.cookies.get("lux_session")
-    return rt.signer.verify_session_cookie(cookie)
+    return rt.signer.verify_session_cookie_full(cookie)
+
+
+def get_current_admin(request: Request) -> str | None:
+    info = get_current_user_info(request)
+    return info[0] if info else None
+
+
+def get_current_role(request: Request) -> str:
+    info = get_current_user_info(request)
+    return info[1] if info else "viewer"
 
 
 def require_admin_or_redirect(request: Request) -> str | RedirectResponse:
-    user = get_current_admin(request)
-    if not user:
+    info = get_current_user_info(request)
+    if not info:
         return RedirectResponse(url="/login", status_code=303)
-    return user
+    return info[0]
+
+
+def require_role(request: Request, allowed: tuple[str, ...] = ("admin", "operator")) -> None:
+    role = get_current_role(request)
+    if role not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Role '{role}' does not have permission for this action (requires {', '.join(allowed)}).",
+        )
 
 
 def csrf_marker_for(request: Request, username: str) -> str:
@@ -190,6 +292,7 @@ async def render_page(
         "theme_presets": THEME_PRESETS,
         "active_nav": active_nav,
         "username": username,
+        "user_role": get_current_role(request) if username else "",
         "csrf_token": rt.signer.create_csrf_token(csrf_marker_for(request, username)),
         "pending_approvals_count": pending_approvals,
         "discovered_count": discovered_count,

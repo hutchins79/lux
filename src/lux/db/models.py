@@ -190,6 +190,23 @@ class Host(Base):
     uptime_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")
 
+    # Hardware identity & asset lifecycle tracking
+    manufacturer: Mapped[str] = mapped_column(String(128), default="")
+    model: Mapped[str] = mapped_column(String(128), default="")
+    serial_number: Mapped[str] = mapped_column(String(128), default="")
+    bios_version: Mapped[str] = mapped_column(String(128), default="")
+    mac_address: Mapped[str] = mapped_column(String(64), default="")
+    ip_addresses: Mapped[list[str]] = mapped_column(JSON, default=list)
+    last_logged_in_user: Mapped[str] = mapped_column(String(128), default="")
+    asset_tag: Mapped[str] = mapped_column(String(128), default="")
+    owner: Mapped[str] = mapped_column(String(128), default="")
+    location: Mapped[str] = mapped_column(String(128), default="")
+    purchase_date: Mapped[str] = mapped_column(String(32), default="")
+    warranty_expires: Mapped[str] = mapped_column(String(32), default="")
+    maintenance_mode: Mapped[bool] = mapped_column(Boolean, default=False)
+    offline_strikes: Mapped[int] = mapped_column(Integer, default=0)
+    last_disk_alert_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_inventory_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -209,6 +226,8 @@ class InventorySnapshot(Base):
     collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     os_info: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     hardware_info: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    security_info: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    software_digest: Mapped[list[dict[str, str]]] = mapped_column(JSON, default=list)
     pending_updates: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     reboot_required: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -415,10 +434,59 @@ class AlertChannel(Base):
     events: Mapped[list[str]] = mapped_column(
         JSON, default=lambda: ["job_failed", "host_key_changed", "approval_pending"]
     )
+    quiet_hours_start: Mapped[str] = mapped_column(String(8), default="")
+    quiet_hours_end: Mapped[str] = mapped_column(String(8), default="")
+    quiet_hours_tz: Mapped[str] = mapped_column(String(64), default="UTC")
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_test_status: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class CustomProbe(Base):
+    """User-defined custom PowerShell/Bash fact probe executed during inventory scans."""
+
+    __tablename__ = "custom_probes"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(128), unique=True)
+    slug: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    os_family: Mapped[str] = mapped_column(String(16), default="any")  # windows | linux | any
+    description: Mapped[str] = mapped_column(String(256), default="")
+    script: Mapped[str] = mapped_column(Text, default="")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
+class User(Base):
+    """Local / SSO user account with role-based access control (admin | operator | viewer)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    password_hash: Mapped[str] = mapped_column(Text, default="")
+    role: Mapped[str] = mapped_column(String(16), default="operator")  # admin | operator | viewer
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class FleetMetricSample(Base):
+    """Periodic fleet compliance & health snapshot for dashboard trend charts."""
+
+    __tablename__ = "fleet_metric_samples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sampled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    total_hosts: Mapped[int] = mapped_column(Integer, default=0)
+    compliant_hosts: Mapped[int] = mapped_column(Integer, default=0)
+    pending_updates_total: Mapped[int] = mapped_column(Integer, default=0)
+    reboot_required_count: Mapped[int] = mapped_column(Integer, default=0)
+    offline_count: Mapped[int] = mapped_column(Integer, default=0)
+    compliance_pct: Mapped[int] = mapped_column(Integer, default=100)
 
 
 class AuditEvent(Base):
