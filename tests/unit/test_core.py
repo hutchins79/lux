@@ -27,6 +27,7 @@ from lux.security.hostkeys import HostKeyMismatchError, verify_or_pin_host_key
 from lux.security.vault import SecretVault, generate_ed25519_keypair, generate_master_key
 from lux.transport.discovery import expand_targets, infer_os_from_banner, parse_cidr_list
 from lux.transport.ssh_client import (
+    _decode_encoded_powershell,
     build_linux_openssh_bootstrap,
     build_windows_openssh_bootstrap,
     encode_powershell_command,
@@ -51,11 +52,21 @@ def test_ed25519_keypair_and_onboarding_generators():
     win_cmd = build_windows_openssh_bootstrap(pub)
     assert "OpenSSH.Server" in win_cmd
     assert "administrators_authorized_keys" in win_cmd
-    assert "icacls" in win_cmd
+    assert "WriteAllLines" in win_cmd
+    assert "icacls $k /reset" in win_cmd
+    assert "*S-1-5-32-544:F" in win_cmd
+    assert "/setowner '*S-1-5-32-544'" in win_cmd
 
     lnx_cmd = build_linux_openssh_bootstrap(pub, username="ops")
     assert "authorized_keys" in lnx_cmd
+    assert "tail -c 1" in lnx_cmd
     assert "chmod 600" in lnx_cmd
+
+    sample_ps = "Write-Output 'hello — lux'"
+    enc_ps = encode_powershell_command(sample_ps)
+    assert "-OutputFormat Text" in enc_ps
+    assert _decode_encoded_powershell(enc_ps) == sample_ps
+    assert _decode_encoded_powershell("echo hello") is None
 
 
 def test_tofu_host_key_pinning_and_mismatch():

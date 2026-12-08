@@ -7,6 +7,7 @@ import base64
 import hashlib
 import re
 import shlex
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -55,10 +56,25 @@ class CommandResult:
     host_key_check: HostKeyCheckResult | None = None
 
 
+_ENCODED_PS_PREFIX = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand "
+_MAX_WINDOWS_CMDLINE = 6000
+
+
 def encode_powershell_command(script: str) -> str:
     """Encode a PowerShell script as UTF-16LE Base64 for -EncodedCommand (shell-agnostic)."""
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    return f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+    return f"{_ENCODED_PS_PREFIX}{encoded}"
+
+
+def _decode_encoded_powershell(command: str) -> str | None:
+    """Extract the original PowerShell script from an encode_powershell_command() string."""
+    if not command.startswith(_ENCODED_PS_PREFIX):
+        return None
+    b64 = command[len(_ENCODED_PS_PREFIX) :].strip()
+    try:
+        return base64.b64decode(b64).decode("utf-16-le")
+    except Exception:
+        return None
 
 
 def build_windows_openssh_bootstrap(public_key: str, *, allow_cidr: str = "Any") -> str:
@@ -73,8 +89,13 @@ def build_windows_openssh_bootstrap(public_key: str, *, allow_cidr: str = "Any")
         f"-Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow{fw_extra} | Out-Null }}; "
         "$k = 'C:\\ProgramData\\ssh\\administrators_authorized_keys'; "
         f"$pub = {pub_lit}; "
-        "if (-not (Test-Path $k) -or -not (Select-String -Path $k -SimpleMatch $pub -Quiet)) { Add-Content -Path $k -Value $pub -Encoding ascii }; "
-        "icacls $k /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null; "
+        "$lines = New-Object System.Collections.Generic.List[string]; "
+        "if (Test-Path $k) { foreach ($ln in [System.IO.File]::ReadAllLines($k)) { if ($ln.Trim()) { $lines.Add($ln.Trim()) } } }; "
+        "if (-not $lines.Contains($pub)) { $lines.Add($pub) }; "
+        "[System.IO.File]::WriteAllLines($k, $lines.ToArray(), (New-Object System.Text.UTF8Encoding($false))); "
+        "icacls $k /reset | Out-Null; "
+        "icacls $k /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null; "
+        "icacls $k /setowner '*S-1-5-32-544' | Out-Null; "
         "Write-Host 'OpenSSH ready and key authorized.' -ForegroundColor Green"
     )
 
@@ -86,19 +107,23 @@ def build_linux_openssh_bootstrap(public_key: str, username: str = "root") -> st
     if not _SAFE_LINUX_USER_RE.match(raw_user):
         raw_user = "root"
     q_user = shlex.quote(raw_user)
+    append_snippet = (
+        f'(grep -qxF {clean_key} "$TARGET_DIR/authorized_keys" 2>/dev/null || '
+        f'{{ [ ! -s "$TARGET_DIR/authorized_keys" ] || [ -z "$(tail -c 1 "$TARGET_DIR/authorized_keys")" ] || '
+        f'printf \'\\n\' >> "$TARGET_DIR/authorized_keys"; '
+        f'printf \'%s\\n\' {clean_key} >> "$TARGET_DIR/authorized_keys"; }})'
+    )
     if raw_user == "root":
         return (
             "TARGET_DIR=/root/.ssh && mkdir -p \"$TARGET_DIR\" && chmod 700 \"$TARGET_DIR\" && "
-            f"(grep -qxF {clean_key} \"$TARGET_DIR/authorized_keys\" 2>/dev/null || "
-            f"printf '%s\\n' {clean_key} >> \"$TARGET_DIR/authorized_keys\") && "
+            f"{append_snippet} && "
             "chmod 600 \"$TARGET_DIR/authorized_keys\" && echo 'SSH key authorized.'"
         )
     return (
         f"USER_HOME=$(getent passwd {q_user} | cut -d: -f6) && "
         "[ -n \"$USER_HOME\" ] && TARGET_DIR=\"$USER_HOME/.ssh\" && "
         "mkdir -p \"$TARGET_DIR\" && chmod 700 \"$TARGET_DIR\" && "
-        f"(grep -qxF {clean_key} \"$TARGET_DIR/authorized_keys\" 2>/dev/null || "
-        f"printf '%s\\n' {clean_key} >> \"$TARGET_DIR/authorized_keys\") && "
+        f"{append_snippet} && "
         f"chmod 600 \"$TARGET_DIR/authorized_keys\" && chown -R {q_user}:{q_user} \"$TARGET_DIR\" && "
         "echo 'SSH key authorized.'"
     )
@@ -291,11 +316,34 @@ class SSHSessionManager:
         jump_cred: ResolvedCredential | None = None,
     ) -> CommandResult:
         conn, tunnel_conn, tofu = await self._open_connection(host, cred, jump_host, jump_cred)
+        staged_sftp_path: str | None = None
+        wire_command = command
         try:
+            # Windows OpenSSH defaults to cmd.exe (8,191-char command line limit).
+            # Automatically stage large PowerShell scripts over SFTP to a temp .ps1 file and execute via -File.
+            if host.os_family == "windows" and len(command) > _MAX_WINDOWS_CMDLINE:
+                ps_script = _decode_encoded_powershell(command)
+                if ps_script is not None:
+                    tmp_dir = r"C:\ProgramData\Lux\tmp"
+                    win_path = f"{tmp_dir}\\lux-{uuid.uuid4().hex[:12]}.ps1"
+                    staged_sftp_path = "/" + win_path.replace("\\", "/")
+                    await conn.run(
+                        encode_powershell_command(
+                            f"New-Item -ItemType Directory -Force -Path {_ps_quote(tmp_dir)} | Out-Null"
+                        ),
+                        check=True,
+                    )
+                    async with conn.start_sftp_client() as sftp:
+                        async with sftp.open(staged_sftp_path, "wb") as fh:
+                            await fh.write(ps_script.encode("utf-8-sig"))
+                    wire_command = (
+                        f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{win_path}"'
+                    )
+
             if on_stdout or on_stderr:
                 stdout_chunks: list[str] = []
                 stderr_chunks: list[str] = []
-                async with conn.create_process(command) as proc:
+                async with conn.create_process(wire_command) as proc:
                     if stdin_input is not None:
                         proc.stdin.write(stdin_input)
                         proc.stdin.write_eof()
@@ -322,7 +370,7 @@ class SSHSessionManager:
                         host_key_check=tofu.check_result,
                     )
 
-            res = await asyncio.wait_for(conn.run(command, input=stdin_input, check=False), timeout=timeout)
+            res = await asyncio.wait_for(conn.run(wire_command, input=stdin_input, check=False), timeout=timeout)
             exit_code = int(res.exit_status) if res.exit_status is not None else 1
             return CommandResult(
                 exit_code=exit_code,
@@ -331,6 +379,12 @@ class SSHSessionManager:
                 host_key_check=tofu.check_result,
             )
         finally:
+            if staged_sftp_path is not None:
+                try:
+                    async with conn.start_sftp_client() as sftp:
+                        await sftp.remove(staged_sftp_path)
+                except Exception:
+                    pass
             conn.close()
             await conn.wait_closed()
             if tunnel_conn is not None:
