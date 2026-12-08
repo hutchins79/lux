@@ -142,19 +142,19 @@
     </div>
     {% if instances %}
     <div class="table-wrap">
-      <table>
+      <table class="responsive-table">
         <thead><tr><th>Instance</th><th>Mode</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
         <tbody>
           {% for i in instances %}
           <tr>
-            <td>
+            <td class="cell-primary">
               <span class="badge" style="background:rgba(59,130,246,0.14);color:{{ i.badge_color }};">{{ i.name }}</span>
               <div class="subtext mono">{{ i.base_url or 'Outbound Spoke Relay' }}</div>
               {% if i.last_error %}<div class="subtext" style="color:var(--danger);">{{ i.last_error[:90] }}</div>{% endif %}
             </td>
-            <td class="subtext">{{ i.mode }}</td>
-            <td><span class="badge {% if i.status == 'online' %}badge-ok{% elif i.status == 'offline' %}badge-danger{% else %}badge-muted{% endif %}">{{ i.status }}</span></td>
-            <td style="text-align:right;white-space:nowrap;">
+            <td data-label="Mode" class="subtext">{{ i.mode }}</td>
+            <td data-label="Status"><span class="badge {% if i.status == 'online' %}badge-ok{% elif i.status == 'offline' %}badge-danger{% else %}badge-muted{% endif %}">{{ i.status }}</span></td>
+            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
               {% if i.mode == 'direct_pull' %}
               <form method="post" action="/settings/instances/{{ i.id }}/sync" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -398,7 +398,7 @@
 
   {% if alert_rows %}
   <div class="table-wrap">
-    <table>
+    <table class="responsive-table">
       <thead>
         <tr>
           <th>Name</th>
@@ -412,17 +412,17 @@
       <tbody>
         {% for a in alert_rows %}
         <tr>
-          <td style="font-weight:650;">{{ a.name }}</td>
-          <td><span class="badge badge-info">{{ a.kind_label }}</span></td>
-          <td class="mono subtext">{{ a.target }}</td>
-          <td>
+          <td class="cell-primary" style="font-weight:650;">{{ a.name }}</td>
+          <td data-label="Channel"><span class="badge badge-info">{{ a.kind_label }}</span></td>
+          <td data-label="Target" class="mono subtext">{{ a.target }}</td>
+          <td data-label="Events">
             {% for ev in a.events %}
               <span class="badge badge-muted" style="margin:1px 2px 1px 0;">{{ ev }}</span>
             {% else %}
               <span class="subtext">none</span>
             {% endfor %}
           </td>
-          <td>
+          <td data-label="Status">
             <span class="badge {% if a.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if a.is_enabled else 'Paused' }}</span>
             {% if a.last_test_status %}
               <div class="subtext" style="margin-top:3px;color:{% if a.last_test_status == 'ok' %}var(--ok){% else %}var(--danger){% endif %};">
@@ -430,7 +430,7 @@
               </div>
             {% endif %}
           </td>
-          <td style="text-align:right;white-space:nowrap;">
+          <td class="cell-actions" style="text-align:right;white-space:nowrap;">
             <form method="post" action="/settings/alerts/{{ a.id }}/test" style="display:inline;">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <button type="submit" class="btn btn-sm">Test</button>
@@ -736,18 +736,18 @@ async function luxTestDraftAlert() {
     </div>
     {% if custom_probes %}
     <div class="table-wrap">
-      <table>
+      <table class="responsive-table">
         <thead><tr><th>Probe</th><th>OS</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
         <tbody>
           {% for p in custom_probes %}
           <tr>
-            <td>
+            <td class="cell-primary">
               <strong>{{ p.name }}</strong> <span class="badge badge-muted mono">{{ p.slug }}</span>
               {% if p.description %}<div class="subtext">{{ p.description }}</div>{% endif %}
             </td>
-            <td class="subtext">{{ p.os_family }}</td>
-            <td><span class="badge {% if p.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if p.is_enabled else 'Paused' }}</span></td>
-            <td style="text-align:right;white-space:nowrap;">
+            <td data-label="OS" class="subtext">{{ p.os_family }}</td>
+            <td data-label="Status"><span class="badge {% if p.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if p.is_enabled else 'Paused' }}</span></td>
+            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
               <form method="post" action="/settings/probes/{{ p.id }}/toggle" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-sm">{{ 'Pause' if p.is_enabled else 'Enable' }}</button>
@@ -911,16 +911,16 @@ async function luxTestDraftAlert() {
   </div>
   <div class="card-body">
     <div class="table-wrap" style="margin-bottom:16px;">
-      <table>
+      <table class="responsive-table">
         <thead><tr><th>Username</th><th>Role</th><th>Status</th><th>Last Login</th><th style="text-align:right;">Manage</th></tr></thead>
         <tbody>
           {% for u in users %}
           <tr>
-            <td><strong>{{ u.username }}</strong> <span class="subtext">{{ u.display_name }}</span></td>
-            <td><span class="badge {% if u.role == 'admin' %}badge-info{% elif u.role == 'operator' %}badge-ok{% else %}badge-muted{% endif %}">{{ u.role }}</span></td>
-            <td><span class="badge {% if u.is_active %}badge-ok{% else %}badge-danger{% endif %}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
-            <td class="mono subtext">{{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else 'Never' }}</td>
-            <td style="text-align:right;white-space:nowrap;">
+            <td class="cell-primary"><strong>{{ u.username }}</strong> <span class="subtext">{{ u.display_name }}</span></td>
+            <td data-label="Role"><span class="badge {% if u.role == 'admin' %}badge-info{% elif u.role == 'operator' %}badge-ok{% else %}badge-muted{% endif %}">{{ u.role }}</span></td>
+            <td data-label="Status"><span class="badge {% if u.is_active %}badge-ok{% else %}badge-danger{% endif %}">{{ 'Active' if u.is_active else 'Disabled' }}</span></td>
+            <td data-label="Last Login" class="mono subtext">{{ u.last_login_at.strftime('%Y-%m-%d %H:%M') if u.last_login_at else 'Never' }}</td>
+            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
               {% if u.username != 'admin' %}
               <form method="post" action="/settings/users/{{ u.id }}/update" style="display:inline-flex;gap:5px;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -987,16 +987,16 @@ async function luxTestDraftAlert() {
 <div class="card">
   <div class="card-header"><h3 class="card-title">Audit Log</h3></div>
   <div class="table-wrap">
-    <table>
+    <table class="responsive-table">
       <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Summary</th></tr></thead>
       <tbody>
         {% for a in audit_rows %}
         <tr>
-          <td class="mono subtext">{{ a.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
-          <td>{{ a.actor }}</td>
-          <td><span class="badge badge-muted">{{ a.action }}</span></td>
-          <td class="mono subtext">{{ a.target }}</td>
-          <td class="subtext">{{ a.summary }}</td>
+          <td class="cell-primary mono subtext">{{ a.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+          <td data-label="Actor">{{ a.actor }}</td>
+          <td data-label="Action"><span class="badge badge-muted">{{ a.action }}</span></td>
+          <td data-label="Target" class="mono subtext">{{ a.target }}</td>
+          <td data-label="Summary" class="subtext">{{ a.summary }}</td>
         </tr>
         {% endfor %}
       </tbody>

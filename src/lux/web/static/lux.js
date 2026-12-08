@@ -1,7 +1,8 @@
-/* Lux UI Helpers: Light/Dark/System Theme Engine, Clipboard (HTTP+HTTPS), Confirmations, Live Preview */
+/* Lux UI Helpers: Theme, Display View Switcher, Drawer, Workspace Tabs, Action Menus & Command Palette */
 
 (function () {
-  const STORAGE_KEY = "lux-theme-mode";
+  const THEME_KEY = "lux-theme-mode";
+  const DISPLAY_KEY = "lux-display-mode";
 
   function resolveTheme(mode) {
     if (mode === "light" || mode === "dark") return mode;
@@ -17,6 +18,31 @@
     document.querySelectorAll("[data-set-theme]").forEach((btn) => {
       btn.classList.toggle("active", btn.getAttribute("data-set-theme") === mode);
     });
+  }
+
+  function resolveViewport(mode) {
+    if (mode === "desktop" || mode === "tablet" || mode === "phone") return mode;
+    const w = window.innerWidth || 1280;
+    if (w <= 680) return "phone";
+    if (w <= 1080) return "tablet";
+    return "desktop";
+  }
+
+  function applyDisplayMode(mode) {
+    if (!["auto", "desktop", "tablet", "phone"].includes(mode)) mode = "auto";
+    const vp = resolveViewport(mode);
+    document.documentElement.setAttribute("data-display-mode", mode);
+    document.documentElement.setAttribute("data-viewport", vp);
+    document.querySelectorAll("[data-set-display]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-set-display") === mode);
+    });
+    const lbl = document.getElementById("preview-mode-label");
+    if (lbl) {
+      lbl.textContent = mode === "phone" ? "Phone View" : mode === "tablet" ? "Tablet View" : "";
+    }
+    if (vp === "desktop") {
+      window.luxCloseDrawer();
+    }
   }
 
   function hexToRgb(hex) {
@@ -53,8 +79,28 @@
   }
 
   window.luxSetTheme = function (mode) {
-    try { localStorage.setItem(STORAGE_KEY, mode); } catch (_) {}
+    try { localStorage.setItem(THEME_KEY, mode); } catch (_) {}
     applyTheme(mode);
+  };
+
+  window.luxSetDisplayMode = function (mode) {
+    try { localStorage.setItem(DISPLAY_KEY, mode); } catch (_) {}
+    applyDisplayMode(mode);
+    window.luxCloseDrawer();
+  };
+
+  window.luxOpenDrawer = function () {
+    const sb = document.getElementById("app-sidebar");
+    const bd = document.getElementById("drawer-backdrop");
+    if (sb) sb.classList.add("open");
+    if (bd) bd.classList.add("open");
+  };
+
+  window.luxCloseDrawer = function () {
+    const sb = document.getElementById("app-sidebar");
+    const bd = document.getElementById("drawer-backdrop");
+    if (sb) sb.classList.remove("open");
+    if (bd) bd.classList.remove("open");
   };
 
   window.luxCopy = function (btn, targetId) {
@@ -93,11 +139,48 @@
     }
   };
 
+  // ---- Client-Side Workspace Tabs (with URL hash persistence) ----
+  window.luxSelectTab = function (group, tabId, pushHash) {
+    document.querySelectorAll('[data-tab-group="' + group + '"]').forEach((btn) => {
+      const active = btn.getAttribute("data-tab-target") === tabId;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll('[data-panel-group="' + group + '"]').forEach((panel) => {
+      panel.classList.toggle("active", panel.id === tabId);
+    });
+    if (pushHash !== false && window.history && window.history.replaceState) {
+      try { window.history.replaceState(null, "", "#" + tabId); } catch (_) {}
+    }
+  };
+
+  function initWorkspaceTabs() {
+    const hash = (window.location.hash || "").replace(/^#/, "");
+    const groups = new Set();
+    document.querySelectorAll("[data-tab-group]").forEach((b) => groups.add(b.getAttribute("data-tab-group")));
+    groups.forEach((group) => {
+      const btns = Array.from(document.querySelectorAll('[data-tab-group="' + group + '"]'));
+      if (!btns.length) return;
+      const match = hash && btns.find((b) => b.getAttribute("data-tab-target") === hash);
+      const initial = match ? hash : btns[0].getAttribute("data-tab-target");
+      window.luxSelectTab(group, initial, false);
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     const defaultMode = document.documentElement.getAttribute("data-default-theme") || "system";
-    let saved = defaultMode;
-    try { saved = localStorage.getItem(STORAGE_KEY) || defaultMode; } catch (_) {}
-    applyTheme(saved);
+    let savedTheme = defaultMode;
+    try { savedTheme = localStorage.getItem(THEME_KEY) || defaultMode; } catch (_) {}
+    applyTheme(savedTheme);
+
+    let savedDisplay = "auto";
+    try { savedDisplay = localStorage.getItem(DISPLAY_KEY) || "auto"; } catch (_) {}
+    applyDisplayMode(savedDisplay);
+
+    window.addEventListener("resize", () => {
+      const cur = document.documentElement.getAttribute("data-display-mode") || "auto";
+      if (cur === "auto") applyDisplayMode("auto");
+    });
 
     if (window.matchMedia) {
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
@@ -106,7 +189,24 @@
       });
     }
 
-    // Safe delegated confirmation handler (avoids inline JS string injection / apostrophe errors)
+    initWorkspaceTabs();
+
+    // Clean ?ok= / ?err= from URL bar after display so refresh doesn't replay flash banners
+    if (window.history && window.history.replaceState && /[?&](ok|err)=/.test(window.location.search)) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("ok");
+      url.searchParams.delete("err");
+      window.history.replaceState(null, "", url.pathname + (url.search ? url.search : "") + url.hash);
+    }
+
+    // Close open action menus on outside click
+    document.addEventListener("click", (e) => {
+      document.querySelectorAll("details.action-menu[open]").forEach((menu) => {
+        if (!menu.contains(e.target)) menu.removeAttribute("open");
+      });
+    });
+
+    // Safe delegated confirmation handler
     document.addEventListener("submit", (e) => {
       const form = e.target;
       if (form && form.matches && form.matches("form[data-confirm]")) {
@@ -117,11 +217,16 @@
       }
     });
 
-    // Press "/" to focus search bar, or Ctrl+K / Cmd+K for global Command Palette
+    // Keyboard shortcuts: Ctrl/Cmd+K for Command Palette, "/" for search, ESC for drawer/menus
     document.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         window.luxOpenPalette();
+        return;
+      }
+      if (e.key === "Escape") {
+        window.luxCloseDrawer();
+        document.querySelectorAll("details.action-menu[open]").forEach((m) => m.removeAttribute("open"));
         return;
       }
       if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {

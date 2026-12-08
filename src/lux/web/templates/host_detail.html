@@ -4,245 +4,227 @@
 
 {% block topbar_actions %}
   {% if user_role in ('admin', 'operator') %}
-  <form method="post" action="/hosts/{{ host.id }}/test-connection" style="display:inline;">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <button type="submit" class="btn btn-sm">Test Connection</button>
-  </form>
-  {% if host.mac_address and not host.remote_instance_id %}
-  <form method="post" action="/hosts/{{ host.id }}/wol" style="display:inline;">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <button type="submit" class="btn btn-sm">Wake-on-LAN</button>
-  </form>
-  {% endif %}
-  {% if host.transport_mode in ('agent', 'hybrid') and not host.remote_instance_id %}
-  <form method="post" action="/hosts/{{ host.id }}/self-update" style="display:inline;">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <button type="submit" class="btn btn-sm">Update Agent</button>
-  </form>
-  {% endif %}
   <form method="post" action="/hosts/{{ host.id }}/scan" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <button type="submit" class="btn btn-sm">Scan Inventory</button>
+    <button type="submit" class="btn btn-sm">Scan</button>
   </form>
   <form method="post" action="/hosts/{{ host.id }}/update" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     {% if host.proxmox_server_id %}<input type="hidden" name="snapshot_before_run" value="1" />{% endif %}
     <button type="submit" class="btn btn-primary btn-sm">
-      {% if host.proxmox_server_id %}Snapshot &amp; Patch{% else %}Run OS Updates{% endif %}
+      {% if host.proxmox_server_id %}Snapshot &amp; Patch{% else %}Patch{% endif %}
     </button>
   </form>
+  <details class="action-menu">
+    <summary class="btn btn-sm btn-icon" aria-label="More host actions" title="More actions">&#8943;</summary>
+    <div class="action-menu-list">
+      <form method="post" action="/hosts/{{ host.id }}/test-connection">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="action-menu-item">Test Connection</button>
+      </form>
+      {% if host.mac_address and not host.remote_instance_id %}
+      <form method="post" action="/hosts/{{ host.id }}/wol">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="action-menu-item">Send Wake-on-LAN</button>
+      </form>
+      {% endif %}
+      {% if host.transport_mode in ('agent', 'hybrid') and not host.remote_instance_id %}
+      <form method="post" action="/hosts/{{ host.id }}/self-update">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="action-menu-item">Update Compiled Agent</button>
+      </form>
+      {% endif %}
+      {% if host.ssh_host_key and not host.remote_instance_id %}
+      <form method="post" action="/hosts/{{ host.id }}/repin-key">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="action-menu-item">Clear &amp; Re-Pin SSH Key</button>
+      </form>
+      {% endif %}
+      {% if not host.remote_instance_id %}
+      <div class="action-menu-sep"></div>
+      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm="Delete host {{ host.hostname }}?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="action-menu-item danger">Delete Host</button>
+      </form>
+      {% endif %}
+    </div>
+  </details>
   {% endif %}
 {% endblock %}
 
 {% block content %}
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">System Overview</h3>
-        <div class="card-subtitle mono">{{ host.address }}:{{ host.ssh_port }} &middot; {{ host.os_family|upper }} &middot; {{ host.transport_mode|upper }}</div>
+<!-- Compact Host Identity Strip -->
+<div class="card" style="margin-bottom:16px;">
+  <div class="card-header" style="border-bottom:none;">
+    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+      <span class="dot {% if host.status == 'offline' %}dot-danger{% elif host.reboot_required %}dot-warn{% else %}dot-ok{% endif %}"></span>
+      <div style="min-width:0;">
+        <div style="font-weight:650;font-size:15px;">{{ host.os_version_summary or (host.os_family|title ~ ' Host') }}</div>
+        <div class="card-subtitle mono">
+          {{ host.address }}:{{ host.ssh_port }} &middot; {{ host.transport_mode|upper }} &middot; Uptime {{ host.uptime_seconds|human_uptime }}
+          {% if host.last_logged_in_user %} &middot; User: {{ host.last_logged_in_user }}{% endif %}
+        </div>
       </div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      {% if host.maintenance_mode %}<span class="badge badge-warn">Maintenance Mode</span>{% endif %}
+      {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
+      {% if host.pending_updates_count > 0 %}
+        <span class="badge badge-warn">{{ host.pending_updates_count }} updates</span>
+      {% else %}
+        <span class="badge badge-ok">Up to date</span>
+      {% endif %}
       {% if host.remote_instance %}
-        <span class="badge badge-info">Federated: {{ host.remote_instance.name }}</span>
+        <span class="badge badge-info">{{ host.remote_instance.name }}</span>
       {% elif host.credential %}
-        <span class="badge badge-warn">Override Cred: {{ host.credential.name }}</span>
+        <span class="badge badge-muted">Override: {{ host.credential.name }}</span>
       {% elif host.network and host.network.default_credential_id %}
         <span class="badge badge-muted">Network Cred</span>
       {% else %}
         <span class="badge badge-muted">Global Cred</span>
       {% endif %}
+      {% if host.asset_tag %}<span class="badge badge-muted">{{ host.asset_tag }}</span>{% endif %}
+      {% if host.owner %}<span class="badge badge-muted">{{ host.owner }}</span>{% endif %}
+      {% if host.warranty_expires %}<span class="badge badge-info">Warranty {{ host.warranty_expires }}</span>{% endif %}
     </div>
-    <div class="card-body">
-      <p style="margin:0 0 10px;"><strong>OS:</strong> {{ host.os_version_summary or 'Not scanned yet' }}</p>
-      <p style="margin:0 0 10px;"><strong>Identity:</strong> {{ host.domain_or_workgroup or '—' }} &middot; <strong>Uptime:</strong> {{ host.uptime_seconds|human_uptime }}{% if host.last_logged_in_user %} &middot; <strong>Last User:</strong> <span class="mono">{{ host.last_logged_in_user }}</span>{% endif %}</p>
-      {% if host.manufacturer or host.model or host.serial_number or host.bios_version or host.mac_address %}
-      <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);margin-bottom:12px;font-size:12.5px;">
-        <div><strong>Hardware:</strong> {{ host.manufacturer or '—' }} {{ host.model or '' }}</div>
-        <div class="subtext mono" style="margin-top:3px;">
-          S/N: {{ host.serial_number or '—' }} &middot; BIOS: {{ host.bios_version or '—' }} &middot; MAC: {{ host.mac_address or '—' }}
-        </div>
-        {% if host.ip_addresses %}<div class="subtext mono" style="margin-top:3px;">IPs: {{ host.ip_addresses|join(', ') }}</div>{% endif %}
-      </div>
-      {% endif %}
-      {% if host.asset_tag or host.owner or host.location or host.warranty_expires or host.maintenance_mode %}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        {% if host.maintenance_mode %}<span class="badge badge-warn">Maintenance Mode (Alerts Muted)</span>{% endif %}
-        {% if host.asset_tag %}<span class="badge badge-muted">Asset: {{ host.asset_tag }}</span>{% endif %}
-        {% if host.owner %}<span class="badge badge-muted">Owner: {{ host.owner }}</span>{% endif %}
-        {% if host.location %}<span class="badge badge-muted">Loc: {{ host.location }}</span>{% endif %}
-        {% if host.warranty_expires %}<span class="badge badge-info">Warranty: {{ host.warranty_expires }}</span>{% endif %}
-      </div>
-      {% endif %}
-      {% if snapshot and snapshot.hardware_info %}
-        <p style="margin:0 0 10px;"><strong>CPU:</strong> {{ snapshot.hardware_info.get('cpu_model', '—') }} ({{ snapshot.hardware_info.get('cpu_cores', 0) }} cores) &middot; <strong>RAM:</strong> {{ snapshot.hardware_info.get('ram_total_mb', 0) }} MB</p>
-        {% for d in snapshot.hardware_info.get('disks', []) %}
-          <div style="display:flex;align-items:center;justify-content:space-between;margin:6px 0;font-size:12.5px;">
-            <span class="mono">{{ d.mount }} {% if d.label %}({{ d.label }}){% endif %}</span>
-            <span>
-              <span class="meter"><span class="meter-fill {% if d.used_pct >= 90 %}danger{% elif d.used_pct >= 80 %}warn{% endif %}" style="width:{{ d.used_pct }}%;"></span></span>
-              <span class="mono">{{ d.free_gb }} GB free / {{ d.total_gb }} GB ({{ d.used_pct }}%)</span>
-            </span>
-          </div>
-        {% endfor %}
-      {% endif %}
-
-      {% if disk_trend|length > 1 %}
-      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-subtle);">
-        <div class="field-label">Disk Usage Trend (Max Volume %)</div>
-        <svg class="chart-svg" style="height:68px;" viewBox="0 0 400 68" preserveAspectRatio="none">
-          {% set dn = disk_trend|length %}
-          <polyline
-            fill="none"
-            stroke="var(--accent)"
-            stroke-width="2"
-            points="{% for p in disk_trend %}{{ ((loop.index0 * 380) / (dn - 1) + 10)|round(1) }},{{ (62 - (p.used_pct * 0.55))|round(1) }} {% endfor %}"
-          />
-        </svg>
-      </div>
-      {% endif %}
-
-      {% if host.facts %}
-      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle);">
-        <div class="field-label">Custom Fact Probes</div>
-        {% for f in host.facts %}
-          <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);margin-bottom:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong>{{ f.probe_slug|upper }}</strong>
-              <span class="badge {% if f.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ f.summary_badge }}</span>
-            </div>
-            <pre class="mono" style="margin:6px 0 0;font-size:11.5px;color:var(--text-secondary);white-space:pre-wrap;">{{ f.data | tojson(indent=2) }}</pre>
-          </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-
-      {% if host.ssh_host_key and not host.remote_instance_id %}
-      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;gap:10px;">
-        <span class="subtext">TOFU SSH host key pinned</span>
-        <form method="post" action="/hosts/{{ host.id }}/repin-key">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <button type="submit" class="btn btn-sm">Clear &amp; Re-Pin Key</button>
-        </form>
-      </div>
-      {% endif %}
-    </div>
-  </div>
-
-  <!-- Pending Updates & Proxmox Break-Glass -->
-  <div>
-    <div class="card">
-      <div class="card-header">
-        <h3 class="card-title">Pending Updates ({{ host.pending_updates_count }})</h3>
-        {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
-      </div>
-      <div class="card-body">
-        {% if snapshot and snapshot.pending_updates %}
-          {% for u in snapshot.pending_updates[:25] %}
-            <div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);font-size:13px;">
-              <span class="badge badge-muted mono">{{ u.id }}</span>
-              <span style="margin-left:6px;">{{ u.title }}</span>
-            </div>
-          {% endfor %}
-        {% else %}
-          <div class="subtext">Zero pending updates recorded on last scan.</div>
-        {% endif %}
-      </div>
-    </div>
-
-    {% if host.proxmox_server_id and not host.remote_instance_id %}
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <h3 class="card-title">Proxmox VE Power, Snapshots &amp; Break-Glass</h3>
-          <div class="card-subtitle mono">{{ host.proxmox_server.name }} &middot; {{ host.proxmox_node }}/vm/{{ host.proxmox_vmid }}</div>
-        </div>
-        <span class="badge badge-warn">PVE API</span>
-      </div>
-      <div class="card-body">
-        <div class="field-label">VM Power Controls</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          {% for pact, plbl, pcls in [('start', 'Start VM', 'btn-primary'), ('reboot', 'Graceful Reboot', ''), ('shutdown', 'Shutdown', ''), ('stop', 'Force Stop', 'btn-danger')] %}
-          <form method="post" action="/hosts/{{ host.id }}/proxmox/power" data-confirm="Execute Proxmox {{ pact }} on {{ host.hostname }}?">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="power_action" value="{{ pact }}" />
-            <button type="submit" class="btn btn-sm {{ pcls }}">{{ plbl }}</button>
-          </form>
-          {% endfor %}
-        </div>
-        <div class="field-label">Manual Snapshot / Rollback</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
-          <form method="post" action="/hosts/{{ host.id }}/proxmox/snapshot" style="display:flex;gap:6px;flex:1;">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="snap_action" value="create" />
-            <input type="text" name="snapname" placeholder="lux-manual-... (optional)" />
-            <button type="submit" class="btn btn-sm">Create Snapshot</button>
-          </form>
-          <form method="post" action="/hosts/{{ host.id }}/proxmox/snapshot" style="display:flex;gap:6px;flex:1;" data-confirm="Roll back {{ host.hostname }} to this snapshot? Unsaved VM state will be lost.">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="snap_action" value="rollback" />
-            <input type="text" name="snapname" placeholder="Snapshot name to rollback..." required />
-            <button type="submit" class="btn btn-danger btn-sm">Rollback</button>
-          </form>
-        </div>
-
-        <div class="field-label">Out-of-Band Break-Glass (qm guest exec)</div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-          {% for act, lbl in [('restart_sshd', 'Restart OpenSSH'), ('allow_ssh_fw', 'Allow TCP 22 Firewall'), ('net_info', 'Inspect Network IPs')] %}
-          <form method="post" action="/hosts/{{ host.id }}/breakglass">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-            <input type="hidden" name="action" value="{{ act }}" />
-            <button type="submit" class="btn btn-sm">{{ lbl }}</button>
-          </form>
-          {% endfor %}
-        </div>
-        <form method="post" action="/hosts/{{ host.id }}/breakglass" style="display:flex;gap:8px;">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <input type="hidden" name="action" value="custom" />
-          <input type="text" name="custom_command" placeholder="Emergency command via QEMU Guest Agent..." />
-          <button type="submit" class="btn btn-danger btn-sm">Execute</button>
-        </form>
-        {% if breakglass_output %}
-          <pre class="terminal" style="margin-top:12px;max-height:180px;">{{ breakglass_output }}</pre>
-        {% endif %}
-      </div>
-    </div>
-    {% endif %}
   </div>
 </div>
 
-<!-- Security & Health Posture + Change & Drift History -->
-<div class="grid-2">
+<!-- Clean Tabbed Host Workspace (Zero Vertical Clutter) -->
+<div class="tabs" role="tablist">
+  <button type="button" class="tab active" role="tab" data-tab-group="host" data-tab-target="host-overview" onclick="luxSelectTab('host','host-overview')">Overview</button>
+  <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-security" onclick="luxSelectTab('host','host-security')">Security &amp; Services</button>
+  <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-software" onclick="luxSelectTab('host','host-software')">Software ({{ software|length }})</button>
+  <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-history" onclick="luxSelectTab('host','host-history')">History &amp; Drift</button>
+  {% if host.proxmox_server_id and not host.remote_instance_id %}
+  <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-proxmox" onclick="luxSelectTab('host','host-proxmox')">Proxmox &amp; Recovery</button>
+  {% endif %}
+  {% if not host.remote_instance_id %}
+  <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-config" onclick="luxSelectTab('host','host-config')">Configuration</button>
+  {% endif %}
+</div>
+
+<!-- TAB 1: OVERVIEW -->
+<section id="host-overview" class="tab-panel active" data-panel-group="host">
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Hardware &amp; Storage</h3></div>
+      <div class="card-body">
+        <div class="stat-pair"><span class="stat-label">Domain / Workgroup</span><span class="mono">{{ host.domain_or_workgroup or '—' }}</span></div>
+        <div class="stat-pair"><span class="stat-label">Hardware</span><span>{{ host.manufacturer or '—' }} {{ host.model or '' }}</span></div>
+        <div class="stat-pair"><span class="stat-label">Serial / BIOS</span><span class="mono">{{ host.serial_number or '—' }} &middot; {{ host.bios_version or '—' }}</span></div>
+        <div class="stat-pair"><span class="stat-label">MAC / IPs</span><span class="mono">{{ host.mac_address or '—' }}{% if host.ip_addresses %} ({{ host.ip_addresses|join(', ') }}){% endif %}</span></div>
+        {% if host.location %}<div class="stat-pair"><span class="stat-label">Location</span><span>{{ host.location }}</span></div>{% endif %}
+        {% if snapshot and snapshot.hardware_info %}
+          <div class="stat-pair"><span class="stat-label">CPU</span><span>{{ snapshot.hardware_info.get('cpu_model', '—') }} ({{ snapshot.hardware_info.get('cpu_cores', 0) }} cores)</span></div>
+          <div class="stat-pair"><span class="stat-label">Memory</span><span class="mono">{{ snapshot.hardware_info.get('ram_total_mb', 0) }} MB</span></div>
+          <div style="margin-top:12px;">
+            <div class="field-label">Disk Volumes</div>
+            {% for d in snapshot.hardware_info.get('disks', []) %}
+              <div style="display:flex;align-items:center;justify-content:space-between;margin:6px 0;font-size:12.5px;gap:8px;">
+                <span class="mono">{{ d.mount }} {% if d.label %}({{ d.label }}){% endif %}</span>
+                <span style="white-space:nowrap;">
+                  <span class="meter"><span class="meter-fill {% if d.used_pct >= 90 %}danger{% elif d.used_pct >= 80 %}warn{% endif %}" style="width:{{ d.used_pct }}%;"></span></span>
+                  <span class="mono">{{ d.free_gb }}/{{ d.total_gb }} GB ({{ d.used_pct }}%)</span>
+                </span>
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
+        {% if disk_trend|length > 1 %}
+          <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+            <div class="field-label">Disk Usage Trend (Max Volume %)</div>
+            <svg class="chart-svg" style="height:64px;" viewBox="0 0 400 64" preserveAspectRatio="none">
+              {% set dn = disk_trend|length %}
+              <polyline fill="none" stroke="var(--accent)" stroke-width="2"
+                points="{% for p in disk_trend %}{{ ((loop.index0 * 380) / (dn - 1) + 10)|round(1) }},{{ (58 - (p.used_pct * 0.5))|round(1) }} {% endfor %}" />
+            </svg>
+          </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Pending Updates ({{ host.pending_updates_count }})</h3>
+          {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
+        </div>
+        <div class="card-body">
+          {% if snapshot and snapshot.pending_updates %}
+            {% for u in snapshot.pending_updates[:25] %}
+              <div style="padding:7px 0;border-bottom:1px solid var(--border-subtle);font-size:13px;">
+                <span class="badge badge-muted mono">{{ u.id }}</span>
+                <span style="margin-left:6px;">{{ u.title }}</span>
+              </div>
+            {% endfor %}
+          {% else %}
+            <div class="subtext">Zero pending updates recorded on last scan.</div>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if host.facts %}
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">Custom Fact Probes ({{ host.facts|length }})</h3></div>
+        <div class="card-body">
+          {% for f in host.facts %}
+            <details class="cred-accordion">
+              <summary>
+                <span style="display:flex;align-items:center;gap:8px;"><span class="cred-chevron">&#9654;</span><strong>{{ f.probe_slug|upper }}</strong></span>
+                <span class="badge {% if f.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ f.summary_badge }}</span>
+              </summary>
+              <div class="cred-body">
+                <pre class="mono" style="margin:0;font-size:11.5px;color:var(--text-secondary);white-space:pre-wrap;">{{ f.data | tojson(indent=2) }}</pre>
+              </div>
+            </details>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<!-- TAB 2: SECURITY & SERVICES -->
+<section id="host-security" class="tab-panel" data-panel-group="host">
   <div class="card">
     <div class="card-header"><h3 class="card-title">Security &amp; Health Posture</h3></div>
     <div class="card-body">
       {% if security_info %}
-        <p style="margin:0 0 8px;"><strong>Disk Encryption:</strong> <span class="mono">{{ security_info.get('disk_encryption', '—') }}</span></p>
-        <p style="margin:0 0 8px;"><strong>Firewall:</strong> <span class="mono">{{ security_info.get('firewall', '—') }}</span></p>
+        <div class="stat-pair"><span class="stat-label">Disk Encryption</span><span class="mono">{{ security_info.get('disk_encryption', '—') }}</span></div>
+        <div class="stat-pair"><span class="stat-label">Firewall</span><span class="mono">{{ security_info.get('firewall', '—') }}</span></div>
         {% set av = security_info.get('antivirus') or {} %}
-        <p style="margin:0 0 8px;"><strong>Antivirus:</strong> {{ av.get('product', '—') }}
-          <span class="badge {% if av.get('enabled') %}badge-ok{% else %}badge-warn{% endif %}">{{ 'Active' if av.get('enabled') else 'Inactive / Unknown' }}</span>
-          {% if av.get('sig_age_days') is not none %}<span class="subtext"> (sig age {{ av.get('sig_age_days') }}d)</span>{% endif %}
-        </p>
+        <div class="stat-pair">
+          <span class="stat-label">Antivirus</span>
+          <span>
+            {{ av.get('product', '—') }}
+            <span class="badge {% if av.get('enabled') %}badge-ok{% else %}badge-warn{% endif %}">{{ 'Active' if av.get('enabled') else 'Inactive / Unknown' }}</span>
+            {% if av.get('sig_age_days') is not none %}<span class="subtext"> (sig age {{ av.get('sig_age_days') }}d)</span>{% endif %}
+          </span>
+        </div>
         {% if security_info.get('local_admins') %}
-          <p style="margin:0 0 8px;"><strong>Local Admins:</strong> <span class="mono subtext">{{ security_info.get('local_admins')|join(', ') }}</span></p>
+          <div class="stat-pair"><span class="stat-label">Local Admins</span><span class="mono subtext">{{ security_info.get('local_admins')|join(', ') }}</span></div>
         {% endif %}
         {% if security_info.get('listening_ports') %}
-          <p style="margin:0 0 10px;"><strong>Listening TCP Ports:</strong> <span class="mono subtext">{{ security_info.get('listening_ports')|join(', ') }}</span></p>
+          <div class="stat-pair"><span class="stat-label">Listening TCP Ports</span><span class="mono subtext">{{ security_info.get('listening_ports')|join(', ') }}</span></div>
         {% endif %}
         {% if security_info.get('services') %}
-          <div class="field-label">Key Services</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            {% for svc in security_info.get('services') %}
-            <form method="post" action="/hosts/{{ host.id }}/service/restart" style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:var(--radius-sm);background:var(--bg-elevated);" data-confirm="Restart service {{ svc.name }} on {{ host.hostname }}?">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <input type="hidden" name="service_name" value="{{ svc.name }}" />
-              <span class="mono" style="font-size:12px;">{{ svc.name }}</span>
-              <span class="badge {% if svc.status in ('Running', 'active') %}badge-ok{% else %}badge-warn{% endif %}">{{ svc.status }}</span>
-              {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
-              <button type="submit" class="btn btn-ghost btn-sm" style="padding:1px 5px;font-size:11px;" title="Restart {{ svc.name }}">&#8635;</button>
-              {% endif %}
-            </form>
-            {% endfor %}
+          <div style="margin-top:14px;">
+            <div class="field-label">Key Services (click &#8635; to restart)</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              {% for svc in security_info.get('services') %}
+              <form method="post" action="/hosts/{{ host.id }}/service/restart" style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--radius-sm);background:var(--bg-elevated);" data-confirm="Restart service {{ svc.name }} on {{ host.hostname }}?">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                <input type="hidden" name="service_name" value="{{ svc.name }}" />
+                <span class="mono" style="font-size:12.5px;">{{ svc.name }}</span>
+                <span class="badge {% if svc.status in ('Running', 'active') %}badge-ok{% else %}badge-warn{% endif %}">{{ svc.status }}</span>
+                {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
+                <button type="submit" class="btn btn-ghost btn-sm" style="padding:2px 6px;min-height:auto;" title="Restart {{ svc.name }}">&#8635;</button>
+                {% endif %}
+              </form>
+              {% endfor %}
+            </div>
           </div>
         {% endif %}
       {% else %}
@@ -250,93 +232,159 @@
       {% endif %}
     </div>
   </div>
+</section>
 
+<!-- TAB 3: SOFTWARE -->
+<section id="host-software" class="tab-panel" data-panel-group="host">
   <div class="card">
-    <div class="card-header"><h3 class="card-title">Change &amp; Drift History ("What Changed?")</h3></div>
-    <div class="card-body" style="max-height:320px;overflow-y:auto;">
-      {% if change_history %}
-        {% for entry in change_history %}
-        <div class="timeline-item">
-          <div class="subtext mono" style="margin-bottom:4px;">{{ entry.collected_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
-          {% for c in entry.changes %}
-            <div style="font-size:12.5px;margin:2px 0;">
-              <span class="badge {% if c.category == 'sw_added' %}badge-ok{% elif c.category == 'sw_removed' %}badge-danger{% elif c.category == 'sw_upgraded' %}badge-info{% else %}badge-muted{% endif %}">{{ c.label }}</span>
-              <span class="mono" style="margin-left:5px;">{{ c.detail }}</span>
-            </div>
-          {% endfor %}
-        </div>
-        {% endfor %}
-      {% else %}
-        <div class="subtext">No changes detected yet. Drift entries appear automatically once at least two inventory scans record a difference.</div>
-      {% endif %}
+    <div class="card-header">
+      <h3 class="card-title">Installed Software ({{ software|length }})</h3>
+      <form method="get" action="/hosts/{{ host.id }}#host-software" style="display:flex;gap:8px;">
+        <input type="text" name="sw_q" value="{{ sw_q }}" placeholder="Filter installed apps..." style="max-width:240px;" />
+        <button type="submit" class="btn btn-sm">Filter</button>
+      </form>
     </div>
-  </div>
-</div>
-
-<!-- Installed Software -->
-<div class="card">
-  <div class="card-header">
-    <h3 class="card-title">Installed Software ({{ software|length }})</h3>
-    <form method="get" action="/hosts/{{ host.id }}" style="display:flex;gap:8px;">
-      <input type="text" name="sw_q" value="{{ sw_q }}" placeholder="Filter installed apps..." style="max-width:240px;" />
-      <button type="submit" class="btn btn-sm">Filter</button>
-    </form>
-  </div>
-  {% if software %}
-  <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
-    <table>
-      <thead><tr><th>Application</th><th>Version</th><th>Publisher</th></tr></thead>
-      <tbody>
-        {% for s in software %}
-        <tr>
-          <td style="font-weight:500;">{{ s.name }}</td>
-          <td class="mono subtext">{{ s.version or '—' }}</td>
-          <td class="subtext">{{ s.publisher or '—' }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% else %}
-    <div class="card-body subtext">No installed software indexed yet. Run an inventory scan.</div>
-  {% endif %}
-</div>
-
-<!-- Recent Runs & Host Settings -->
-<div class="grid-2">
-  <div class="card">
-    <div class="card-header"><h3 class="card-title">Recent Job History</h3></div>
-    {% if recent_results %}
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Job</th><th>Transport</th><th>Status</th><th>Credential</th></tr></thead>
+    {% if software %}
+    <div class="table-wrap" style="max-height:460px;overflow-y:auto;">
+      <table class="responsive-table">
+        <thead><tr><th>Application</th><th>Version</th><th>Publisher</th></tr></thead>
         <tbody>
-          {% for r in recent_results %}
+          {% for s in software %}
           <tr>
-            <td><a href="/runs/{{ r.job_run_id }}" class="host-link">{{ r.job_run.job_name if r.job_run else r.job_run_id[:8] }}</a></td>
-            <td class="subtext">{{ r.transport_used }}</td>
-            <td><span class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% else %}badge-warn{% endif %}">{{ r.status }}</span></td>
-            <td class="subtext">{{ r.credential_used or '—' }}</td>
+            <td class="cell-primary" style="font-weight:500;">{{ s.name }}</td>
+            <td data-label="Version" class="mono subtext">{{ s.version or '—' }}</td>
+            <td data-label="Publisher" class="subtext">{{ s.publisher or '—' }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
     {% else %}
-      <div class="card-body subtext">No jobs executed on this host yet.</div>
+      <div class="card-body subtext">No installed software indexed yet. Run an inventory scan.</div>
     {% endif %}
   </div>
+</section>
 
-  {% if not host.remote_instance_id %}
+<!-- TAB 4: HISTORY & DRIFT -->
+<section id="host-history" class="tab-panel" data-panel-group="host">
+  <div class="grid-2">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Change &amp; Drift History ("What Changed?")</h3></div>
+      <div class="card-body" style="max-height:420px;overflow-y:auto;">
+        {% if change_history %}
+          {% for entry in change_history %}
+          <div class="timeline-item">
+            <div class="subtext mono" style="margin-bottom:4px;">{{ entry.collected_at.strftime('%Y-%m-%d %H:%M UTC') }}</div>
+            {% for c in entry.changes %}
+              <div style="font-size:12.5px;margin:3px 0;">
+                <span class="badge {% if c.category == 'sw_added' %}badge-ok{% elif c.category == 'sw_removed' %}badge-danger{% elif c.category == 'sw_upgraded' %}badge-info{% else %}badge-muted{% endif %}">{{ c.label }}</span>
+                <span class="mono" style="margin-left:5px;">{{ c.detail }}</span>
+              </div>
+            {% endfor %}
+          </div>
+          {% endfor %}
+        {% else %}
+          <div class="subtext">No changes detected yet. Drift entries appear automatically once two scans record a difference.</div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Recent Job History</h3></div>
+      {% if recent_results %}
+      <div class="table-wrap">
+        <table class="responsive-table">
+          <thead><tr><th>Job</th><th>Transport</th><th>Status</th><th>Credential</th></tr></thead>
+          <tbody>
+            {% for r in recent_results %}
+            <tr>
+              <td class="cell-primary"><a href="/runs/{{ r.job_run_id }}" class="host-link">{{ r.job_run.job_name if r.job_run else r.job_run_id[:8] }}</a></td>
+              <td data-label="Transport" class="subtext">{{ r.transport_used }}</td>
+              <td data-label="Status"><span class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% else %}badge-warn{% endif %}">{{ r.status }}</span></td>
+              <td data-label="Credential" class="subtext">{{ r.credential_used or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+        <div class="card-body subtext">No jobs executed on this host yet.</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<!-- TAB 5: PROXMOX & BREAK-GLASS -->
+{% if host.proxmox_server_id and not host.remote_instance_id %}
+<section id="host-proxmox" class="tab-panel" data-panel-group="host">
   <div class="card">
-    <div class="card-header"><h3 class="card-title">Host Configuration</h3></div>
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Proxmox VE Power, Snapshots &amp; Break-Glass</h3>
+        <div class="card-subtitle mono">{{ host.proxmox_server.name }} &middot; {{ host.proxmox_node }}/vm/{{ host.proxmox_vmid }}</div>
+      </div>
+      <span class="badge badge-warn">PVE API</span>
+    </div>
+    <div class="card-body">
+      <div class="field-label">VM Power Controls</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+        {% for pact, plbl, pcls in [('start', 'Start VM', 'btn-primary'), ('reboot', 'Graceful Reboot', ''), ('shutdown', 'Shutdown', ''), ('stop', 'Force Stop', 'btn-danger')] %}
+        <form method="post" action="/hosts/{{ host.id }}/proxmox/power" data-confirm="Execute Proxmox {{ pact }} on {{ host.hostname }}?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="power_action" value="{{ pact }}" />
+          <button type="submit" class="btn btn-sm {{ pcls }}">{{ plbl }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      <div class="field-label">Manual Snapshot / Rollback</div>
+      <div class="grid-2" style="margin-bottom:16px;">
+        <form method="post" action="/hosts/{{ host.id }}/proxmox/snapshot" style="display:flex;gap:6px;">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="snap_action" value="create" />
+          <input type="text" name="snapname" placeholder="lux-manual-... (optional)" />
+          <button type="submit" class="btn btn-sm">Create</button>
+        </form>
+        <form method="post" action="/hosts/{{ host.id }}/proxmox/snapshot" style="display:flex;gap:6px;" data-confirm="Roll back {{ host.hostname }} to this snapshot?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="snap_action" value="rollback" />
+          <input type="text" name="snapname" placeholder="Snapshot name to rollback..." required />
+          <button type="submit" class="btn btn-danger btn-sm">Rollback</button>
+        </form>
+      </div>
+      <div class="field-label">Out-of-Band Break-Glass (qm guest exec)</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        {% for act, lbl in [('restart_sshd', 'Restart OpenSSH'), ('allow_ssh_fw', 'Allow TCP 22 Firewall'), ('net_info', 'Inspect Network IPs')] %}
+        <form method="post" action="/hosts/{{ host.id }}/breakglass">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <input type="hidden" name="action" value="{{ act }}" />
+          <button type="submit" class="btn btn-sm">{{ lbl }}</button>
+        </form>
+        {% endfor %}
+      </div>
+      <form method="post" action="/hosts/{{ host.id }}/breakglass" style="display:flex;gap:8px;">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="custom" />
+        <input type="text" name="custom_command" placeholder="Emergency command via QEMU Guest Agent..." />
+        <button type="submit" class="btn btn-danger btn-sm">Execute</button>
+      </form>
+      {% if breakglass_output %}
+        <pre class="terminal" style="margin-top:12px;max-height:180px;">{{ breakglass_output }}</pre>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<!-- TAB 6: CONFIGURATION -->
+{% if not host.remote_instance_id %}
+<section id="host-config" class="tab-panel" data-panel-group="host">
+  <div class="card">
+    <div class="card-header"><h3 class="card-title">Host &amp; Asset Lifecycle Configuration</h3></div>
     <form method="post" action="/hosts/{{ host.id }}/edit" class="card-body">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <div class="form-row">
         <div class="field"><label class="field-label">Address</label><input type="text" name="address" value="{{ host.address }}" required /></div>
         <div class="field"><label class="field-label">SSH Port</label><input type="number" name="ssh_port" value="{{ host.ssh_port }}" /></div>
-      </div>
-      <div class="form-row">
         <div class="field">
           <label class="field-label">OS Family</label>
           <select name="os_family">
@@ -397,13 +445,7 @@
         <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
       </div>
     </form>
-    <div style="padding:0 20px 18px;display:flex;justify-content:flex-end;">
-      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm="Delete host {{ host.hostname }}?">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <button type="submit" class="btn btn-danger btn-sm">Delete Host</button>
-      </form>
-    </div>
   </div>
-  {% endif %}
-</div>
+</section>
+{% endif %}
 {% endblock %}

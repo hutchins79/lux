@@ -414,3 +414,34 @@ async def test_hardware_security_drift_probes_alerts_palette_and_rbac(tmp_path: 
                 data={"csrf_token": o_csrf, "username": "sneaky", "role": "admin", "password": "SneakyPass123!"},
             )
         ).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_responsive_display_switcher_and_decluttered_workspaces(tmp_path: Path) -> None:
+    """Covers #32-#34: Display View switcher under Sign out, mobile drawer/bottom nav, and tabbed workspaces."""
+    async with _make_client(tmp_path) as (client, _app):
+        await _login(client)
+
+        dash = await client.get("/")
+        assert dash.status_code == 200
+        # Display View switcher lives directly under Sign out in sidebar footer
+        signout_idx = dash.text.find("Sign out (")
+        switcher_idx = dash.text.find("Display View")
+        assert signout_idx != -1 and switcher_idx > signout_idx
+        for mode in ("auto", "desktop", "tablet", "phone"):
+            assert f'data-set-display="{mode}"' in dash.text
+        assert "mobile-bottom-nav" in dash.text
+        assert "luxOpenDrawer()" in dash.text
+
+        # Decluttered tabbed pages & modals
+        jobs = await client.get("/jobs")
+        assert jobs.status_code == 200
+        assert 'id="new-tpl-modal"' in jobs.text and 'data-tab-target="jobs-vault"' in jobs.text
+
+        nets = await client.get("/networks")
+        assert nets.status_code == 200
+        assert 'data-tab-target="net-agents"' in nets.text and 'data-tab-target="net-proxmox"' in nets.text
+
+        scheds = await client.get("/schedules")
+        assert scheds.status_code == 200
+        assert 'id="new-sched-modal"' in scheds.text

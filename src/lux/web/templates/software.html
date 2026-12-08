@@ -9,23 +9,23 @@
 {% block content %}
 <div class="card">
   <div class="card-header">
-    <form method="get" action="/software" style="display:flex;gap:10px;width:100%;">
-      <input id="fleet-search" type="text" name="q" value="{{ q }}" placeholder="Search installed software across all local & federated hosts (e.g. QuickBooks, Chrome, OpenSSH)..." style="max-width:480px;" />
+    <form method="get" action="/software" class="filter-toolbar">
+      <input id="fleet-search" class="filter-search-input" type="text" name="q" value="{{ q }}" placeholder="Search installed software across all hosts (e.g. QuickBooks, Chrome, OpenSSH)..." style="max-width:480px;" />
       <button type="submit" class="btn btn-primary btn-sm">Search</button>
     </form>
   </div>
   {% if rows %}
   <div class="table-wrap">
-    <table>
+    <table class="responsive-table">
       <thead><tr><th>Software</th><th>Version</th><th>Publisher</th><th>Host</th><th>Instance</th></tr></thead>
       <tbody>
         {% for sw, host in rows %}
         <tr>
-          <td style="font-weight:500;">{{ sw.name }}</td>
-          <td class="mono subtext">{{ sw.version or '—' }}</td>
-          <td class="subtext">{{ sw.publisher or '—' }}</td>
-          <td><a href="/hosts/{{ host.id }}" class="host-link">{{ host.hostname }}</a></td>
-          <td><span class="badge badge-muted">{{ host.remote_instance.name if host.remote_instance else branding.instance_name }}</span></td>
+          <td class="cell-primary" style="font-weight:500;">{{ sw.name }}</td>
+          <td data-label="Version" class="mono subtext">{{ sw.version or '—' }}</td>
+          <td data-label="Publisher" class="subtext">{{ sw.publisher or '—' }}</td>
+          <td data-label="Host"><a href="/hosts/{{ host.id }}" class="host-link">{{ host.hostname }}</a></td>
+          <td data-label="Instance"><span class="badge badge-muted">{{ host.remote_instance.name if host.remote_instance else branding.instance_name }}</span></td>
         </tr>
         {% endfor %}
       </tbody>

@@ -1,8 +1,8 @@
 <!doctype html>
-<html lang="en" data-default-theme="{{ branding.theme_default }}" style="{{ branding.inline_css_vars() }}">
+<html lang="en" data-default-theme="{{ branding.theme_default }}" data-display-mode="auto" data-viewport="desktop" style="{{ branding.inline_css_vars() }}">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>{% block title %}{{ branding.brand_name }}{% endblock %} — {{ branding.brand_name }}</title>
   {% if branding.favicon_url %}
   <link rel="icon" href="{{ branding.favicon_url }}" />
@@ -20,6 +20,14 @@
       var r = (m === "light" || m === "dark") ? m : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
       document.documentElement.setAttribute("data-theme", r);
       document.documentElement.setAttribute("data-theme-mode", m);
+
+      var dm = "auto";
+      try { dm = localStorage.getItem("lux-display-mode") || "auto"; } catch(e) {}
+      if (dm !== "auto" && dm !== "desktop" && dm !== "tablet" && dm !== "phone") dm = "auto";
+      var w = window.innerWidth || 1280;
+      var vp = dm !== "auto" ? dm : (w <= 680 ? "phone" : (w <= 1080 ? "tablet" : "desktop"));
+      document.documentElement.setAttribute("data-display-mode", dm);
+      document.documentElement.setAttribute("data-viewport", vp);
     })();
   </script>
   <link rel="stylesheet" href="/static/lux.css" />
@@ -29,120 +37,204 @@
   <script src="/static/lux.js" defer></script>
 </head>
 <body>
-<div class="app-shell">
-  <aside class="sidebar">
-    <a href="/" class="brand-header">
-      {% if branding.logo_light_url or branding.logo_dark_url %}
-        {% if branding.logo_light_url %}
-          <img src="{{ branding.logo_light_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_dark_url %}logo-light-only{% endif %}" />
-        {% endif %}
-        {% if branding.logo_dark_url %}
-          <img src="{{ branding.logo_dark_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_light_url %}logo-dark-only{% endif %}" />
-        {% endif %}
-      {% else %}
-        <img src="/static/branding/lux-icon-192.png" alt="{{ branding.brand_name }}" style="width:36px;height:36px;border-radius:9px;flex-shrink:0;" />
-        <div>
-          <div class="brand-title">{{ branding.brand_name }}</div>
-          <div class="brand-sub">{{ branding.tagline }}</div>
-        </div>
-      {% endif %}
-    </a>
+<div id="drawer-backdrop" class="drawer-backdrop" onclick="luxCloseDrawer()"></div>
 
-    <div class="nav-section-label">Operations</div>
-    <nav class="nav-list">
-      <a href="/" class="nav-item {% if active_nav == 'fleet' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          Asset Inventory
-        </span>
-      </a>
-      <a href="/jobs" class="nav-item {% if active_nav == 'jobs' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-          Jobs &amp; Vault
-        </span>
-      </a>
-      <a href="/schedules" class="nav-item {% if active_nav == 'schedules' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
-          Schedules
-        </span>
-      </a>
-      <a href="/software" class="nav-item {% if active_nav == 'software' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-          Software Audit
-        </span>
-      </a>
-    </nav>
+<div class="viewport-stage">
+  <!-- Subtle banner only when user explicitly overrides display mode to Phone/Tablet on a desktop screen -->
+  <div id="preview-mode-strip" class="preview-mode-strip">
+    <span id="preview-mode-label">Viewing Phone layout</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="luxSetDisplayMode('auto')">Return to Auto</button>
+  </div>
 
-    <div class="nav-section-label">Infrastructure</div>
-    <nav class="nav-list">
-      <a href="/networks" class="nav-item {% if active_nav == 'networks' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="12" y1="8" x2="5" y2="16"/><line x1="12" y1="8" x2="19" y2="16"/></svg>
-          Networks &amp; Agents
-        </span>
-        {% if discovered_count > 0 %}<span class="nav-badge">{{ discovered_count }}</span>{% endif %}
-      </a>
-      <a href="/settings" class="nav-item {% if active_nav == 'settings' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          Settings
-        </span>
-        {% if pending_approvals_count > 0 %}<span class="nav-badge">{{ pending_approvals_count }}</span>{% endif %}
-      </a>
-    </nav>
-
-    <div class="sidebar-footer">
-      <div class="instance-chip">
-        <span class="dot dot-ok"></span>
-        <span>{{ branding.instance_name }}</span>
-      </div>
-      <form method="post" action="/logout">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <button type="submit" class="btn btn-ghost btn-sm" style="width:100%;">Sign out ({{ username }}{% if user_role %} &middot; {{ user_role }}{% endif %})</button>
-      </form>
-      {% if branding.footer_text %}
-        <div class="powered-by">{{ branding.footer_text }}</div>
-      {% elif not branding.hide_powered_by %}
-        <div class="powered-by">Powered by Lux v{{ version }}</div>
-      {% endif %}
-    </div>
-  </aside>
-
-  <div class="main-wrap">
-    <header class="topbar">
-      <div class="topbar-title">{% block heading %}{{ branding.brand_name }}{% endblock %}</div>
-      <div class="topbar-actions">
-        <button type="button" class="btn btn-sm palette-trigger" onclick="luxOpenPalette()" title="Command Palette (Ctrl+K)">
-          <span>Quick Jump</span>
-          <kbd class="kbd-chip">Ctrl K</kbd>
+  <div class="app-shell">
+    <aside id="app-sidebar" class="sidebar" aria-label="Primary Navigation">
+      <div class="sidebar-top-row">
+        <a href="/" class="brand-header">
+          {% if branding.logo_light_url or branding.logo_dark_url %}
+            {% if branding.logo_light_url %}
+              <img src="{{ branding.logo_light_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_dark_url %}logo-light-only{% endif %}" />
+            {% endif %}
+            {% if branding.logo_dark_url %}
+              <img src="{{ branding.logo_dark_url }}" alt="{{ branding.brand_name }}" class="brand-logo-img {% if branding.logo_light_url %}logo-dark-only{% endif %}" />
+            {% endif %}
+          {% else %}
+            <img src="/static/branding/lux-icon-192.png" alt="{{ branding.brand_name }}" class="brand-icon-img" />
+            <div class="brand-text">
+              <div class="brand-title">{{ branding.brand_name }}</div>
+              <div class="brand-sub">{{ branding.tagline }}</div>
+            </div>
+          {% endif %}
+        </a>
+        <button type="button" class="btn btn-ghost btn-icon drawer-close-btn" onclick="luxCloseDrawer()" aria-label="Close navigation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
-        {% block topbar_actions %}{% endblock %}
-        <div class="theme-toggle" title="Theme">
-          <button type="button" class="theme-btn" data-set-theme="light" onclick="luxSetTheme('light')">Light</button>
-          <button type="button" class="theme-btn" data-set-theme="dark" onclick="luxSetTheme('dark')">Dark</button>
-          <button type="button" class="theme-btn" data-set-theme="system" onclick="luxSetTheme('system')">Auto</button>
-        </div>
       </div>
-    </header>
 
-    <main class="content">
-      {% if flash_ok %}
-        <div class="flash flash-ok">{{ flash_ok }}</div>
-      {% endif %}
-      {% if flash_err %}
-        <div class="flash flash-err">{{ flash_err }}</div>
-      {% endif %}
-      {% block content %}{% endblock %}
-    </main>
+      <div class="nav-scroll">
+        <div class="nav-section-label">Operations</div>
+        <nav class="nav-list">
+          <a href="/" class="nav-item {% if active_nav == 'fleet' %}active{% endif %}">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+              Asset Inventory
+            </span>
+          </a>
+          <a href="/jobs" class="nav-item {% if active_nav == 'jobs' %}active{% endif %}">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              Jobs &amp; Vault
+            </span>
+          </a>
+          <a href="/schedules" class="nav-item {% if active_nav == 'schedules' %}active{% endif %}">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+              Schedules
+            </span>
+          </a>
+          <a href="/software" class="nav-item {% if active_nav == 'software' %}active{% endif %}">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+              Software Audit
+            </span>
+          </a>
+        </nav>
+
+        <div class="nav-section-label">Infrastructure</div>
+        <nav class="nav-list">
+          <a href="/networks" class="nav-item {% if active_nav == 'networks' %}active{% endif %}">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="12" y1="8" x2="5" y2="16"/><line x1="12" y1="8" x2="19" y2="16"/></svg>
+              Networks &amp; Agents
+            </span>
+            {% if discovered_count > 0 %}<span class="nav-badge">{{ discovered_count }}</span>{% endif %}
+          </a>
+          <a href="/settings" class="nav-item {% if active_nav == 'settings' %}active{% endif %}">
+            <span class="nav-left">
+              <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              Settings
+            </span>
+            {% if pending_approvals_count > 0 %}<span class="nav-badge">{{ pending_approvals_count }}</span>{% endif %}
+          </a>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="instance-chip">
+          <span class="dot dot-ok"></span>
+          <span class="truncate">{{ branding.instance_name }}</span>
+        </div>
+
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <button type="submit" class="btn btn-ghost btn-sm signout-btn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>Sign out ({{ username }}{% if user_role %} &middot; {{ user_role }}{% endif %})</span>
+          </button>
+        </form>
+
+        <!-- Display View Switcher (Auto / Desktop / Tablet / Phone) -->
+        <div class="sidebar-control-group">
+          <span class="sidebar-control-label">Display View</span>
+          <div class="seg-control" role="group" aria-label="Display version">
+            <button type="button" class="seg-btn" data-set-display="auto" onclick="luxSetDisplayMode('auto')" title="Auto-detect screen size">Auto</button>
+            <button type="button" class="seg-btn" data-set-display="desktop" onclick="luxSetDisplayMode('desktop')" title="Desktop view">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </button>
+            <button type="button" class="seg-btn" data-set-display="tablet" onclick="luxSetDisplayMode('tablet')" title="Tablet view">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </button>
+            <button type="button" class="seg-btn" data-set-display="phone" onclick="luxSetDisplayMode('phone')" title="Phone view">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Theme Switcher (Light / Dark / Auto) -->
+        <div class="sidebar-control-group">
+          <span class="sidebar-control-label">Theme</span>
+          <div class="seg-control" role="group" aria-label="Theme mode">
+            <button type="button" class="seg-btn" data-set-theme="light" onclick="luxSetTheme('light')">Light</button>
+            <button type="button" class="seg-btn" data-set-theme="dark" onclick="luxSetTheme('dark')">Dark</button>
+            <button type="button" class="seg-btn" data-set-theme="system" onclick="luxSetTheme('system')">Auto</button>
+          </div>
+        </div>
+
+        {% if branding.footer_text %}
+          <div class="powered-by">{{ branding.footer_text }}</div>
+        {% elif not branding.hide_powered_by %}
+          <div class="powered-by">Powered by Lux v{{ version }}</div>
+        {% endif %}
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="btn btn-ghost btn-icon drawer-open-btn" onclick="luxOpenDrawer()" aria-label="Open menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="topbar-title">{% block heading %}{{ branding.brand_name }}{% endblock %}</div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-sm palette-trigger" onclick="luxOpenPalette()" title="Command Palette (Ctrl+K)" aria-label="Quick Jump">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span class="palette-label">Search</span>
+            <kbd class="kbd-chip">Ctrl K</kbd>
+          </button>
+          {% block topbar_actions %}{% endblock %}
+        </div>
+      </header>
+
+      <main class="content">
+        {% if flash_ok %}
+          <div class="flash flash-ok" role="status">
+            <span>{{ flash_ok }}</span>
+            <button type="button" class="flash-close" onclick="this.parentElement.remove()" aria-label="Dismiss">&times;</button>
+          </div>
+        {% endif %}
+        {% if flash_err %}
+          <div class="flash flash-err" role="alert">
+            <span>{{ flash_err }}</span>
+            <button type="button" class="flash-close" onclick="this.parentElement.remove()" aria-label="Dismiss">&times;</button>
+          </div>
+        {% endif %}
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+
+    <!-- Phone Bottom Navigation Bar (shown in Phone viewport) -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
+      <a href="/" class="mnav-item {% if active_nav == 'fleet' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Assets</span>
+      </a>
+      <a href="/jobs" class="mnav-item {% if active_nav == 'jobs' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        <span>Jobs</span>
+      </a>
+      <a href="/networks" class="mnav-item {% if active_nav == 'networks' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="19" r="3"/><circle cx="19" cy="19" r="3"/><line x1="12" y1="8" x2="5" y2="16"/><line x1="12" y1="8" x2="19" y2="16"/></svg>
+        <span>Network</span>
+        {% if discovered_count > 0 %}<span class="mnav-dot"></span>{% endif %}
+      </a>
+      <a href="/schedules" class="mnav-item {% if active_nav == 'schedules' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        <span>Schedule</span>
+      </a>
+      <a href="/settings" class="mnav-item {% if active_nav == 'settings' %}active{% endif %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Settings</span>
+        {% if pending_approvals_count > 0 %}<span class="mnav-dot"></span>{% endif %}
+      </a>
+    </nav>
   </div>
 </div>
 
 <!-- Global Ctrl+K Command Palette -->
 <dialog id="lux-palette" class="modal palette-modal">
   <div class="palette-head">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-muted);flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
     <input id="lux-palette-input" type="text" placeholder="Jump to host, software, template, run, or setting..." autocomplete="off" />
     <kbd class="kbd-chip">ESC</kbd>
   </div>
