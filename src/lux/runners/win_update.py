@@ -102,6 +102,9 @@ try {{
     if ($rebootPending -and {reboot_flag}) {{
         Write-LuxLog 'Reboot policy=if_required; scheduling controlled restart in 15s...'
         shutdown.exe /r /t 15 /c "Lux scheduled maintenance reboot"
+        Write-LuxLog 'LUX_REBOOT_INITIATED=true'
+    }} else {{
+        Write-LuxLog 'LUX_REBOOT_INITIATED=false'
     }}
     Set-Content -Path $doneFile -Value '0' -Encoding ascii
 }} catch {{

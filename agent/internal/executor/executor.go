@@ -51,7 +51,7 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 		for {
 			line, readErr := br.ReadString('\n')
 			if len(line) > 0 {
-				if strings.Contains(strings.ToLower(line), "lux_reboot_required=true") {
+				if strings.Contains(strings.ToLower(line), "lux_reboot_initiated=true") {
 					rebooted.Store(true)
 				}
 				cb(name, line)

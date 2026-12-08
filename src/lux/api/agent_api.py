@@ -181,22 +181,32 @@ async def agent_checkin(
 @router.get("/stream")
 async def agent_event_stream(
     request: Request,
-    host: Host = Depends(_authenticate_agent),
-    session: AsyncSession = Depends(_get_session),
+    authorization: str | None = Header(default=None),
 ) -> StreamingResponse:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing agent Bearer token.")
+    raw = authorization.removeprefix("Bearer ").strip()
+    token_h = hash_token(raw)
     rt = get_runtime(request)
-    host.agent_online = True
-    host.last_seen_at = datetime.now(UTC)
-    await session.commit()
+
+    # Authenticate and mark online in a short-lived DB session so we never pin a SQLite connection during SSE.
+    async with rt.session_factory() as session:
+        host = (await session.execute(select(Host).where(Host.agent_token_hash == token_h))).scalar_one_or_none()
+        if not host:
+            raise HTTPException(status_code=401, detail="Invalid agent token.")
+        host.agent_online = True
+        host.last_seen_at = datetime.now(UTC)
+        host_id = host.id
+        await session.commit()
 
     async def _gen():
         try:
-            async for chunk in rt.agent_gateway.stream_events(host.id):
+            async for chunk in rt.agent_gateway.stream_events(host_id):
                 yield chunk
         finally:
-            if not rt.agent_gateway.is_connected(host.id):
+            if not rt.agent_gateway.is_connected(host_id):
                 async with rt.session_factory() as s:
-                    h = await s.get(Host, host.id)
+                    h = await s.get(Host, host_id)
                     if h:
                         h.agent_online = False
                         await s.commit()

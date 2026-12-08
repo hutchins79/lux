@@ -64,9 +64,11 @@ func Load(path string) (*AgentConfig, error) {
 }
 
 func Save(path string, cfg *AgentConfig) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	hardenConfigDir(dir)
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err

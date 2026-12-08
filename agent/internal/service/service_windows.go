@@ -6,22 +6,24 @@ import (
 	"context"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
 
 const (
-	serviceWin32OwnProcess  = 0x00000010
-	serviceStopped          = 0x00000001
-	serviceStartPending     = 0x00000002
-	serviceStopPending      = 0x00000003
-	serviceRunning          = 0x00000004
-	serviceAcceptStop       = 0x00000001
-	serviceAcceptShutdown   = 0x00000004
-	serviceControlStop      = 0x00000001
+	serviceWin32OwnProcess    = 0x00000010
+	serviceStopped            = 0x00000001
+	serviceStartPending       = 0x00000002
+	serviceStopPending        = 0x00000003
+	serviceRunning            = 0x00000004
+	serviceAcceptStop         = 0x00000001
+	serviceAcceptShutdown     = 0x00000004
+	serviceControlStop        = 0x00000001
 	serviceControlInterrogate = 0x00000004
-	serviceControlShutdown  = 0x00000005
-	errFailedSvcConnect     = 1063
+	serviceControlShutdown    = 0x00000005
+	errCallNotImplemented     = 120
+	errFailedSvcConnect       = 1063
 )
 
 type serviceTableEntry struct {
@@ -71,17 +73,26 @@ func Run(serviceName string, runner func(context.Context)) error {
 
 	svcMain := syscall.NewCallback(func(argc uint32, argv uintptr) uintptr {
 		ctx, cancel := context.WithCancel(context.Background())
-		var statusHandle uintptr
+		defer cancel()
+		var statusHandle atomic.Uintptr
 
 		ctrlHandler := syscall.NewCallback(func(ctrl, eventType, eventData, contextPtr uintptr) uintptr {
+			h := statusHandle.Load()
 			switch uint32(ctrl) {
 			case serviceControlStop, serviceControlShutdown:
-				setStatus(statusHandle, serviceStopPending, 0)
+				if h != 0 {
+					setStatus(h, serviceStopPending, 0)
+				}
 				cancel()
+				return 0
 			case serviceControlInterrogate:
-				setStatus(statusHandle, serviceRunning, serviceAcceptStop|serviceAcceptShutdown)
+				if h != 0 {
+					setStatus(h, serviceRunning, serviceAcceptStop|serviceAcceptShutdown)
+				}
+				return 0
+			default:
+				return errCallNotImplemented
 			}
-			return 0
 		})
 
 		h, _, _ := procRegisterServiceCtrlHdlW.Call(
@@ -89,16 +100,15 @@ func Run(serviceName string, runner func(context.Context)) error {
 			ctrlHandler,
 			0,
 		)
-		statusHandle = h
-		if statusHandle == 0 {
-			cancel()
+		if h == 0 {
 			return 0
 		}
+		statusHandle.Store(h)
 
-		setStatus(statusHandle, serviceStartPending, 0)
-		setStatus(statusHandle, serviceRunning, serviceAcceptStop|serviceAcceptShutdown)
+		setStatus(h, serviceStartPending, 0)
+		setStatus(h, serviceRunning, serviceAcceptStop|serviceAcceptShutdown)
 		activeRunner(ctx)
-		setStatus(statusHandle, serviceStopped, 0)
+		setStatus(h, serviceStopped, 0)
 		return 0
 	})
 

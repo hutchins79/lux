@@ -39,6 +39,7 @@ _ADDITIVE_COLUMNS: list[tuple[str, str, str]] = [
     ("alert_channels", "quiet_hours_start", "VARCHAR(8) DEFAULT ''"),
     ("alert_channels", "quiet_hours_end", "VARCHAR(8) DEFAULT ''"),
     ("alert_channels", "quiet_hours_tz", "VARCHAR(64) DEFAULT 'UTC'"),
+    ("users", "session_version", "INTEGER DEFAULT 1"),
 ]
 
 

@@ -1,0 +1,371 @@
+"""Regression tests covering all Audit v2 fixes (#38-#44)."""
+
+from __future__ import annotations
+
+import re
+from contextlib import asynccontextmanager
+from html.parser import HTMLParser
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from lux.cli import _reset_password
+from lux.config import Settings
+from lux.db.models import AppSetting, Host, JobTemplate, RemoteInstance, User
+from lux.main import create_app
+from lux.notifications.dispatcher import send_ntfy
+from lux.runners.linux_update import build_linux_update_script
+from lux.runners.win_update import build_windows_update_script
+from lux.security.auth import OneTimeSecretStore
+from lux.security.vault import generate_master_key
+from lux.transport.federation import ingest_remote_snapshot
+from lux.transport.proxmox import validate_proxmox_node, validate_proxmox_snapname
+from lux.web.deps import sanitize_outbound_url
+
+
+def _extract_csrf(html: str) -> str:
+    m = re.search(r'name="csrf_token"\s+value="([^"]+)"', html)
+    assert m, "CSRF token not found in HTML"
+    return m.group(1)
+
+
+class _NestedFormDetector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.depth = 0
+        self.max_depth = 0
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag.lower() == "form":
+            self.depth += 1
+            self.max_depth = max(self.max_depth, self.depth)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "form":
+            self.depth = max(0, self.depth - 1)
+
+
+@asynccontextmanager
+async def _make_client(tmp_path: Path, **extra_settings):
+    public_url = extra_settings.pop("public_url", "http://testserver")
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        vault_dir=tmp_path / "data" / "vault",
+        branding_dir=tmp_path / "data" / "branding",
+        downloads_dir=tmp_path / "downloads",
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'lux.db').as_posix()}",
+        master_key=generate_master_key(),
+        admin_password="TestPassword123!",
+        scheduler_enabled=False,
+        public_url=public_url,
+        **extra_settings,
+    )
+    app = create_app(cfg)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver", follow_redirects=False) as client:
+            yield client, app
+
+
+async def _login(client: httpx.AsyncClient, username: str = "admin", password: str = "TestPassword123!") -> httpx.Response:
+    r = await client.post("/login", data={"username": username, "password": password})
+    return r
+
+
+@pytest.mark.asyncio
+async def test_fleet_html_no_nested_forms_and_css_cascade(tmp_path: Path) -> None:
+    """#38: Verify zero nested <form> tags on '/' and correct Desktop Mobile Preview CSS cascade."""
+    async with _make_client(tmp_path) as (client, _app):
+        r = await _login(client)
+        assert r.status_code == 303
+        dash = await client.get("/")
+        assert dash.status_code == 200
+        csrf = _extract_csrf(dash.text)
+
+        # Add a host so per-row Scan/Patch forms are also rendered
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "web-01", "address": "192.0.2.15", "os_family": "linux"},
+        )
+        dash2 = await client.get("/")
+        assert dash2.status_code == 200
+        detector = _NestedFormDetector()
+        detector.feed(dash2.text)
+        assert detector.max_depth == 1, f"Nested <form> detected on '/': max_depth={detector.max_depth}"
+        assert detector.depth == 0, "Unclosed <form> detected on '/'"
+
+        # Verify Desktop Mobile Preview rules appear AFTER data-viewport="mobile" and use overflow: clip
+        css = (await client.get("/static/lux.css")).text
+        vp_idx = css.find(':root[data-viewport="mobile"] .sidebar')
+        preview_idx = css.find('@media (min-width: 960px)')
+        assert vp_idx != -1 and preview_idx > vp_idx
+        assert "overflow: clip;" in css[preview_idx:]
+
+
+@pytest.mark.asyncio
+async def test_session_revocation_rbac_and_sso_roles(tmp_path: Path) -> None:
+    """#39 & #40: Verify live session_version revocation, GET /settings & /preview RBAC, and SSO role lookup."""
+    async with _make_client(tmp_path) as (client, app):
+        assert (await _login(client)).status_code == 303
+        csrf = _extract_csrf((await client.get("/settings?tab=users")).text)
+
+        # Create viewer and operator accounts
+        await client.post(
+            "/settings/users/create",
+            data={"csrf_token": csrf, "username": "bob", "role": "operator", "password": "BobPassword123!"},
+        )
+        await client.post(
+            "/settings/users/create",
+            data={"csrf_token": csrf, "username": "alice", "role": "viewer", "password": "AlicePassword123!"},
+        )
+
+        rt = app.state.runtime
+        async with rt.session_factory() as session:
+            bob = (await session.execute(select(User).where(User.username == "bob"))).scalar_one()
+            tpl = (await session.execute(select(JobTemplate).limit(1))).scalar_one()
+            bob_id, tpl_id = bob.id, tpl.id
+
+        # Separate client session for Bob (operator)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver", follow_redirects=False) as bob_cli:
+            assert (await _login(bob_cli, "bob", "BobPassword123!")).status_code == 303
+            bob_dash = await bob_cli.get("/")
+            assert bob_dash.status_code == 200
+            assert 'href="/settings"' not in bob_dash.text
+            bob_csrf = _extract_csrf(bob_dash.text)
+            # #40: Operator cannot open GET /settings, CAN preview template
+            assert (await bob_cli.get("/settings")).status_code == 403
+            assert (await bob_cli.post(f"/jobs/templates/{tpl_id}/preview", data={"csrf_token": bob_csrf})).status_code == 200
+            pal = await bob_cli.get("/search/palette")
+            assert all(item["group"] != "Settings" for item in pal.json()["items"])
+
+            # #39: Admin disables Bob -> Bob's existing cookie is immediately revoked!
+            r_dis = await client.post(
+                f"/settings/users/{bob_id}/update",
+                data={"csrf_token": csrf, "role": "operator", "is_active": ""},
+            )
+            assert r_dis.status_code == 303
+            revoked = await bob_cli.get("/")
+            assert revoked.status_code == 303 and revoked.headers["location"] == "/login"
+
+        # Separate client session for Alice (viewer) -> blocked from GET /settings AND template preview
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver", follow_redirects=False) as alice_cli:
+            assert (await _login(alice_cli, "alice", "AlicePassword123!")).status_code == 303
+            alice_csrf = _extract_csrf((await alice_cli.get("/")).text)
+            assert (await alice_cli.get("/settings")).status_code == 403
+            assert (await alice_cli.post(f"/jobs/templates/{tpl_id}/preview", data={"csrf_token": alice_csrf})).status_code == 403
+
+    # #39: Reverse-proxy SSO must NOT unconditionally grant admin to unknown or viewer users
+    async with _make_client(tmp_path / "sso", trusted_auth_header="X-Remote-User", public_url="https://lux.example.com") as (
+        sso_client,
+        _sso_app,
+    ):
+        # Unknown SSO user gets viewer role (200 on /, 403 on /settings)
+        r_unk_dash = await sso_client.get("/", headers={"X-Remote-User": "unknown-sso"})
+        assert r_unk_dash.status_code == 200
+        r_unk_set = await sso_client.get("/settings", headers={"X-Remote-User": "unknown-sso"})
+        assert r_unk_set.status_code == 403
+        # Known admin SSO user gets 200 on /settings
+        r_adm_set = await sso_client.get("/settings", headers={"X-Remote-User": "admin"})
+        assert r_adm_set.status_code == 200
+
+        # HTTPS public_url sets Secure flag on lux_session cookie
+        r_login = await _login(sso_client)
+        assert r_login.status_code == 303
+        assert "secure" in r_login.headers.get("set-cookie", "").lower()
+
+
+def test_security_validators_and_one_time_secret_owner() -> None:
+    """#40 & #41: Verify OneTimeSecretStore owner binding, Proxmox validators, and outbound URL hardening."""
+    store = OneTimeSecretStore()
+    k = store.put({"token": "secret123"}, owner="admin")
+    assert store.pop(k, owner="other-user") is None
+    assert store.pop(k, owner="admin") == {"token": "secret123"}
+    assert store.pop(k, owner="admin") is None
+
+    assert validate_proxmox_node("pve-01") == "pve-01"
+    for bad_node in ("../access", "pve/1", "-bad", "node with spaces"):
+        with pytest.raises(ValueError):
+            validate_proxmox_node(bad_node)
+
+    assert validate_proxmox_snapname("lux-snap_1") == "lux-snap_1"
+    with pytest.raises(ValueError):
+        validate_proxmox_snapname("../evil")
+
+    assert sanitize_outbound_url("https://hooks.example.com/notify/") == "https://hooks.example.com/notify"
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data",
+        "javascript:alert(1)",
+        "https://example.com\r\nX-Injected: 1",
+    ):
+        with pytest.raises(ValueError):
+            sanitize_outbound_url(bad_url)
+
+
+@pytest.mark.asyncio
+async def test_service_restart_and_proxmox_node_rejected_in_routes(tmp_path: Path) -> None:
+    """#41: Leading-dash service name and traversal proxmox_node rejected by HTTP routes."""
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        csrf = _extract_csrf((await client.get("/")).text)
+
+        # Reject traversal proxmox_node
+        r_bad_pve = await client.post(
+            "/hosts/add",
+            data={
+                "csrf_token": csrf,
+                "hostname": "pve-bad",
+                "address": "192.0.2.55",
+                "proxmox_node": "../access/users",
+            },
+        )
+        assert r_bad_pve.status_code == 303
+        assert "err=" in r_bad_pve.headers["location"]
+
+        # Add valid host, reject leading-dash service restart
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "lnx-svc", "address": "192.0.2.56", "os_family": "linux"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            h = (await session.execute(select(Host).where(Host.hostname == "lnx-svc"))).scalar_one()
+            hid = h.id
+
+        r_bad_svc = await client.post(
+            f"/hosts/{hid}/service/restart",
+            data={"csrf_token": csrf, "service_name": "--help"},
+        )
+        assert r_bad_svc.status_code == 303
+        assert "Invalid+service+name" in r_bad_svc.headers["location"]
+
+
+@pytest.mark.asyncio
+async def test_cli_reset_password_updates_user_and_revokes_session(tmp_path: Path, monkeypatch) -> None:
+    """#42: lux reset-password updates users table and invalidates previous admin cookies."""
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'lux.db').as_posix()}"
+    monkeypatch.setenv("LUX_DATABASE_URL", db_url)
+    monkeypatch.setenv("LUX_DATA_DIR", str(tmp_path / "data"))
+    from lux.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        async with _make_client(tmp_path) as (client, _app):
+            assert (await _login(client, "admin", "TestPassword123!")).status_code == 303
+            assert (await client.get("/")).status_code == 200
+
+            await _reset_password("BrandNewPass456!")
+
+            # Old cookie must be immediately rejected due to session_version bump
+            assert (await client.get("/")).status_code == 303
+            # Old password rejected, new password succeeds
+            assert "err=" in (await _login(client, "admin", "TestPassword123!")).headers["location"]
+            r_new = await _login(client, "admin", "BrandNewPass456!")
+            assert r_new.status_code == 303 and r_new.headers["location"] == "/"
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_ntfy_unicode_title_and_digest_cron_anchor(tmp_path: Path) -> None:
+    """#43: send_ntfy handles Unicode em-dash titles via JSON, and digest cron validates & anchors first run."""
+    captured: dict = {}
+
+    class _FakeResp:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+    async def _fake_post(self, url, **kwargs):
+        captured["url"] = url
+        captured["json"] = kwargs.get("json")
+        captured["headers"] = kwargs.get("headers")
+        return _FakeResp()
+
+    with patch.object(httpx.AsyncClient, "post", new=_fake_post):
+        await send_ntfy("https://ntfy.sh", "lux-ops", "Fleet Health Digest (HQ) — 100% Compliant", "All OK", token="tk_123")
+
+    assert captured["url"] == "https://ntfy.sh"
+    assert captured["json"]["topic"] == "lux-ops"
+    assert "—" in captured["json"]["title"]
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        csrf = _extract_csrf((await client.get("/settings?tab=alerts")).text)
+
+        # Invalid digest cron rejected
+        r_bad = await client.post(
+            "/settings/alerts/digest",
+            data={"csrf_token": csrf, "digest_enabled": "1", "digest_cron": "not a cron"},
+        )
+        assert r_bad.status_code == 303 and "err=" in r_bad.headers["location"]
+
+        # Valid digest cron saved; first scheduler check anchors baseline instead of firing immediately
+        r_ok = await client.post(
+            "/settings/alerts/digest",
+            data={"csrf_token": csrf, "digest_enabled": "1", "digest_cron": "0 8 * * 1"},
+        )
+        assert r_ok.status_code == 303 and "ok=" in r_ok.headers["location"]
+        fired = await app.state.runtime.scheduler.check_fleet_digest()
+        assert fired is False
+        async with app.state.runtime.session_factory() as session:
+            anchor = await session.get(AppSetting, "digest_last_sent_at")
+            assert anchor is not None and anchor.value
+
+
+@pytest.mark.asyncio
+async def test_federation_recreated_host_and_reboot_marker_and_heartbeat(tmp_path: Path) -> None:
+    """#44: Recreated remote host ingests cleanly, reboot marker requires initiation, stale agent_online cleared."""
+    # Reboot initiation marker distinct from reboot required
+    lnx_no = build_linux_update_script(reboot_policy="never")
+    assert "LUX_REBOOT_INITIATED=false" in lnx_no
+    win_no = build_windows_update_script("r1", use_trampoline=False, reboot_policy="never")
+    assert "LUX_REBOOT_INITIATED=true" in win_no and "LUX_REBOOT_INITIATED=false" in win_no
+
+    async with _make_client(tmp_path) as (_client, app):
+        rt = app.state.runtime
+        async with rt.session_factory() as session:
+            inst = RemoteInstance(name="Branch", slug="branch", mode="spoke_relay", status="online")
+            session.add(inst)
+            await session.commit()
+
+            # First sync with remote_host_id='old-1'
+            cnt1 = await ingest_remote_snapshot(
+                session,
+                inst,
+                {"version": "0.2.0", "hosts": [{"remote_host_id": "old-1", "hostname": "branch-srv", "address": "198.51.100.10"}]},
+            )
+            assert cnt1 == 1
+
+            # Second sync: host deleted & recreated on remote site with SAME hostname but new remote_host_id='new-2'
+            cnt2 = await ingest_remote_snapshot(
+                session,
+                inst,
+                {"version": "0.2.0", "hosts": [{"remote_host_id": "new-2", "hostname": "branch-srv", "address": "198.51.100.10"}]},
+            )
+            assert cnt2 == 1
+
+            # Stale agent_online host with no live gateway stream gets marked offline by heartbeat check
+            h = Host(
+                hostname="ghost-agent",
+                address="198.51.100.99",
+                transport_mode="agent",
+                agent_online=True,
+                status="active",
+            )
+            session.add(h)
+            await session.commit()
+            hid = h.id
+
+        with patch("lux.scheduler.cron._tcp_probe", new=AsyncMock(return_value=False)):
+            await rt.scheduler.check_host_heartbeats()
+            await rt.scheduler.check_host_heartbeats()
+
+        async with rt.session_factory() as session:
+            refreshed = await session.get(Host, hid)
+            assert refreshed is not None
+            assert refreshed.agent_online is False
+            assert refreshed.status == "offline"

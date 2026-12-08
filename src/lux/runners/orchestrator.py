@@ -541,7 +541,7 @@ class JobOrchestrator:
 
                     agent_rebooted = False
                     if transport == "federation":
-                        exit_code = await self._run_via_federation(session, host, job_type, config, _append_out)
+                        exit_code = await self._run_via_federation(session, host, job_type, config, _append_out, _append_err)
                     elif transport == "agent":
                         res.credential_used = f"lux-agent ({host.agent_version or 'enrolled'})"
                         exit_code, agent_rebooted = await self._run_via_agent(
@@ -556,7 +556,7 @@ class JobOrchestrator:
                     res.stdout_log = full_out
                     res.stderr_log = "".join(stderr_buf)
                     res.exit_code = exit_code
-                    res.rebooted = agent_rebooted or ("lux_reboot_required=true" in full_out.lower())
+                    res.rebooted = agent_rebooted or ("lux_reboot_initiated=true" in full_out.lower())
 
                     # Post-reboot verification wait loop & automatic inventory re-scan (#27)
                     if (
@@ -666,6 +666,7 @@ class JobOrchestrator:
         job_type: str,
         config: dict[str, Any],
         log_out,
+        log_err,
     ) -> int:
         inst = await session.get(RemoteInstance, host.remote_instance_id)
         if not inst or not host.remote_host_id:
@@ -686,30 +687,40 @@ class JobOrchestrator:
         if not remote_run_id:
             return 0
 
-        # Poll remote run until completion and proxy logs back into Hub console (#20)
-        seen_len = 0
+        # Poll remote run until completion and proxy stdout/stderr logs back into Hub console (#20)
+        seen_out_len = 0
+        seen_err_len = 0
+        poll_errors = 0
         deadline = asyncio.get_running_loop().time() + int(config.get("timeout", 900))
         while asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(2.0)
             try:
                 rinfo = await fetch_remote_run(self._vault, inst, remote_run_id)
+                poll_errors = 0
             except Exception as exc:
-                await log_out(f"[federation] Warning polling remote run: {exc}\n")
-                return 0
+                poll_errors += 1
+                await log_err(f"[federation] Error polling remote run (attempt {poll_errors}/3): {exc}\n")
+                if poll_errors >= 3:
+                    return 1
+                continue
             results = rinfo.get("results") or []
             if results:
                 out_text = str(results[0].get("stdout_log") or "")
-                if len(out_text) > seen_len:
-                    await log_out(out_text[seen_len:])
-                    seen_len = len(out_text)
+                if len(out_text) > seen_out_len:
+                    await log_out(out_text[seen_out_len:])
+                    seen_out_len = len(out_text)
+                err_text = str(results[0].get("stderr_log") or "")
+                if len(err_text) > seen_err_len:
+                    await log_err(err_text[seen_err_len:])
+                    seen_err_len = len(err_text)
             st = str(rinfo.get("status") or "")
             if st in ("succeeded", "failed", "partial", "cancelled"):
                 await log_out(f"[federation] Remote run finished: {st}\n")
                 if results and results[0].get("exit_code") is not None:
                     return int(results[0]["exit_code"])
                 return 0 if st == "succeeded" else 1
-        await log_out("[federation] Timed out waiting for remote run status.\n")
-        return 0
+        await log_err("[federation] Timed out waiting for remote run status.\n")
+        return 124
 
     async def _post_reboot_verify(
         self,
@@ -722,33 +733,45 @@ class JobOrchestrator:
         log_out,
         log_err,
     ) -> None:
-        """Wait for a rebooted host to come back online and trigger an automatic verification scan."""
+        """Wait for a rebooted host to go down, come back online, and trigger an automatic verification scan."""
         wait_timeout = int(config.get("reboot_wait_timeout", 300))
-        initial_delay = int(config.get("reboot_initial_delay", 20))
-        await log_out(f"[reboot-verify] Host rebooted; waiting {initial_delay}s before polling reconnect (max {wait_timeout}s)...\n")
+        default_delay = 70 if host.os_family == "linux" else 20
+        initial_delay = int(config.get("reboot_initial_delay", default_delay))
+        await log_out(
+            f"[reboot-verify] Host reboot initiated; waiting {initial_delay}s for shutdown before polling reconnect (max {wait_timeout}s)...\n"
+        )
         await asyncio.sleep(max(0, initial_delay))
+
+        async def _probe_up() -> bool:
+            if transport == "agent":
+                return self._agent_gateway.is_connected(host.id)
+            try:
+                _, writer = await asyncio.wait_for(
+                    asyncio.open_connection(host.address, host.ssh_port or 22), timeout=3.0
+                )
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                return True
+            except Exception:
+                return False
+
+        # Observe host going offline (up to 45s) if shutdown is still in progress so we don't scan pre-reboot.
+        down_deadline = asyncio.get_running_loop().time() + 45
+        while asyncio.get_running_loop().time() < down_deadline:
+            if not await _probe_up():
+                await log_out("[reboot-verify] Confirmed host disconnected for reboot; waiting for return...\n")
+                break
+            await asyncio.sleep(3.0)
 
         deadline = asyncio.get_running_loop().time() + wait_timeout
         came_back = False
         while asyncio.get_running_loop().time() < deadline:
-            if transport == "agent":
-                if self._agent_gateway.is_connected(host.id):
-                    came_back = True
-                    break
-            else:
-                try:
-                    _, writer = await asyncio.wait_for(
-                        asyncio.open_connection(host.address, host.ssh_port or 22), timeout=3.0
-                    )
-                    writer.close()
-                    try:
-                        await writer.wait_closed()
-                    except Exception:
-                        pass
-                    came_back = True
-                    break
-                except Exception:
-                    pass
+            if await _probe_up():
+                came_back = True
+                break
             await asyncio.sleep(5.0)
 
         if not came_back:
@@ -1234,6 +1257,7 @@ class JobOrchestrator:
                 await session.commit()
                 await log_out(f"[probe:{probe.slug}] {badge} ({status})\n")
             except Exception as exc:
+                await session.rollback()
                 await log_out(f"[probe:{probe.slug}] warning: {exc}\n")
 
     async def _finalize_run(self, run_id: str) -> None:

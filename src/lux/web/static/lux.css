@@ -1,6 +1,6 @@
 /* ==========================================================================
    Lux — Flagship Air-Gapped Design System
-   Desktop · Tablet · Phone Adaptive Shell | Light & Dark | Zero CDN
+   Desktop · Mobile Adaptive Shell | Light & Dark | Zero CDN
    ========================================================================== */
 
 :root {
@@ -25,7 +25,6 @@
   /* Brand Accent (overridden inline by BrandingConfig) */
   --accent: #f59e0b;
   --accent-hover: #d97706;
-  --accent-dark: #fbbf24;
   --accent-fg: #09090b;
   --accent-rgb: 245, 158, 11;
 
@@ -108,34 +107,6 @@ code, pre, .mono { font-family: var(--font-mono); }
   color: var(--text-secondary);
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border-subtle);
-}
-
-@media (min-width: 960px) {
-  :root[data-display-mode="mobile"] body {
-    background: var(--bg-stage);
-  }
-  :root[data-display-mode="mobile"] .preview-mode-strip {
-    display: flex;
-  }
-  :root[data-display-mode="mobile"] .app-shell {
-    max-width: 430px;
-    margin: 18px auto 32px;
-    min-height: calc(100vh - 90px);
-    border-radius: 26px;
-    border: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-lg);
-    overflow: hidden;
-    position: relative;
-    background: var(--bg-canvas);
-  }
-  :root[data-display-mode="mobile"] .mobile-bottom-nav {
-    position: sticky;
-    bottom: 0;
-  }
-  :root[data-display-mode="mobile"] .sidebar {
-    position: absolute;
-    height: 100%;
-  }
 }
 
 /* ---- App Shell (Desktop Default) ---- */
@@ -1047,7 +1018,8 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
 /* Bottom Navigation Bar on Mobile */
 :root[data-viewport="mobile"] .mobile-bottom-nav {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   position: fixed;
   left: 0;
   right: 0;
@@ -1132,6 +1104,8 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
 }
 :root[data-viewport="mobile"] table.responsive-table td.cell-actions {
   justify-content: flex-end;
+  flex-wrap: wrap;
+  white-space: normal !important;
   padding-top: 8px;
   gap: 6px;
 }
@@ -1202,4 +1176,43 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
   transform: rotate(90deg);
   color: var(--accent);
   border-color: rgba(var(--accent-rgb), 0.4);
+}
+
+/* ---- Explicit Desktop Mobile Preview Framing (After data-viewport="mobile" so cascade wins) ---- */
+@media (min-width: 960px) {
+  :root[data-display-mode="mobile"] body {
+    background: var(--bg-stage);
+  }
+  :root[data-display-mode="mobile"] .preview-mode-strip {
+    display: flex;
+  }
+  :root[data-display-mode="mobile"] .app-shell {
+    max-width: 430px;
+    margin: 18px auto 32px;
+    min-height: calc(100vh - 90px);
+    border-radius: 26px;
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-lg);
+    overflow: clip;
+    position: relative;
+    background: var(--bg-canvas);
+  }
+  :root[data-display-mode="mobile"] .drawer-backdrop {
+    position: absolute;
+  }
+  :root[data-display-mode="mobile"] .sidebar {
+    position: absolute;
+    height: 100%;
+    max-width: 82%;
+  }
+  :root[data-display-mode="mobile"] .mobile-bottom-nav {
+    position: sticky;
+    left: auto;
+    right: auto;
+    bottom: 0;
+  }
+  :root[data-display-mode="mobile"] dialog.modal {
+    width: min(100vw, 430px);
+    max-width: 430px;
+  }
 }

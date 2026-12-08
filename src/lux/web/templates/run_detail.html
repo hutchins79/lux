@@ -20,6 +20,7 @@
 
   <div id="canary-banner" style="padding:14px 20px;background:var(--info-bg);border-bottom:1px solid var(--border-subtle);display:{% if run.status == 'paused_canary' %}flex{% else %}none{% endif %};justify-content:space-between;align-items:center;gap:12px;">
     <div><strong>Canary Gate Passed:</strong> Inspect the canary host output below before proceeding to the remaining fleet.</div>
+    {% if user_role in ('admin', 'operator') %}
     <div style="display:flex;gap:8px;">
       <form method="post" action="/runs/{{ run.id }}/canary/approve">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -30,6 +31,7 @@
         <button type="submit" class="btn btn-danger btn-sm">Halt Rollout</button>
       </form>
     </div>
+    {% endif %}
   </div>
 </div>
 
@@ -81,8 +83,10 @@
     const d = JSON.parse(ev.data);
     const pill = document.getElementById("status-" + d.result_id);
     if (pill) {
-      pill.textContent = d.status + (d.exit_code !== undefined ? " (exit " + d.exit_code + ")" : "");
-      pill.className = "badge " + (d.status === "succeeded" ? "badge-ok" : "badge-danger");
+      const hasCode = d.exit_code !== undefined && d.exit_code !== null;
+      pill.textContent = d.status + (hasCode ? " (exit " + d.exit_code + ")" : "");
+      const cls = d.status === "succeeded" ? "badge-ok" : (d.status === "skipped" ? "badge-muted" : "badge-danger");
+      pill.className = "badge " + cls;
     }
   });
   es.addEventListener("canary_paused", () => {

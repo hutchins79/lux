@@ -30,10 +30,11 @@ from lux.db.models import (
     User,
 )
 from lux.security.auth import verify_password
-from lux.transport.proxmox import ProxmoxClient
+from lux.transport.proxmox import ProxmoxClient, validate_proxmox_node
 from lux.transport.wol import send_wake_on_lan
 from lux.web.deps import (
     get_current_admin,
+    get_current_role,
     get_runtime,
     record_audit,
     render_page,
@@ -42,7 +43,7 @@ from lux.web.deps import (
     require_role,
 )
 
-_SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,80}$")
+_SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$")
 
 router = APIRouter()
 
@@ -99,15 +100,18 @@ async def login_submit(request: Request, password: str = Form(...), username: st
         if user_row:
             user_row.last_login_at = datetime.now(UTC)
             await session.commit()
+        session_version = user_row.session_version if user_row else 1
         rt.rate_limiter.record_success(client_ip)
         await record_audit(session, actor=uname, action="login_succeeded", summary=f"role={role}")
 
-    cookie = rt.signer.create_session_cookie(uname, role=role)
+    cookie = rt.signer.create_session_cookie(uname, role=role, session_version=session_version)
+    is_https = request.url.scheme == "https" or rt.settings.public_url.lower().startswith("https://")
     resp = RedirectResponse(url="/", status_code=303)
     resp.set_cookie(
         "lux_session",
         cookie,
         httponly=True,
+        secure=is_https,
         samesite="lax",
         max_age=86400 * 7,
     )
@@ -499,15 +503,20 @@ async def command_palette_search(request: Request, q: str = ""):
         {"group": "Navigate", "title": "Schedules", "sub": "Cron maintenance windows", "url": "/schedules"},
         {"group": "Navigate", "title": "Software Audit", "sub": "Fleet-wide installed software search", "url": "/software"},
         {"group": "Navigate", "title": "Networks & Agents", "sub": "CIDR discovery, compiled agents, Proxmox", "url": "/networks"},
-        {"group": "Settings", "title": "Appearance", "sub": "Brand, theme, logos & colors", "url": "/settings?tab=appearance"},
-        {"group": "Settings", "title": "Instances & Federation", "sub": "Hub & Spoke links", "url": "/settings?tab=instances"},
-        {"group": "Settings", "title": "Credentials Vault", "sub": "SSH keys, passwords & Proxmox tokens", "url": "/settings?tab=credentials"},
-        {"group": "Settings", "title": "Alerts & Digest", "sub": "Telegram, Email, Discord, Slack, ntfy, Pushover, Teams", "url": "/settings?tab=alerts"},
-        {"group": "Settings", "title": "Custom Fact Probes", "sub": "User-defined PowerShell/Bash probes", "url": "/settings?tab=probes"},
-        {"group": "Settings", "title": "AI Portal & API", "sub": "MCP tokens & human-in-the-loop approvals", "url": "/settings?tab=ai"},
-        {"group": "Settings", "title": "Users & RBAC", "sub": "Manage Admin, Operator, and Viewer accounts", "url": "/settings?tab=users"},
-        {"group": "Settings", "title": "System & Audit", "sub": "Password, SQLite backup & audit log", "url": "/settings?tab=system"},
     ]
+    if get_current_role(request) == "admin":
+        static_nav.extend(
+            [
+                {"group": "Settings", "title": "Appearance", "sub": "Brand, theme, logos & colors", "url": "/settings?tab=appearance"},
+                {"group": "Settings", "title": "Instances & Federation", "sub": "Hub & Spoke links", "url": "/settings?tab=instances"},
+                {"group": "Settings", "title": "Credentials Vault", "sub": "SSH keys, passwords & Proxmox tokens", "url": "/settings?tab=credentials"},
+                {"group": "Settings", "title": "Alerts & Digest", "sub": "Telegram, Email, Discord, Slack, ntfy, Pushover, Teams", "url": "/settings?tab=alerts"},
+                {"group": "Settings", "title": "Custom Fact Probes", "sub": "User-defined PowerShell/Bash probes", "url": "/settings?tab=probes"},
+                {"group": "Settings", "title": "AI Portal & API", "sub": "MCP tokens & human-in-the-loop approvals", "url": "/settings?tab=ai"},
+                {"group": "Settings", "title": "Users & RBAC", "sub": "Manage Admin, Operator, and Viewer accounts", "url": "/settings?tab=users"},
+                {"group": "Settings", "title": "System & Audit", "sub": "Password, SQLite backup & audit log", "url": "/settings?tab=system"},
+            ]
+        )
     for nav in static_nav:
         if not needle or needle in nav["title"].lower() or needle in nav["sub"].lower():
             items.append(nav)
@@ -582,6 +591,13 @@ async def add_host(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
+    clean_pve_node: str | None = None
+    if proxmox_node.strip():
+        try:
+            clean_pve_node = validate_proxmox_node(proxmox_node)
+        except ValueError as exc:
+            return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+
     async with rt.session_factory() as session:
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
         host = Host(
@@ -593,7 +609,7 @@ async def add_host(
             network_id=network_id or None,
             credential_id=credential_id or None,
             proxmox_server_id=proxmox_server_id or None,
-            proxmox_node=proxmox_node.strip() or None,
+            proxmox_node=clean_pve_node,
             proxmox_vmid=int(proxmox_vmid) if proxmox_vmid.strip().isdigit() else None,
             tags=tag_list,
             status="active",
@@ -730,6 +746,13 @@ async def edit_host(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
+    clean_pve_node: str | None = None
+    if proxmox_node.strip():
+        try:
+            clean_pve_node = validate_proxmox_node(proxmox_node)
+        except ValueError as exc:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
+
     async with rt.session_factory() as session:
         host = await session.get(Host, host_id)
         if not host:
@@ -741,7 +764,7 @@ async def edit_host(
         host.network_id = network_id or None
         host.credential_id = credential_id or None
         host.proxmox_server_id = proxmox_server_id or None
-        host.proxmox_node = proxmox_node.strip() or None
+        host.proxmox_node = clean_pve_node
         host.proxmox_vmid = int(proxmox_vmid) if proxmox_vmid.strip().isdigit() else None
         host.mac_address = mac_address.strip()[:64]
         host.asset_tag = asset_tag.strip()[:128]
@@ -908,7 +931,7 @@ async def restart_host_service(
         script = (
             f"Restart-Service -Name '{svc}' -Force; (Get-Service -Name '{svc}').Status"
             if host.os_family == "windows"
-            else f"sudo systemctl restart '{svc}' && systemctl is-active '{svc}'"
+            else f'if [ "$(id -u)" -eq 0 ]; then systemctl restart -- \'{svc}\'; else sudo -n systemctl restart -- \'{svc}\'; fi && systemctl is-active -- \'{svc}\''
         )
     run_id = await rt.orchestrator.create_and_start_run(
         host_ids=[host_id],

@@ -99,6 +99,18 @@ async def ingest_remote_snapshot(
 
     seen_remote_ids: set[str] = set()
     incoming = snapshot.get("hosts") or []
+    incoming_ids = {str(item.get("remote_host_id") or "") for item in incoming if item.get("remote_host_id")}
+
+    # Remove hosts deleted on the remote site BEFORE inserting new ones so recreated hostnames never collide.
+    removed_any = False
+    for rid, old_host in list(existing_hosts.items()):
+        if rid not in incoming_ids:
+            await session.delete(old_host)
+            existing_hosts.pop(rid, None)
+            removed_any = True
+    if removed_any:
+        await session.flush()
+
     for item in incoming:
         rid = str(item.get("remote_host_id") or "")
         if not rid:
@@ -182,11 +194,6 @@ async def ingest_remote_snapshot(
                         )
                     )
 
-    # Remove hosts deleted on the remote site
-    for rid, old_host in existing_hosts.items():
-        if rid not in seen_remote_ids:
-            await session.delete(old_host)
-
     instance.status = "online"
     instance.remote_version = str(snapshot.get("version") or "")
     instance.last_sync_at = now
@@ -206,6 +213,7 @@ async def pull_remote_instance(
     secret = vault.decrypt_json(instance.encrypted_token, aad=f"remote_instances:{instance.id}")
     token = secret["token"]
     url = f"{instance.base_url.rstrip('/')}/api/v1/federation/snapshot"
+    inst_id = instance.id
     try:
         async with httpx.AsyncClient(verify=instance.verify_tls, timeout=25.0) as client:
             resp = await client.get(url, headers={"Authorization": f"Bearer {token}"})
@@ -213,9 +221,12 @@ async def pull_remote_instance(
             snapshot = resp.json()
         return await ingest_remote_snapshot(session, instance, snapshot)
     except Exception as exc:
-        instance.status = "offline"
-        instance.last_error = str(exc)[:500]
-        await session.commit()
+        await session.rollback()
+        fresh = await session.get(RemoteInstance, inst_id)
+        if fresh:
+            fresh.status = "offline"
+            fresh.last_error = str(exc)[:500]
+            await session.commit()
         raise
 
 

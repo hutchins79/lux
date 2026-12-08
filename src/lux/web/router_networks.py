@@ -23,6 +23,7 @@ from lux.web.deps import (
     require_admin_or_redirect,
     require_csrf,
     require_role,
+    sanitize_outbound_url,
 )
 
 router = APIRouter()
@@ -57,7 +58,7 @@ async def networks_page(request: Request, reveal: str = ""):
             await session.execute(select(ProxmoxServer).options(selectinload(ProxmoxServer.credential)).order_by(ProxmoxServer.name))
         ).scalars().all()
 
-        revealed = rt.one_time_secrets.pop(reveal) if reveal else None
+        revealed = rt.one_time_secrets.pop(reveal, owner=auth) if reveal else None
         agent_install_win = ""
         agent_install_linux = ""
         if revealed and revealed.get("kind") == "enrollment":
@@ -283,7 +284,7 @@ async def create_enrollment_token(
         await session.commit()
         await record_audit(session, actor=auth, action="agent_enrollment_created", target=label.strip())
 
-    reveal_key = rt.one_time_secrets.put({"kind": "enrollment", "label": label.strip(), "token": full_tok})
+    reveal_key = rt.one_time_secrets.put({"kind": "enrollment", "label": label.strip(), "token": full_tok}, owner=auth)
     return RedirectResponse(url=f"/networks?reveal={reveal_key}&ok={quote_plus('Agent enrollment token created.')}", status_code=303)
 
 
@@ -318,11 +319,15 @@ async def add_proxmox_server(
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
+    try:
+        clean_api_url = sanitize_outbound_url(api_url)
+    except ValueError as exc:
+        return RedirectResponse(url=f"/networks?err={quote_plus(f'Proxmox API URL: {exc}')}", status_code=303)
     async with rt.session_factory() as session:
         session.add(
             ProxmoxServer(
                 name=name.strip(),
-                api_url=api_url.strip(),
+                api_url=clean_api_url,
                 credential_id=credential_id or None,
                 verify_tls=verify_tls == "1",
             )

@@ -7,8 +7,10 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import select
+
 from lux.config import get_settings
-from lux.db.models import AppSetting
+from lux.db.models import AppSetting, User
 from lux.db.session import create_engine_and_sessionmaker, hot_backup_sqlite, init_db
 from lux.security.auth import hash_password
 from lux.security.vault import generate_ed25519_keypair, generate_master_key
@@ -26,6 +28,23 @@ async def _reset_password(new_password: str) -> None:
             row.value = hashed
         else:
             session.add(AppSetting(key="admin_password_hash", value=hashed))
+        admin_user = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
+        if admin_user:
+            admin_user.password_hash = hashed
+            admin_user.role = "admin"
+            admin_user.is_active = True
+            admin_user.session_version = (admin_user.session_version or 1) + 1
+        else:
+            session.add(
+                User(
+                    username="admin",
+                    display_name="Administrator",
+                    password_hash=hashed,
+                    role="admin",
+                    is_active=True,
+                    session_version=1,
+                )
+            )
         await session.commit()
     await engine.dispose()
 

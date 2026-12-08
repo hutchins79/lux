@@ -4,10 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
+
+PROXMOX_NODE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
+PROXMOX_SNAP_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def validate_proxmox_node(node: str) -> str:
+    clean = (node or "").strip()
+    if not PROXMOX_NODE_RE.match(clean):
+        raise ValueError(f"Invalid Proxmox node name: {node!r}")
+    return clean
+
+
+def validate_proxmox_snapname(snapname: str) -> str:
+    clean = (snapname or "").strip()
+    if not PROXMOX_SNAP_RE.match(clean):
+        raise ValueError(f"Invalid Proxmox snapshot name: {snapname!r}")
+    return clean
 
 
 @dataclass(frozen=True)
@@ -77,9 +96,11 @@ class ProxmoxClient:
         return vms
 
     async def wait_for_task(self, node: str, upid: str, *, timeout: int = 180) -> dict[str, Any]:
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        safe_upid = quote(str(upid).strip(), safe="")
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
-            st = await self._request("GET", f"/nodes/{node}/tasks/{upid}/status")
+            st = await self._request("GET", f"/nodes/{safe_node}/tasks/{safe_upid}/status")
             if st and st.get("status") == "stopped":
                 if st.get("exitstatus") != "OK":
                     raise RuntimeError(f"Proxmox task {upid} failed: {st.get('exitstatus')}")
@@ -96,21 +117,24 @@ class ProxmoxClient:
         description: str = "Automated pre-patch snapshot by Lux",
         include_ram: bool = False,
     ) -> str:
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        clean_snap = validate_proxmox_snapname(snapname)
         upid = await self._request(
             "POST",
-            f"/nodes/{node}/qemu/{vmid}/snapshot",
+            f"/nodes/{safe_node}/qemu/{int(vmid)}/snapshot",
             data={
-                "snapname": snapname,
+                "snapname": clean_snap,
                 "description": description,
                 "vmstate": 1 if include_ram else 0,
             },
         )
         if upid:
             await self.wait_for_task(node, str(upid))
-        return snapname
+        return clean_snap
 
     async def prune_lux_snapshots(self, node: str, vmid: int, *, keep: int = 2, prefix: str = "lux-") -> list[str]:
-        snaps = await self._request("GET", f"/nodes/{node}/qemu/{vmid}/snapshot") or []
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        snaps = await self._request("GET", f"/nodes/{safe_node}/qemu/{int(vmid)}/snapshot") or []
         managed = [
             s for s in snaps
             if isinstance(s, dict) and str(s.get("name", "")).startswith(prefix)
@@ -118,36 +142,45 @@ class ProxmoxClient:
         managed.sort(key=lambda s: int(s.get("snaptime") or 0), reverse=True)
         pruned: list[str] = []
         for old in managed[max(1, keep) :]:
-            name = str(old["name"])
-            upid = await self._request("DELETE", f"/nodes/{node}/qemu/{vmid}/snapshot/{name}")
+            name = validate_proxmox_snapname(str(old["name"]))
+            safe_snap = quote(name, safe="")
+            upid = await self._request("DELETE", f"/nodes/{safe_node}/qemu/{int(vmid)}/snapshot/{safe_snap}")
             if upid:
                 await self.wait_for_task(node, str(upid))
             pruned.append(name)
         return pruned
 
     async def list_snapshots(self, node: str, vmid: int) -> list[dict[str, Any]]:
-        snaps = await self._request("GET", f"/nodes/{node}/qemu/{vmid}/snapshot") or []
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        snaps = await self._request("GET", f"/nodes/{safe_node}/qemu/{int(vmid)}/snapshot") or []
         out = [s for s in snaps if isinstance(s, dict) and s.get("name") and s.get("name") != "current"]
         out.sort(key=lambda s: int(s.get("snaptime") or 0), reverse=True)
         return out
 
     async def rollback_snapshot(self, node: str, vmid: int, snapname: str) -> str:
-        upid = await self._request("POST", f"/nodes/{node}/qemu/{vmid}/snapshot/{snapname}/rollback")
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        clean_snap = validate_proxmox_snapname(snapname)
+        safe_snap = quote(clean_snap, safe="")
+        upid = await self._request("POST", f"/nodes/{safe_node}/qemu/{int(vmid)}/snapshot/{safe_snap}/rollback")
         if upid:
             await self.wait_for_task(node, str(upid))
-        return snapname
+        return clean_snap
 
     async def delete_snapshot(self, node: str, vmid: int, snapname: str) -> str:
-        upid = await self._request("DELETE", f"/nodes/{node}/qemu/{vmid}/snapshot/{snapname}")
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        clean_snap = validate_proxmox_snapname(snapname)
+        safe_snap = quote(clean_snap, safe="")
+        upid = await self._request("DELETE", f"/nodes/{safe_node}/qemu/{int(vmid)}/snapshot/{safe_snap}")
         if upid:
             await self.wait_for_task(node, str(upid))
-        return snapname
+        return clean_snap
 
     async def vm_power(self, node: str, vmid: int, action: str) -> str:
         """Perform a Proxmox QEMU VM power action: start, shutdown, reboot, stop."""
         if action not in ("start", "shutdown", "reboot", "stop"):
             raise ValueError(f"Unsupported Proxmox power action: {action}")
-        upid = await self._request("POST", f"/nodes/{node}/qemu/{vmid}/status/{action}")
+        safe_node = quote(validate_proxmox_node(node), safe="")
+        upid = await self._request("POST", f"/nodes/{safe_node}/qemu/{int(vmid)}/status/{action}")
         if upid:
             await self.wait_for_task(node, str(upid), timeout=120)
         return action
@@ -162,13 +195,14 @@ class ProxmoxClient:
         timeout: int = 60,
     ) -> dict[str, Any]:
         """Run a break-glass command inside a VM via Proxmox QEMU Guest Agent."""
+        safe_node = quote(validate_proxmox_node(node), safe="")
         payload: dict[str, Any] = {"command": [command, *(args or [])]}
-        res = await self._request("POST", f"/nodes/{node}/qemu/{vmid}/agent/exec", json=payload)
+        res = await self._request("POST", f"/nodes/{safe_node}/qemu/{int(vmid)}/agent/exec", json=payload)
         pid = int(res["pid"])
 
         deadline = asyncio.get_running_loop().time() + timeout
         while asyncio.get_running_loop().time() < deadline:
-            st = await self._request("GET", f"/nodes/{node}/qemu/{vmid}/agent/exec-status", params={"pid": pid})
+            st = await self._request("GET", f"/nodes/{safe_node}/qemu/{int(vmid)}/agent/exec-status", params={"pid": pid})
             if st and st.get("exited"):
                 stdout = st.get("out-data", "")
                 stderr = st.get("err-data", "")

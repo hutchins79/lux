@@ -50,17 +50,25 @@ class SessionSigner:
         self._session = URLSafeTimedSerializer(secret, salt="lux-admin-session")
         self._csrf = URLSafeTimedSerializer(secret, salt="lux-csrf-token")
 
-    def create_session_cookie(self, username: str = "admin", role: str = "admin") -> str:
-        return self._session.dumps({"u": username, "r": role, "n": secrets.token_hex(8)})
+    def create_session_cookie(self, username: str = "admin", role: str = "admin", *, session_version: int = 1) -> str:
+        return self._session.dumps({"u": username, "r": role, "sv": int(session_version), "n": secrets.token_hex(8)})
 
-    def verify_session_cookie_full(self, cookie: str | None, max_age: int = 86400 * 7) -> tuple[str, str] | None:
+    def verify_session_cookie_data(
+        self, cookie: str | None, max_age: int = 86400 * 7
+    ) -> tuple[str, str, int | None] | None:
         if not cookie:
             return None
         try:
             data = self._session.loads(cookie, max_age=max_age)
-            return str(data.get("u", "admin")), str(data.get("r", "admin"))
-        except (BadSignature, SignatureExpired):
+            sv_raw = data.get("sv")
+            sv = int(sv_raw) if sv_raw is not None else None
+            return str(data.get("u", "admin")), str(data.get("r", "admin")), sv
+        except (BadSignature, SignatureExpired, TypeError, ValueError):
             return None
+
+    def verify_session_cookie_full(self, cookie: str | None, max_age: int = 86400 * 7) -> tuple[str, str] | None:
+        res = self.verify_session_cookie_data(cookie, max_age=max_age)
+        return (res[0], res[1]) if res else None
 
     def verify_session_cookie(self, cookie: str | None, max_age: int = 86400 * 7) -> str | None:
         res = self.verify_session_cookie_full(cookie, max_age=max_age)
@@ -119,23 +127,29 @@ class OneTimeSecretStore:
 
     def __init__(self, ttl_seconds: int = 120) -> None:
         self._ttl = ttl_seconds
-        self._items: dict[str, tuple[float, dict[str, str]]] = {}
+        self._items: dict[str, tuple[float, str, dict[str, str]]] = {}
 
-    def put(self, payload: dict[str, str]) -> str:
+    def put(self, payload: dict[str, str], *, owner: str = "") -> str:
         self._prune()
         key = secrets.token_urlsafe(16)
-        self._items[key] = (time.monotonic() + self._ttl, payload)
+        self._items[key] = (time.monotonic() + self._ttl, owner, payload)
         return key
 
-    def pop(self, key: str | None) -> dict[str, str] | None:
+    def pop(self, key: str | None, *, owner: str | None = None) -> dict[str, str] | None:
         self._prune()
         if not key:
             return None
-        entry = self._items.pop(key, None)
-        return entry[1] if entry else None
+        entry = self._items.get(key)
+        if not entry:
+            return None
+        _, entry_owner, payload = entry
+        if entry_owner and owner is not None and entry_owner != owner:
+            return None
+        self._items.pop(key, None)
+        return payload
 
     def _prune(self) -> None:
         now = time.monotonic()
-        expired = [k for k, (exp, _) in self._items.items() if exp <= now]
+        expired = [k for k, (exp, _, _) in self._items.items() if exp <= now]
         for k in expired:
             self._items.pop(k, None)

@@ -64,7 +64,13 @@ echo "LUX_REBOOT_REQUIRED=$REBOOT_REQ"
 
 if [ "$REBOOT_REQ" = "true" ] && [ "{reb_flag}" = "1" ]; then
     echo "[lux] Reboot required and policy permits reboot; scheduling shutdown -r +1..."
-    $SUDO shutdown -r +1 "Lux scheduled maintenance reboot" || true
+    if $SUDO shutdown -r +1 "Lux scheduled maintenance reboot"; then
+        echo "LUX_REBOOT_INITIATED=true"
+    else
+        echo "LUX_REBOOT_INITIATED=false"
+    fi
+else
+    echo "LUX_REBOOT_INITIATED=false"
 fi
 echo "[lux] Linux update run complete."
 """

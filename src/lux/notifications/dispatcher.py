@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import aiosmtplib
@@ -18,6 +20,28 @@ from lux.db.models import AlertChannel, Host
 from lux.security.vault import SecretVault
 
 log = logging.getLogger("lux.notifications")
+
+_TELEGRAM_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
+_NTFY_TOPIC_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_BLOCKED_ALERT_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "169.254.170.2"})
+
+
+def _validate_alert_url(url: str, label: str = "Webhook URL") -> str:
+    val = (url or "").strip()
+    if not val:
+        raise ValueError(f"{label} is required.")
+    if any(c in val for c in ("\r", "\n", "\x00")):
+        raise ValueError(f"{label} contains illegal control characters.")
+    parsed = urlparse(val)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{label} must be a valid http:// or https:// URL.")
+    if parsed.hostname.lower() in _BLOCKED_ALERT_HOSTS:
+        raise ValueError(f"{label} target host is not permitted.")
+    return val
+
+
+def _clean_header_value(val: str) -> str:
+    return val.replace("\r", "").replace("\n", "").strip()
 
 ALERT_CHANNEL_KINDS: dict[str, str] = {
     "telegram": "Telegram",
@@ -67,9 +91,12 @@ def is_in_quiet_hours(channel: AlertChannel, now: datetime | None = None) -> boo
 
 
 async def send_telegram(bot_token: str, chat_id: str, text: str) -> None:
-    if not bot_token or not chat_id:
+    tok = (bot_token or "").strip()
+    if not tok or not chat_id:
         raise ValueError("Telegram requires both Bot Token and Chat ID.")
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    if not _TELEGRAM_TOKEN_RE.match(tok):
+        raise ValueError("Telegram Bot Token format is invalid.")
+    url = f"https://api.telegram.org/bot{tok}/sendMessage"
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             resp = await client.post(url, json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
@@ -119,17 +146,21 @@ async def send_email_smtp(
 
 
 async def send_webhook(url: str, payload: dict[str, Any], *, bearer_secret: str = "") -> None:
-    if not url:
-        raise ValueError("Webhook requires a target URL.")
-    headers = {"Authorization": f"Bearer {bearer_secret}"} if bearer_secret else {}
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(url, json=payload, headers=headers)
-        resp.raise_for_status()
+    clean_url = _validate_alert_url(url, "Webhook URL")
+    clean_sec = _clean_header_value(bearer_secret) if bearer_secret else ""
+    headers = {"Authorization": f"Bearer {clean_sec}"} if clean_sec else {}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(clean_url, json=payload, headers=headers)
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Webhook HTTP {exc.response.status_code}") from None
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"Webhook request failed: {type(exc).__name__}") from None
 
 
 async def send_discord(webhook_url: str, title: str, body: str) -> None:
-    if not webhook_url:
-        raise ValueError("Discord requires a Webhook URL.")
+    clean_url = _validate_alert_url(webhook_url, "Discord Webhook URL")
     payload = {
         "embeds": [
             {
@@ -141,7 +172,7 @@ async def send_discord(webhook_url: str, title: str, body: str) -> None:
     }
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(webhook_url, json=payload)
+            resp = await client.post(clean_url, json=payload)
             resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         raise RuntimeError(f"Discord webhook HTTP {exc.response.status_code}") from None
@@ -150,12 +181,11 @@ async def send_discord(webhook_url: str, title: str, body: str) -> None:
 
 
 async def send_slack(webhook_url: str, title: str, body: str) -> None:
-    if not webhook_url:
-        raise ValueError("Slack requires an Incoming Webhook URL.")
+    clean_url = _validate_alert_url(webhook_url, "Slack Webhook URL")
     payload = {"text": f"*{title}*\n{body}"}
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(webhook_url, json=payload)
+            resp = await client.post(clean_url, json=payload)
             resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         raise RuntimeError(f"Slack webhook HTTP {exc.response.status_code}") from None
@@ -164,16 +194,27 @@ async def send_slack(webhook_url: str, title: str, body: str) -> None:
 
 
 async def send_ntfy(server_url: str, topic: str, title: str, body: str, *, token: str = "") -> None:
-    if not topic:
-        raise ValueError("ntfy requires a Topic name.")
-    base = (server_url or "https://ntfy.sh").rstrip("/")
-    url = f"{base}/{topic.lstrip('/')}"
-    headers = {"Title": title[:200]}
+    clean_topic = (topic or "").strip().lstrip("/")
+    if not clean_topic or not _NTFY_TOPIC_RE.match(clean_topic):
+        raise ValueError("ntfy requires a valid Topic name (alphanumeric, '.', '_', '-').")
+    base = _validate_alert_url(server_url or "https://ntfy.sh", "ntfy Server URL").rstrip("/")
+    headers: dict[str, str] = {}
     if token:
-        headers["Authorization"] = f"Bearer {token}"
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(url, content=body.encode("utf-8"), headers=headers)
-        resp.raise_for_status()
+        headers["Authorization"] = f"Bearer {_clean_header_value(token)}"
+    # Use ntfy JSON publish API so UTF-8 titles (e.g. em-dash) never trigger ASCII header encoding errors.
+    payload = {
+        "topic": clean_topic,
+        "title": title[:200],
+        "message": body,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(base, json=payload, headers=headers)
+            resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"ntfy HTTP {exc.response.status_code}") from None
+    except httpx.RequestError as exc:
+        raise RuntimeError(f"ntfy request failed: {type(exc).__name__}") from None
 
 
 async def send_pushover(app_token: str, user_key: str, title: str, body: str) -> None:
@@ -193,8 +234,7 @@ async def send_pushover(app_token: str, user_key: str, title: str, body: str) ->
 
 
 async def send_teams(webhook_url: str, title: str, body: str) -> None:
-    if not webhook_url:
-        raise ValueError("Microsoft Teams requires an Incoming Webhook URL.")
+    clean_url = _validate_alert_url(webhook_url, "Microsoft Teams Webhook URL")
     payload = {
         "@type": "MessageCard",
         "@context": "http://schema.org/extensions",
@@ -205,7 +245,7 @@ async def send_teams(webhook_url: str, title: str, body: str) -> None:
     }
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(webhook_url, json=payload)
+            resp = await client.post(clean_url, json=payload)
             resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
         raise RuntimeError(f"Teams webhook HTTP {exc.response.status_code}") from None

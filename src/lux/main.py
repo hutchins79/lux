@@ -7,13 +7,14 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select, update
 
 from lux import __version__
 from lux.api.agent_api import router as agent_api_router
 from lux.api.federation_api import router as federation_api_router
 from lux.api.v1 import router as api_v1_router
 from lux.config import Settings, get_settings
-from lux.db.models import Schedule
+from lux.db.models import Host, Schedule, User
 from lux.db.session import create_engine_and_sessionmaker, init_db
 from lux.mcp.server import MCPBearerAuthMiddleware, build_mcp_server
 from lux.scheduler.cron import BackgroundScheduler
@@ -51,7 +52,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception as exc:
                 log.warning("Scheduled run '%s' failed to launch: %s", sched.name, exc)
 
-    runtime.scheduler = BackgroundScheduler(session_factory, cfg, runtime.vault, _run_schedule)
+    runtime.scheduler = BackgroundScheduler(
+        session_factory, cfg, runtime.vault, _run_schedule, agent_gateway=runtime.agent_gateway
+    )
 
     mcp_server = build_mcp_server(runtime)
     mcp_http_app = mcp_server.http_app(path="/")
@@ -62,6 +65,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async with session_factory() as session:
             await ensure_initial_admin_password(session, cfg)
             await ensure_starter_templates(session)
+            # No live SSE agent streams survive a server restart; clear stale online flags.
+            await session.execute(update(Host).where(Host.agent_online.is_(True)).values(agent_online=False))
+            await session.commit()
         runtime.scheduler.start()
         async with mcp_http_app.lifespan(mcp_http_app):
             yield
@@ -76,13 +82,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.runtime = runtime
 
     @app.middleware("http")
-    async def _security_headers(request: Request, call_next):
+    async def _security_and_session(request: Request, call_next):
+        path = request.url.path
+        if not path.startswith(("/static/", "/api/v1/", "/mcp")):
+            resolved_auth: tuple[str, str] | None = None
+            header_name = runtime.settings.trusted_auth_header.strip()
+            fwd = request.headers.get(header_name, "").strip() if header_name else ""
+            if fwd:
+                async with session_factory() as session:
+                    user_row = (
+                        await session.execute(select(User).where(User.username == fwd))
+                    ).scalar_one_or_none()
+                    if user_row:
+                        if user_row.is_active:
+                            resolved_auth = (user_row.username, user_row.role or "viewer")
+                    else:
+                        resolved_auth = (fwd, "viewer")
+            else:
+                cookie = request.cookies.get("lux_session")
+                parsed = runtime.signer.verify_session_cookie_data(cookie)
+                if parsed:
+                    uname, _cookie_role, sv = parsed
+                    async with session_factory() as session:
+                        user_row = (
+                            await session.execute(select(User).where(User.username == uname))
+                        ).scalar_one_or_none()
+                        if user_row and user_row.is_active and sv is not None and user_row.session_version == sv:
+                            resolved_auth = (user_row.username, user_row.role or "viewer")
+            request.state.lux_auth = resolved_auth
+
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "same-origin")
         # Strict air-gapped CSP for UI routes (allow OpenAPI docs assets if accessed)
-        if not request.url.path.startswith(("/docs", "/redoc")):
+        if not path.startswith(("/docs", "/redoc")):
             response.headers.setdefault(
                 "Content-Security-Policy",
                 "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;",

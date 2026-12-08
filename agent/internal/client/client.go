@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hutchins79/lux/agent/internal/collector"
@@ -22,19 +25,44 @@ import (
 	"github.com/hutchins79/lux/agent/internal/executor"
 )
 
+const sseIdleTimeout = 95 * time.Second
+
 type Client struct {
-	cfg  *config.AgentConfig
-	http *http.Client
-	wg   sync.WaitGroup
+	cfg        *config.AgentConfig
+	http       *http.Client
+	wg         sync.WaitGroup
+	updating   atomic.Bool
+	shutdownMu sync.Mutex
+	shutdownFn context.CancelFunc
 }
 
 func New(cfg *config.AgentConfig) *Client {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	tr := &http.Transport{
+		DialContext:     dialer.DialContext,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify},
 	}
 	return &Client{
 		cfg:  cfg,
 		http: &http.Client{Transport: tr, Timeout: 60 * time.Second},
+	}
+}
+
+func (c *Client) setShutdown(fn context.CancelFunc) {
+	c.shutdownMu.Lock()
+	c.shutdownFn = fn
+	c.shutdownMu.Unlock()
+}
+
+func (c *Client) triggerShutdown() {
+	c.shutdownMu.Lock()
+	fn := c.shutdownFn
+	c.shutdownMu.Unlock()
+	if fn != nil {
+		fn()
 	}
 }
 
@@ -129,12 +157,53 @@ func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
 	return nil
 }
 
+func stageRootDir() string {
+	if runtime.GOOS == "windows" {
+		base := os.Getenv("ProgramData")
+		if base == "" {
+			base = `C:\ProgramData`
+		}
+		return filepath.Join(base, "Lux", "stage")
+	}
+	return "/var/tmp/lux-stage"
+}
+
+// sanitizeStagePath confines artifact downloads strictly inside the OS staging directory.
+func sanitizeStagePath(destPath string) (string, error) {
+	cleanIn := strings.TrimSpace(destPath)
+	if cleanIn == "" {
+		return "", fmt.Errorf("empty staging path")
+	}
+	root := filepath.Clean(stageRootDir())
+	var candidate string
+	if filepath.IsAbs(cleanIn) {
+		candidate = filepath.Clean(cleanIn)
+	} else {
+		candidate = filepath.Clean(filepath.Join(root, cleanIn))
+	}
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("staging path escapes allowed root %s: %s", root, destPath)
+	}
+	return candidate, nil
+}
+
 func (c *Client) downloadArtifact(ctx context.Context, artifactID, destPath, expectedSHA256 string) error {
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
+	if strings.TrimSpace(artifactID) == "" {
+		return fmt.Errorf("missing artifact id")
+	}
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return fmt.Errorf("missing required expected sha256 digest for artifact %s", artifactID)
+	}
+	safeDest, err := sanitizeStagePath(destPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(safeDest), 0o700); err != nil {
 		return err
 	}
 	dlClient := &http.Client{Transport: c.http.Transport, Timeout: 10 * time.Minute}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+"/api/v1/agent/artifacts/"+artifactID, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+"/api/v1/agent/artifacts/"+url.PathEscape(artifactID), nil)
 	if err != nil {
 		return err
 	}
@@ -147,34 +216,112 @@ func (c *Client) downloadArtifact(ctx context.Context, artifactID, destPath, exp
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("artifact download failed: HTTP %d", resp.StatusCode)
 	}
-	out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(safeDest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	_, copyErr := io.Copy(out, resp.Body)
 	closeErr := out.Close()
 	if copyErr != nil {
-		_ = os.Remove(destPath)
+		_ = os.Remove(safeDest)
 		return copyErr
 	}
 	if closeErr != nil {
-		_ = os.Remove(destPath)
+		_ = os.Remove(safeDest)
 		return closeErr
 	}
-	if expectedSHA256 != "" {
-		if err := executor.VerifyFileSHA256(destPath, expectedSHA256); err != nil {
-			_ = os.Remove(destPath)
-			return err
-		}
+	if err := executor.VerifyFileSHA256(safeDest, expectedSHA256); err != nil {
+		_ = os.Remove(safeDest)
+		return err
 	}
 	return nil
 }
 
+type logItem struct {
+	stream string
+	chunk  string
+}
+
+// logShipper batches log lines asynchronously so slow HTTP POSTs never block child stdout/stderr pipes.
+type logShipper struct {
+	client   *Client
+	resultID string
+	ch       chan logItem
+	done     chan struct{}
+	once     sync.Once
+}
+
+func newLogShipper(c *Client, resultID string) *logShipper {
+	s := &logShipper{
+		client:   c,
+		resultID: resultID,
+		ch:       make(chan logItem, 256),
+		done:     make(chan struct{}),
+	}
+	go s.run()
+	return s
+}
+
+func (s *logShipper) Send(stream, chunk string) {
+	if chunk == "" {
+		return
+	}
+	select {
+	case s.ch <- logItem{stream: stream, chunk: chunk}:
+	default:
+		// Never block child pipe readers if the control plane is temporarily slow.
+	}
+}
+
+func (s *logShipper) Close() {
+	s.once.Do(func() {
+		close(s.ch)
+		<-s.done
+	})
+}
+
+func (s *logShipper) run() {
+	defer close(s.done)
+	const maxBatchBytes = 16 * 1024
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	var curStream string
+	var buf strings.Builder
+	flush := func() {
+		if buf.Len() == 0 {
+			return
+		}
+		s.client.postLog(s.resultID, curStream, buf.String())
+		buf.Reset()
+	}
+
+	for {
+		select {
+		case item, ok := <-s.ch:
+			if !ok {
+				flush()
+				return
+			}
+			if curStream != "" && curStream != item.stream {
+				flush()
+			}
+			curStream = item.stream
+			buf.WriteString(item.chunk)
+			if buf.Len() >= maxBatchBytes {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
+		}
+	}
+}
+
 func (c *Client) postLog(resultID, stream, chunk string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	raw, _ := json.Marshal(map[string]string{"stream": stream, "chunk": chunk})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+resultID+"/log", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+url.PathEscape(resultID)+"/log", bytes.NewReader(raw))
 	if err != nil {
 		return
 	}
@@ -265,9 +412,11 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 		return
 	}
 
+	shipper := newLogShipper(c, resultID)
 	exitCode, rebooted := executor.RunScript(ctx, shell, script, func(stream, line string) {
-		c.postLog(resultID, stream, line)
+		shipper.Send(stream, line)
 	})
+	shipper.Close()
 	c.postComplete(resultID, exitCode, rebooted)
 	_ = c.PushCheckin(ctx, true)
 }
@@ -284,27 +433,22 @@ func (c *Client) handlePatchChain(ctx context.Context, resultID string, job map[
 	postScript, _ := chain["post_script"].(string)
 	steps, _ := chain["steps"].([]any)
 
+	shipper := newLogShipper(c, resultID)
+	finalExit := 0
+	anyReboot := false
+	ranPre := false
+
 	if preScript != "" {
-		c.postLog(resultID, "stdout", "[agent] Running patch chain pre-hook...\n")
-		code, _ := executor.RunScript(ctx, shell, preScript, func(stream, line string) {
-			c.postLog(resultID, stream, line)
-		})
+		shipper.Send("stdout", "[agent] Running patch chain pre-hook...\n")
+		code, _ := executor.RunScript(ctx, shell, preScript, shipper.Send)
 		if code != 0 {
+			shipper.Close()
 			c.postComplete(resultID, code, false)
 			return
 		}
+		ranPre = true
 	}
 
-	defer func() {
-		if postScript != "" {
-			c.postLog(resultID, "stdout", "[agent] Running patch chain post-hook...\n")
-			executor.RunScript(ctx, shell, postScript, func(stream, line string) {
-				c.postLog(resultID, stream, line)
-			})
-		}
-	}()
-
-	anyReboot := false
 	for _, rawStep := range steps {
 		step, ok := rawStep.(map[string]any)
 		if !ok {
@@ -315,34 +459,59 @@ func (c *Client) handlePatchChain(ctx context.Context, resultID string, job map[
 			artID, _ := art["id"].(string)
 			remotePath, _ := art["remote_path"].(string)
 			sha, _ := art["sha256"].(string)
-			c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Chain step %s: downloading artifact %s...\n", ver, artID))
+			if artID == "" || remotePath == "" {
+				shipper.Send("stderr", fmt.Sprintf("step %s has incomplete artifact metadata\n", ver))
+				finalExit = 1
+				break
+			}
+			shipper.Send("stdout", fmt.Sprintf("[agent] Chain step %s: downloading artifact %s...\n", ver, artID))
 			if err := c.downloadArtifact(ctx, artID, remotePath, sha); err != nil {
-				c.postLog(resultID, "stderr", fmt.Sprintf("step %s download failed: %v\n", ver, err))
-				c.postComplete(resultID, 1, anyReboot)
-				return
+				shipper.Send("stderr", fmt.Sprintf("step %s download failed: %v\n", ver, err))
+				finalExit = 1
+				break
 			}
 		}
 		stepScript, _ := step["script"].(string)
-		code, reb := executor.RunScript(ctx, shell, stepScript, func(stream, line string) {
-			c.postLog(resultID, stream, line)
-		})
+		if strings.TrimSpace(stepScript) == "" {
+			shipper.Send("stderr", fmt.Sprintf("step %s missing executable script\n", ver))
+			finalExit = 1
+			break
+		}
+		code, reb := executor.RunScript(ctx, shell, stepScript, shipper.Send)
 		if reb {
 			anyReboot = true
 		}
 		if code != 0 {
-			c.postLog(resultID, "stderr", fmt.Sprintf("[agent] Chain aborted at step %s (exit=%d)\n", ver, code))
-			c.postComplete(resultID, code, anyReboot)
-			return
+			shipper.Send("stderr", fmt.Sprintf("[agent] Chain aborted at step %s (exit=%d)\n", ver, code))
+			finalExit = code
+			break
 		}
 	}
 
-	c.postComplete(resultID, 0, anyReboot)
+	// Always run postScript BEFORE postComplete and PushCheckin with a fresh bounded context so logs arrive
+	// and stopped services are restarted before inventory check-in.
+	if postScript != "" && (ranPre || len(steps) > 0) {
+		shipper.Send("stdout", "[agent] Running patch chain post-hook...\n")
+		postCtx, postCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		executor.RunScript(postCtx, shell, postScript, shipper.Send)
+		postCancel()
+	}
+
+	shipper.Close()
+	c.postComplete(resultID, finalExit, anyReboot)
 	_ = c.PushCheckin(ctx, true)
 }
 
 func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
-	url := fmt.Sprintf("%s/api/v1/agent/version?os_name=%s&arch=%s", c.cfg.ServerURL, runtime.GOOS, runtime.GOARCH)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if !c.updating.CompareAndSwap(false, true) {
+		c.postLog(resultID, "stderr", "Self-update already in progress.\n")
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	defer c.updating.Store(false)
+
+	verURL := fmt.Sprintf("%s/api/v1/agent/version?os_name=%s&arch=%s", c.cfg.ServerURL, runtime.GOOS, runtime.GOARCH)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, verURL, nil)
 	if err != nil {
 		c.postLog(resultID, "stderr", fmt.Sprintf("self-update request error: %v\n", err))
 		c.postComplete(resultID, 1, false)
@@ -352,6 +521,13 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		c.postLog(resultID, "stderr", fmt.Sprintf("self-update version check failed: %v\n", err))
+		c.postComplete(resultID, 1, false)
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		code := resp.StatusCode
+		drainAndClose(resp)
+		c.postLog(resultID, "stderr", fmt.Sprintf("self-update version check returned HTTP %d\n", code))
 		c.postComplete(resultID, 1, false)
 		return
 	}
@@ -368,6 +544,11 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 		c.postComplete(resultID, 1, false)
 		return
 	}
+	if !strings.HasPrefix(info.DownloadPath, "/") || strings.HasPrefix(info.DownloadPath, "//") {
+		c.postLog(resultID, "stderr", fmt.Sprintf("Invalid download path returned by server: %q\n", info.DownloadPath))
+		c.postComplete(resultID, 1, false)
+		return
+	}
 	if info.Version == config.Version {
 		c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Already running latest version %s.\n", config.Version))
 		c.postComplete(resultID, 0, false)
@@ -380,7 +561,10 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 		c.postComplete(resultID, 1, false)
 		return
 	}
-	tmpPath := exePath + ".new"
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	tmpPath := fmt.Sprintf("%s.new.%d", exePath, os.Getpid())
 	c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Downloading v%s (%s)...\n", info.Version, info.DownloadPath))
 
 	dlClient := &http.Client{Transport: c.http.Transport, Timeout: 5 * time.Minute}
@@ -390,12 +574,15 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 		c.postComplete(resultID, 1, false)
 		return
 	}
+	dlReq.Header.Set("Authorization", c.authHeader())
 	dlResp, err := dlClient.Do(dlReq)
 	if err != nil || dlResp.StatusCode != http.StatusOK {
+		status := 0
 		if dlResp != nil {
+			status = dlResp.StatusCode
 			drainAndClose(dlResp)
 		}
-		c.postLog(resultID, "stderr", fmt.Sprintf("binary download failed: %v\n", err))
+		c.postLog(resultID, "stderr", fmt.Sprintf("binary download failed (HTTP %d): %v\n", status, err))
 		c.postComplete(resultID, 1, false)
 		return
 	}
@@ -422,8 +609,7 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 		return
 	}
 
-	backupPath := exePath + ".old"
-	_ = os.Remove(backupPath)
+	backupPath := fmt.Sprintf("%s.old.%d.%d", exePath, os.Getpid(), time.Now().Unix())
 	if err := os.Rename(exePath, backupPath); err != nil {
 		_ = os.Remove(tmpPath)
 		c.postLog(resultID, "stderr", fmt.Sprintf("swap backup failed: %v\n", err))
@@ -436,12 +622,26 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 		c.postComplete(resultID, 1, false)
 		return
 	}
-	c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Upgraded to v%s (SHA-256 verified). Restarting service...\n", info.Version))
+	c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Upgraded to v%s (SHA-256 verified). Initiating graceful service restart...\n", info.Version))
 	c.postComplete(resultID, 0, false)
 	go func() {
-		time.Sleep(1500 * time.Millisecond)
-		os.Exit(0)
+		time.Sleep(500 * time.Millisecond)
+		c.triggerShutdown()
 	}()
+}
+
+func pruneStaleBackups() {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	matches, _ := filepath.Glob(exePath + ".old*")
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
 }
 
 func sleepWithContext(ctx context.Context, d time.Duration) bool {
@@ -456,7 +656,13 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 }
 
 // RunLoop maintains scheduled push check-ins and an outbound HTTPS SSE pull stream.
-func (c *Client) RunLoop(ctx context.Context) {
+func (c *Client) RunLoop(parentCtx context.Context) {
+	pruneStaleBackups()
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+	c.setShutdown(cancel)
+
 	if err := c.PushCheckin(ctx, true); err != nil {
 		log.Printf("initial checkin failed: %v", err)
 	}
@@ -515,9 +721,16 @@ func (c *Client) RunLoop(ctx context.Context) {
 		}
 
 		backoff = 3 * time.Second
+		// Idle read watchdog closes half-open NAT connections if keepalives stop arriving.
+		var timedOut atomic.Bool
+		watchdog := time.AfterFunc(sseIdleTimeout, func() {
+			timedOut.Store(true)
+			_ = resp.Body.Close()
+		})
 		scanner := bufio.NewScanner(resp.Body)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
+			watchdog.Reset(sseIdleTimeout)
 			line := scanner.Text()
 			if strings.HasPrefix(line, "data:") {
 				raw := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
@@ -528,7 +741,10 @@ func (c *Client) RunLoop(ctx context.Context) {
 				}
 			}
 		}
-		if scanErr := scanner.Err(); scanErr != nil && ctx.Err() == nil {
+		watchdog.Stop()
+		if timedOut.Load() && ctx.Err() == nil {
+			log.Printf("SSE stream idle timeout (%v without keepalive); reconnecting", sseIdleTimeout)
+		} else if scanErr := scanner.Err(); scanErr != nil && ctx.Err() == nil {
 			log.Printf("SSE stream read error: %v", scanErr)
 		}
 		resp.Body.Close()

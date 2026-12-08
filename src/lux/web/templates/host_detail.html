@@ -96,10 +96,10 @@
   <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-security" onclick="luxSelectTab('host','host-security')">Security &amp; Services</button>
   <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-software" onclick="luxSelectTab('host','host-software')">Software ({{ software|length }})</button>
   <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-history" onclick="luxSelectTab('host','host-history')">History &amp; Drift</button>
-  {% if host.proxmox_server_id and not host.remote_instance_id %}
+  {% if host.proxmox_server_id and not host.remote_instance_id and user_role in ('admin', 'operator') %}
   <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-proxmox" onclick="luxSelectTab('host','host-proxmox')">Proxmox &amp; Recovery</button>
   {% endif %}
-  {% if not host.remote_instance_id %}
+  {% if not host.remote_instance_id and user_role in ('admin', 'operator') %}
   <button type="button" class="tab" role="tab" data-tab-group="host" data-tab-target="host-config" onclick="luxSelectTab('host','host-config')">Configuration</button>
   {% endif %}
 </div>
@@ -211,7 +211,7 @@
         {% endif %}
         {% if security_info.get('services') %}
           <div style="margin-top:14px;">
-            <div class="field-label">Key Services (click &#8635; to restart)</div>
+            <div class="field-label">Key Services{% if user_role in ('admin', 'operator') and not host.remote_instance_id %} (click &#8635; to restart){% endif %}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               {% for svc in security_info.get('services') %}
               <form method="post" action="/hosts/{{ host.id }}/service/restart" style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--radius-sm);background:var(--bg-elevated);" data-confirm="Restart service {{ svc.name }} on {{ host.hostname }}?">
@@ -315,7 +315,7 @@
 </section>
 
 <!-- TAB 5: PROXMOX & BREAK-GLASS -->
-{% if host.proxmox_server_id and not host.remote_instance_id %}
+{% if host.proxmox_server_id and not host.remote_instance_id and user_role in ('admin', 'operator') %}
 <section id="host-proxmox" class="tab-panel" data-panel-group="host">
   <div class="card">
     <div class="card-header">
@@ -376,7 +376,7 @@
 {% endif %}
 
 <!-- TAB 6: CONFIGURATION -->
-{% if not host.remote_instance_id %}
+{% if not host.remote_instance_id and user_role in ('admin', 'operator') %}
 <section id="host-config" class="tab-panel" data-panel-group="host">
   <div class="card">
     <div class="card-header"><h3 class="card-title">Host &amp; Asset Lifecycle Configuration</h3></div>

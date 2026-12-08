@@ -215,6 +215,7 @@ async def preview_job_template(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return JSONResponse({"error": "Not authenticated"}, status_code=401)
+    require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:

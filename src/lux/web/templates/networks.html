@@ -61,6 +61,7 @@
             <td data-label="OS"><span class="badge badge-muted">{{ d.os_family }}</span></td>
             <td data-label="Banner" class="mono subtext">{{ d.ssh_banner or '—' }}</td>
             <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+              {% if user_role in ('admin', 'operator') %}
               <form method="post" action="/hosts/{{ d.id }}/adopt" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-primary btn-sm">Adopt</button>
@@ -69,6 +70,9 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-sm">Ignore</button>
               </form>
+              {% else %}
+              <span class="subtext">Read-only</span>
+              {% endif %}
             </td>
           </tr>
           {% endfor %}
@@ -100,6 +104,7 @@
               <td data-label="CIDRs" class="mono subtext">{{ (n.cidrs or [])|join(', ') or '—' }}</td>
               <td data-label="Credential" class="subtext">{{ n.default_credential.name if n.default_credential else 'Global Default' }}</td>
               <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                {% if user_role in ('admin', 'operator') %}
                 <button
                   type="button"
                   class="btn btn-sm"
@@ -125,6 +130,9 @@
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                 </form>
+                {% else %}
+                <span class="subtext">Read-only</span>
+                {% endif %}
               </td>
             </tr>
             {% endfor %}
@@ -136,6 +144,7 @@
       {% endif %}
     </div>
 
+    {% if user_role in ('admin', 'operator') %}
     <div class="card">
       <div class="card-header">
         <h3 class="card-title" id="net-form-title">Add / Update Network Range</h3>
@@ -174,6 +183,7 @@
         </div>
       </form>
     </div>
+    {% endif %}
   </div>
 </section>
 
@@ -192,6 +202,7 @@
       {% endif %}
     </div>
     <div class="card-body">
+      {% if user_role in ('admin', 'operator') %}
       <form method="post" action="/agents/enrollments/create" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <div class="form-row">
@@ -213,6 +224,7 @@
           </div>
         </div>
       </form>
+      {% endif %}
 
       {% if enrollments %}
       <div class="table-wrap">
@@ -226,8 +238,8 @@
               <td data-label="Uses" class="mono subtext">{{ e.use_count }}{% if e.max_uses %}/{{ e.max_uses }}{% endif %}</td>
               <td data-label="Status"><span class="badge {% if e.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if e.is_active else 'Revoked' }}</span></td>
               <td class="cell-actions" style="text-align:right;">
-                {% if e.is_active %}
-                <form method="post" action="/agents/enrollments/{{ e.id }}/revoke">
+                {% if e.is_active and user_role in ('admin', 'operator') %}
+                <form method="post" action="/agents/enrollments/{{ e.id }}/revoke" data-confirm="Revoke enrollment token {{ e.label }}?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
                 </form>
@@ -255,6 +267,7 @@
       </div>
     </div>
     <div class="card-body">
+      {% if user_role in ('admin', 'operator') %}
       <form method="post" action="/proxmox/add" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <div class="form-row">
@@ -273,6 +286,7 @@
           <button type="submit" class="btn btn-primary btn-sm">Add Proxmox Server</button>
         </div>
       </form>
+      {% endif %}
 
       {% if proxmox_servers %}
       <div class="table-wrap">
@@ -284,14 +298,18 @@
               <td class="cell-primary" style="font-weight:600;">{{ p.name }}{% if p.last_error %}<div class="subtext" style="color:var(--danger);">{{ p.last_error[:80] }}</div>{% endif %}</td>
               <td data-label="Endpoint" class="mono subtext">{{ p.api_url }}</td>
               <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                {% if user_role in ('admin', 'operator') %}
                 <form method="post" action="/proxmox/{{ p.id }}/sync" style="display:inline;">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <button type="submit" class="btn btn-sm">Sync VMs</button>
                 </form>
-                <form method="post" action="/proxmox/{{ p.id }}/delete" style="display:inline;">
+                <form method="post" action="/proxmox/{{ p.id }}/delete" style="display:inline;" data-confirm="Remove Proxmox server {{ p.name }}?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <button type="submit" class="btn btn-danger btn-sm">Remove</button>
                 </form>
+                {% else %}
+                <span class="subtext">Read-only</span>
+                {% endif %}
               </td>
             </tr>
             {% endfor %}

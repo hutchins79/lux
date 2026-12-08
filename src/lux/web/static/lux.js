@@ -225,7 +225,12 @@
         document.querySelectorAll("details.action-menu[open]").forEach((m) => m.removeAttribute("open"));
         return;
       }
-      if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) {
+      const ae = document.activeElement;
+      const inEditable = !!(
+        ae &&
+        (["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName) || ae.isContentEditable)
+      );
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !inEditable) {
         const search = document.getElementById("fleet-search");
         if (search) {
           e.preventDefault();

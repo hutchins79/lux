@@ -31,6 +31,7 @@
           <td data-label="Cron" class="mono subtext">{{ s.cron_expr }} ({{ s.timezone }})</td>
           <td data-label="Next Run" class="mono subtext">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</td>
           <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+            {% if user_role in ('admin', 'operator') %}
             <button
               type="button"
               class="btn btn-sm"
@@ -52,6 +53,9 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <button type="submit" class="btn btn-danger btn-sm">Delete</button>
             </form>
+            {% else %}
+            <span class="subtext">Read-only</span>
+            {% endif %}
           </td>
         </tr>
         {% endfor %}

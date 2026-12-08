@@ -7,6 +7,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -201,17 +202,39 @@ async def ensure_starter_templates(session: AsyncSession) -> None:
     await session.commit()
 
 
+_BLOCKED_OUTBOUND_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "169.254.170.2"})
+
+
+def sanitize_outbound_url(raw: str, *, allow_empty: bool = False) -> str:
+    """Validate an outbound http(s) URL, rejecting control chars and cloud metadata endpoints."""
+    val = (raw or "").strip()
+    if not val:
+        if allow_empty:
+            return ""
+        raise ValueError("URL is required.")
+    if any(c in val for c in ("\r", "\n", "\x00")):
+        raise ValueError("URL contains illegal control characters.")
+    parsed = urlparse(val)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("URL must start with http:// or https:// and include a valid hostname.")
+    if parsed.hostname.lower() in _BLOCKED_OUTBOUND_HOSTS:
+        raise ValueError("URL target host is not permitted.")
+    return val.rstrip("/")
+
+
 def get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
 
 
 def get_current_user_info(request: Request) -> tuple[str, str] | None:
+    if hasattr(request.state, "lux_auth"):
+        return request.state.lux_auth
     rt = get_runtime(request)
     header_name = rt.settings.trusted_auth_header.strip()
     if header_name:
         fwd = request.headers.get(header_name, "").strip()
         if fwd:
-            return fwd, "admin"
+            return fwd, "viewer"
     cookie = request.cookies.get("lux_session")
     return rt.signer.verify_session_cookie_full(cookie)
 

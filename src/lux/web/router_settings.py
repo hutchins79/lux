@@ -48,6 +48,7 @@ from lux.notifications.dispatcher import (
     summarize_channel_target,
     test_alert_channel,
 )
+from lux.scheduler.cron import compute_next_run
 from lux.security.auth import (
     VALID_API_SCOPES,
     generate_prefixed_token,
@@ -63,6 +64,7 @@ from lux.web.deps import (
     require_admin_or_redirect,
     require_csrf,
     require_role,
+    sanitize_outbound_url,
 )
 
 router = APIRouter()
@@ -81,6 +83,7 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
+    require_role(request, ("admin",))
     rt = get_runtime(request)
 
     # Support backwards-compatible tab=branding link -> appearance
@@ -149,7 +152,7 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
             for ch in alert_channels
         ]
 
-        revealed = rt.one_time_secrets.pop(reveal) if reveal else None
+        revealed = rt.one_time_secrets.pop(reveal, owner=auth) if reveal else None
 
         return await render_page(
             request,
@@ -290,13 +293,21 @@ async def add_remote_instance(
     if not HEX_COLOR_RE.match(badge_color.strip()):
         badge_color = "#3b82f6"
 
+    clean_mode = mode if mode in ("direct_pull", "spoke_relay") else "direct_pull"
+    clean_base_url: str | None = None
+    if clean_mode == "direct_pull" or base_url.strip():
+        try:
+            clean_base_url = sanitize_outbound_url(base_url, allow_empty=(clean_mode == "spoke_relay")) or None
+        except ValueError as exc:
+            return RedirectResponse(url=f"/settings?tab=instances&err={quote_plus(f'Base URL: {exc}')}", status_code=303)
+
     reveal_key = ""
     async with rt.session_factory() as session:
         inst = RemoteInstance(
             name=name.strip(),
             slug=slug,
-            mode=mode if mode in ("direct_pull", "spoke_relay") else "direct_pull",
-            base_url=base_url.strip().rstrip("/") or None,
+            mode=clean_mode,
+            base_url=clean_base_url,
             badge_color=badge_color.strip(),
             verify_tls=verify_tls == "1",
             status="unknown",
@@ -315,7 +326,8 @@ async def add_remote_instance(
                         "label": inst.name,
                         "token": full_tok,
                         "hub_url": f"{rt.settings.public_url.rstrip('/')}/api/v1/federation/sync",
-                    }
+                    },
+                    owner=auth,
                 )
             else:
                 if not base_url.strip() or not remote_token.strip():
@@ -399,15 +411,19 @@ async def save_spoke_outbound_config(
     require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
+    try:
+        clean_hub_url = sanitize_outbound_url(hub_url, allow_empty=(spoke_enabled != "1"))
+    except ValueError as exc:
+        return RedirectResponse(url=f"/settings?tab=instances&err={quote_plus(f'Hub URL: {exc}')}", status_code=303)
     async with rt.session_factory() as session:
         await _upsert_setting(session, "spoke_hub_enabled", "true" if spoke_enabled == "1" else "false")
-        await _upsert_setting(session, "spoke_hub_url", hub_url.strip().rstrip("/"))
+        await _upsert_setting(session, "spoke_hub_url", clean_hub_url)
         await _upsert_setting(session, "spoke_hub_verify_tls", "true" if verify_tls == "1" else "false")
         if spoke_token.strip():
             enc = rt.vault.encrypt_json({"token": spoke_token.strip()}, aad="app_settings:spoke_hub_token")
             await _upsert_setting(session, "spoke_hub_token_enc", base64.b64encode(enc).decode("ascii"))
         await session.commit()
-        await record_audit(session, actor=auth, action="spoke_config_updated", target=hub_url.strip())
+        await record_audit(session, actor=auth, action="spoke_config_updated", target=clean_hub_url)
     return RedirectResponse(url=f"/settings?tab=instances&ok={quote_plus('Outbound Spoke Relay settings saved.')}", status_code=303)
 
 
@@ -657,24 +673,25 @@ def _build_channel_config_and_secrets(
             {"smtp_password": smtp_password if smtp_password else existing_secrets.get("smtp_password", "")},
         )
     if kind == "discord":
-        return (
-            {},
-            {"discord_webhook_url": webhook_url.strip() or existing_secrets.get("discord_webhook_url", "")},
-        )
+        url = webhook_url.strip() or existing_secrets.get("discord_webhook_url", "")
+        if url:
+            sanitize_outbound_url(url)
+        return ({}, {"discord_webhook_url": url})
     if kind == "slack":
-        return (
-            {},
-            {"slack_webhook_url": webhook_url.strip() or existing_secrets.get("slack_webhook_url", "")},
-        )
+        url = webhook_url.strip() or existing_secrets.get("slack_webhook_url", "")
+        if url:
+            sanitize_outbound_url(url)
+        return ({}, {"slack_webhook_url": url})
     if kind == "teams":
-        return (
-            {},
-            {"teams_webhook_url": webhook_url.strip() or existing_secrets.get("teams_webhook_url", "")},
-        )
+        url = webhook_url.strip() or existing_secrets.get("teams_webhook_url", "")
+        if url:
+            sanitize_outbound_url(url)
+        return ({}, {"teams_webhook_url": url})
     if kind == "ntfy":
+        clean_srv = sanitize_outbound_url(ntfy_server.strip() or "https://ntfy.sh")
         return (
             {
-                "ntfy_server": (ntfy_server.strip() or "https://ntfy.sh").rstrip("/"),
+                "ntfy_server": clean_srv,
                 "ntfy_topic": ntfy_topic.strip(),
             },
             {"ntfy_token": ntfy_token.strip() or existing_secrets.get("ntfy_token", "")},
@@ -684,8 +701,9 @@ def _build_channel_config_and_secrets(
             {"pushover_user": pushover_user.strip()},
             {"pushover_token": pushover_token.strip() or existing_secrets.get("pushover_token", "")},
         )
+    clean_wh = sanitize_outbound_url(webhook_url)
     return (
-        {"webhook_url": webhook_url.strip()},
+        {"webhook_url": clean_wh},
         {"webhook_secret": webhook_secret.strip() or existing_secrets.get("webhook_secret", "")},
     )
 
@@ -862,9 +880,14 @@ async def save_digest_settings(
     require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
+    clean_cron = digest_cron.strip() or "0 8 * * 1"
+    try:
+        compute_next_run(clean_cron, rt.settings.default_timezone)
+    except Exception as exc:
+        return RedirectResponse(url=f"/settings?tab=alerts&err={quote_plus(f'Invalid digest cron expression: {exc}')}", status_code=303)
     async with rt.session_factory() as session:
         await _upsert_setting(session, "digest_enabled", "true" if digest_enabled == "1" else "false")
-        await _upsert_setting(session, "digest_cron", digest_cron.strip() or "0 8 * * 1")
+        await _upsert_setting(session, "digest_cron", clean_cron)
         await session.commit()
     return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus('Fleet Health Digest schedule saved.')}", status_code=303)
 
@@ -1058,7 +1081,7 @@ async def create_api_token(
             return RedirectResponse(url=f"/settings?tab=ai&err={quote_plus(f'Could not create token: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="api_token_created", target=name.strip(), summary=",".join(clean_scopes))
 
-    reveal_key = rt.one_time_secrets.put({"kind": "api_token", "label": name.strip(), "token": full_tok})
+    reveal_key = rt.one_time_secrets.put({"kind": "api_token", "label": name.strip(), "token": full_tok}, owner=auth)
     return RedirectResponse(url=f"/settings?tab=ai&reveal={reveal_key}&ok={quote_plus('API / MCP token created.')}", status_code=303)
 
 
@@ -1177,9 +1200,22 @@ async def change_admin_password(
         admin_user = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
         if admin_user:
             admin_user.password_hash = pw_hash
+            admin_user.session_version = (admin_user.session_version or 1) + 1
         await session.commit()
         await record_audit(session, actor=auth, action="admin_password_changed")
-    return RedirectResponse(url=f"/settings?tab=system&ok={quote_plus('Admin password updated (Argon2id).')}", status_code=303)
+    # Re-issue session cookie for the current admin if they changed their own password
+    resp = RedirectResponse(url=f"/settings?tab=system&ok={quote_plus('Admin password updated (Argon2id).')}", status_code=303)
+    if auth == "admin" and admin_user:
+        is_https = request.url.scheme == "https" or rt.settings.public_url.lower().startswith("https://")
+        resp.set_cookie(
+            "lux_session",
+            rt.signer.create_session_cookie("admin", role="admin", session_version=admin_user.session_version),
+            httponly=True,
+            secure=is_https,
+            samesite="lax",
+            max_age=86400 * 7,
+        )
+    return resp
 
 
 @router.post("/settings/users/create")
@@ -1242,6 +1278,9 @@ async def update_user_account(
         u = await session.get(User, user_id)
         if not u:
             return RedirectResponse(url=f"/settings?tab=users&err={quote_plus('User not found.')}", status_code=303)
+        prev_role = u.role
+        prev_active = u.is_active
+        pw_changed = False
         if u.username == "admin":
             u.role = "admin"
             u.is_active = True
@@ -1251,11 +1290,25 @@ async def update_user_account(
             u.is_active = is_active == "1"
         if new_password and len(new_password) >= 8:
             u.password_hash = hash_password(new_password)
+            pw_changed = True
             if u.username == "admin":
                 await _upsert_setting(session, "admin_password_hash", u.password_hash)
+        if u.role != prev_role or u.is_active != prev_active or pw_changed:
+            u.session_version = (u.session_version or 1) + 1
         await session.commit()
         await record_audit(session, actor=auth, action="user_updated", target=u.username, summary=f"role={u.role}")
-    return RedirectResponse(url=f"/settings?tab=users&ok={quote_plus(f'User {u.username} updated.')}", status_code=303)
+    resp = RedirectResponse(url=f"/settings?tab=users&ok={quote_plus(f'User {u.username} updated.')}", status_code=303)
+    if u.username == auth and u.is_active:
+        is_https = request.url.scheme == "https" or rt.settings.public_url.lower().startswith("https://")
+        resp.set_cookie(
+            "lux_session",
+            rt.signer.create_session_cookie(u.username, role=u.role, session_version=u.session_version),
+            httponly=True,
+            secure=is_https,
+            samesite="lax",
+            max_age=86400 * 7,
+        )
+    return resp
 
 
 @router.post("/settings/users/{user_id}/delete")

@@ -78,7 +78,9 @@
     {{ inst.name }}
   </a>
   {% endfor %}
+  {% if user_role == 'admin' %}
   <a href="/settings?tab=instances" class="pill" style="border-style:dashed;">+ Link Instance</a>
+  {% endif %}
 </div>
 
 {% if all_tags %}
@@ -125,6 +127,7 @@
       <button type="button" class="btn btn-danger btn-sm" onclick="luxSubmitBulk('delete')">Delete</button>
     </div>
   </div>
+</form>
 {% endif %}
 
 <!-- Filter Bar -->
@@ -279,14 +282,17 @@
     <p style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:6px;">No hosts match this view yet</p>
     <p style="margin-bottom:16px;">Add a Windows or Linux host over OpenSSH, enroll a compiled agent, scan a CIDR range, or link a remote instance.</p>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+      {% if user_role in ('admin', 'operator') %}
       <button type="button" class="btn btn-primary" onclick="document.getElementById('add-host-modal').showModal()">+ Add Host</button>
+      {% endif %}
       <a href="/networks" class="btn">Configure Networks &amp; Agents</a>
+      {% if user_role == 'admin' %}
       <a href="/settings?tab=instances" class="btn">Link Remote Instance</a>
+      {% endif %}
     </div>
   </div>
   {% endif %}
 </div>
-{% if user_role in ('admin', 'operator') %}</form>{% endif %}
 
 <!-- Add Host Modal -->
 <dialog id="add-host-modal" class="modal">

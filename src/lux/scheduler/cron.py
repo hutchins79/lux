@@ -62,11 +62,14 @@ class BackgroundScheduler:
         settings: Settings,
         vault: SecretVault,
         trigger_schedule_cb,
+        *,
+        agent_gateway=None,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
         self._vault = vault
         self._trigger_schedule = trigger_schedule_cb
+        self._agent_gateway = agent_gateway
         self._task: asyncio.Task[None] | None = None
         self._child_tasks: set[asyncio.Task[None]] = set()
         self._stop = asyncio.Event()
@@ -161,14 +164,21 @@ class BackgroundScheduler:
             sem = asyncio.Semaphore(16)
 
             async def _is_reachable(h: Host) -> bool:
+                live_agent = (
+                    self._agent_gateway.is_connected(h.id)
+                    if self._agent_gateway is not None
+                    else bool(h.agent_online)
+                )
+                if self._agent_gateway is not None and h.agent_online and not live_agent:
+                    h.agent_online = False
                 if h.transport_mode == "agent":
-                    if h.agent_online:
+                    if live_agent:
                         return True
                     if h.last_seen_at:
                         seen = h.last_seen_at if h.last_seen_at.tzinfo else h.last_seen_at.replace(tzinfo=UTC)
                         return seen >= stale_cutoff
                     return False
-                if h.transport_mode == "hybrid" and h.agent_online:
+                if h.transport_mode == "hybrid" and live_agent:
                     return True
                 async with sem:
                     return await _tcp_probe(h.address, h.ssh_port or 22, timeout=2.5)
@@ -334,11 +344,14 @@ class BackgroundScheduler:
                         last_dt = last_dt.replace(tzinfo=UTC)
                 except ValueError:
                     last_dt = None
-            base = last_dt or (now - timedelta(minutes=1))
-            if last_dt is not None:
-                nxt = compute_next_run(cron_expr, self._settings.default_timezone, base=base)
-                if nxt > now:
-                    return False
+            if last_dt is None:
+                # Anchor first-run baseline to `now` so enabling digest waits until the next scheduled cron window.
+                await self._upsert_setting(session, "digest_last_sent_at", now.isoformat())
+                await session.commit()
+                return False
+            nxt = compute_next_run(cron_expr, self._settings.default_timezone, base=last_dt)
+            if nxt > now:
+                return False
 
             branding = await load_branding(session, self._settings)
             title, body = await build_fleet_digest_report(session, branding)

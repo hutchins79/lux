@@ -38,6 +38,7 @@
             </td>
             <td data-label="Strategy"><span class="badge badge-muted">{{ t.rollout_strategy }}</span></td>
             <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+              {% if user_role in ('admin', 'operator') %}
               <form method="post" action="/jobs/templates/{{ t.id }}/run" style="display:inline-flex;gap:5px;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <select name="network_id" id="run-net-{{ t.id }}" style="width:115px;padding:5px 6px;font-size:12px;">
@@ -68,6 +69,9 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-ghost btn-sm" title="Delete">&#10005;</button>
               </form>
+              {% else %}
+              <span class="subtext">Read-only</span>
+              {% endif %}
             </td>
           </tr>
           {% endfor %}
@@ -77,7 +81,9 @@
     {% else %}
       <div class="empty-state">
         <p style="margin-bottom:12px;">No reusable job templates yet.</p>
+        {% if user_role in ('admin', 'operator') %}
         <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('new-tpl-modal').showModal()">+ New Template</button>
+        {% endif %}
       </div>
     {% endif %}
   </div>
@@ -114,12 +120,15 @@
         <h3 class="card-title">Durable Artifact Vault</h3>
         <div class="card-subtitle">SHA-256 verified files staged over SFTP or HTTPS (zero SMB).</div>
       </div>
+      {% if user_role in ('admin', 'operator') %}
       <form method="post" action="/vault/reindex">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="btn btn-sm">Re-index /data/vault</button>
       </form>
+      {% endif %}
     </div>
     <div class="card-body">
+      {% if user_role in ('admin', 'operator') %}
       <form method="post" action="/vault/upload" enctype="multipart/form-data" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <div class="form-row">
@@ -128,6 +137,7 @@
         </div>
         <button type="submit" class="btn btn-primary btn-sm">Upload to Vault</button>
       </form>
+      {% endif %}
       {% if artifacts %}
       <div class="table-wrap">
         <table class="responsive-table">
@@ -140,10 +150,12 @@
               <td data-label="Size" class="subtext">{{ a.size_bytes|human_bytes }}</td>
               <td data-label="SHA-256" class="mono subtext">{{ a.sha256[:12] }}...</td>
               <td class="cell-actions" style="text-align:right;">
-                <form method="post" action="/vault/{{ a.id }}/delete">
+                {% if user_role in ('admin', 'operator') %}
+                <form method="post" action="/vault/{{ a.id }}/delete" data-confirm="Delete artifact {{ a.filename }}?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <button type="submit" class="btn btn-ghost btn-sm">&#10005;</button>
                 </form>
+                {% endif %}
               </td>
             </tr>
             {% endfor %}
@@ -176,20 +188,25 @@
               <span class="badge badge-info" style="margin-left:6px;">{{ c.steps|length }} step(s)</span>
               <span class="subtext mono" style="margin-left:6px;">probe={{ c.probe_slug }}</span>
             </div>
+            {% if user_role in ('admin', 'operator') %}
             <form method="post" action="/chains/{{ c.id }}/delete" style="display:inline;" data-confirm="Delete patch chain {{ c.name }}?">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <button type="submit" class="btn btn-ghost btn-sm">&#10005;</button>
             </form>
+            {% endif %}
           </div>
           {% for s in c.steps %}
             <div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0;">
               <span class="subtext mono">#{{ s.step_order }} &rarr; {{ s.target_version }} ({{ s.artifact.filename }})</span>
+              {% if user_role in ('admin', 'operator') %}
               <form method="post" action="/chains/{{ c.id }}/steps/{{ s.id }}/delete" style="display:inline;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <button type="submit" class="btn btn-ghost btn-sm" style="padding:2px 6px;font-size:11px;">Remove</button>
               </form>
+              {% endif %}
             </div>
           {% endfor %}
+          {% if user_role in ('admin', 'operator') %}
           <details style="margin-top:8px;">
             <summary class="subtext" style="cursor:pointer;">Edit Chain Settings</summary>
             <form method="post" action="/chains/{{ c.id }}/edit" style="margin-top:8px;">
@@ -215,6 +232,7 @@
             <button type="submit" class="btn btn-sm">+ Step</button>
           </form>
           {% endif %}
+          {% endif %}
         </div>
         {% else %}
           <div class="subtext">No ordered patch chains configured yet.</div>
@@ -222,6 +240,7 @@
       </div>
     </div>
 
+    {% if user_role in ('admin', 'operator') %}
     <div class="card">
       <div class="card-header"><h3 class="card-title">Create Patch Chain</h3></div>
       <form method="post" action="/chains/create" class="card-body">
@@ -236,6 +255,7 @@
         </div>
       </form>
     </div>
+    {% endif %}
   </div>
 </section>
 
@@ -243,6 +263,7 @@
 <section id="jobs-adhoc" class="tab-panel" data-panel-group="jobs">
   <div class="card" style="max-width:720px;">
     <div class="card-header"><h3 class="card-title">Quick Ad-Hoc Run</h3></div>
+    {% if user_role in ('admin', 'operator') %}
     <form method="post" action="/jobs/adhoc" class="card-body">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <div class="field">
@@ -267,6 +288,9 @@
         <button type="submit" class="btn btn-primary btn-sm">Launch Run</button>
       </div>
     </form>
+    {% else %}
+    <div class="card-body subtext">Operator or Admin permissions are required to launch ad-hoc runs.</div>
+    {% endif %}
   </div>
 </section>
 
@@ -343,10 +367,15 @@
         </select>
       </div>
     </div>
+    <div class="field"><label class="field-label">Description</label><input type="text" id="et-desc" name="description" placeholder="Optional notes about this template" /></div>
     <div class="form-row">
       <div class="field"><label class="field-label">Target OS</label><select id="et-os" name="os_filter"><option value="any">Any</option><option value="windows">Windows</option><option value="linux">Linux</option></select></div>
       <div class="field"><label class="field-label">Rollout Strategy</label><select id="et-strat" name="rollout_strategy"><option value="parallel">Parallel</option><option value="canary">Canary First</option><option value="serial">Serial</option></select></div>
       <div class="field"><label class="field-label">Reboot Policy</label><select id="et-reboot" name="reboot_policy"><option value="never">Never Auto-Reboot</option><option value="if_required">Reboot if Required</option></select></div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label class="field-label">Max Concurrency</label><input type="number" id="et-conc" name="max_concurrency" min="1" max="50" value="4" /></div>
+      <div class="field"><label class="field-label">Snapshot Retention</label><input type="number" id="et-ret" name="snapshot_retention" min="1" max="20" value="2" /></div>
     </div>
     <div class="form-row">
       <div class="field"><label class="field-label">Artifact</label><select id="et-art" name="artifact_id"><option value="">— Optional —</option>{% for a in artifacts %}<option value="{{ a.id }}">{{ a.name }} ({{ a.kind }})</option>{% endfor %}</select></div>
@@ -373,9 +402,12 @@ function luxOpenEditTemplate(t) {
   const form = document.getElementById("edit-tpl-form");
   form.action = "/jobs/templates/" + t.id + "/edit";
   document.getElementById("et-name").value = t.name || "";
+  document.getElementById("et-desc").value = t.description || "";
   document.getElementById("et-type").value = t.job_type || "script";
   document.getElementById("et-os").value = t.os_filter || "any";
   document.getElementById("et-strat").value = t.rollout_strategy || "parallel";
+  document.getElementById("et-conc").value = t.max_concurrency != null ? t.max_concurrency : 4;
+  document.getElementById("et-ret").value = t.snapshot_retention != null ? t.snapshot_retention : 2;
   const cfg = t.config || {};
   document.getElementById("et-reboot").value = cfg.reboot_policy || "never";
   document.getElementById("et-art").value = cfg.artifact_id || "";
