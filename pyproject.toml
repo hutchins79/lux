@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lux"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lux - Asset Management: self-hosted, customizable hybrid SSH + compiled agent asset inventory, OS patching, and deployment platform for Windows and Linux."
 readme = "README.md"
 requires-python = ">=3.12"

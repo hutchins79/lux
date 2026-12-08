@@ -28,12 +28,17 @@ import (
 const sseIdleTimeout = 95 * time.Second
 
 type Client struct {
-	cfg        *config.AgentConfig
-	http       *http.Client
-	wg         sync.WaitGroup
-	updating   atomic.Bool
-	shutdownMu sync.Mutex
-	shutdownFn context.CancelFunc
+	cfg                  *config.AgentConfig
+	http                 *http.Client
+	wg                   sync.WaitGroup
+	updating             atomic.Bool
+	restartAfterShutdown atomic.Bool
+	shutdownMu           sync.Mutex
+	shutdownFn           context.CancelFunc
+}
+
+func (c *Client) RestartRequested() bool {
+	return c.restartAfterShutdown.Load()
 }
 
 func New(cfg *config.AgentConfig) *Client {
@@ -126,18 +131,13 @@ func drainAndClose(resp *http.Response) {
 	resp.Body.Close()
 }
 
-func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
+func (c *Client) postCheckinPayload(ctx context.Context, inv map[string]any) error {
 	payload := map[string]any{
 		"agent_version": config.Version,
 		"timestamp":     time.Now().UTC().Format(time.RFC3339),
 	}
-	if includeInventory {
-		inv, err := collector.Collect(ctx)
-		if err != nil {
-			log.Printf("inventory collection skipped due to error: %v", err)
-		} else {
-			payload["inventory"] = inv
-		}
+	if inv != nil {
+		payload["inventory"] = inv
 	}
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/checkin", bytes.NewReader(raw))
@@ -155,6 +155,19 @@ func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
 		return fmt.Errorf("checkin HTTP %d", resp.StatusCode)
 	}
 	return nil
+}
+
+func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
+	var inv map[string]any
+	if includeInventory {
+		var err error
+		inv, err = collector.Collect(ctx)
+		if err != nil {
+			log.Printf("inventory collection skipped due to error: %v", err)
+			inv = nil
+		}
+	}
+	return c.postCheckinPayload(ctx, inv)
 }
 
 func stageRootDir() string {
@@ -369,12 +382,27 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 	}
 
 	if jobType == "inventory" {
-		if err := c.PushCheckin(ctx, true); err != nil {
-			c.postLog(resultID, "stderr", fmt.Sprintf("inventory error: %v\n", err))
+		inv, err := collector.Collect(ctx)
+		if err != nil {
+			c.postLog(resultID, "stderr", fmt.Sprintf("inventory collection failed: %v\n", err))
 			c.postComplete(resultID, 1, false)
 			return
 		}
-		c.postLog(resultID, "stdout", "[agent] Inventory collected and pushed.\n")
+		if err := c.postCheckinPayload(ctx, inv); err != nil {
+			c.postLog(resultID, "stderr", fmt.Sprintf("inventory upload failed: %v\n", err))
+			c.postComplete(resultID, 1, false)
+			return
+		}
+		osSummary, _ := inv["os_version_summary"].(string)
+		swCount := 0
+		if sw, ok := inv["installed_software"].([]any); ok {
+			swCount = len(sw)
+		}
+		updCount := 0
+		if upd, ok := inv["pending_updates"].([]any); ok {
+			updCount = len(upd)
+		}
+		c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Inventory collected and pushed (OS=%s, software=%d, pending_updates=%d).\n", osSummary, swCount, updCount))
 		c.postComplete(resultID, 0, false)
 		return
 	}
@@ -624,6 +652,7 @@ func (c *Client) handleSelfUpdate(ctx context.Context, resultID string) {
 	}
 	c.postLog(resultID, "stdout", fmt.Sprintf("[agent] Upgraded to v%s (SHA-256 verified). Initiating graceful service restart...\n", info.Version))
 	c.postComplete(resultID, 0, false)
+	c.restartAfterShutdown.Store(true)
 	go func() {
 		time.Sleep(500 * time.Millisecond)
 		c.triggerShutdown()

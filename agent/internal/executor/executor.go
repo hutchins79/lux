@@ -18,11 +18,27 @@ import (
 type LogCallback func(stream string, line string)
 
 // RunScript executes a PowerShell or POSIX shell script natively in the agent's service context
-// and streams stdout/stderr lines safely without line-length deadlocks or data races.
+// and streams stdout/stderr lines safely without line-length deadlocks, quote stripping, or data races.
 func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, bool) {
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" || shell == "powershell" {
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+		tmpFile, err := os.CreateTemp("", "lux-job-*.ps1")
+		if err != nil {
+			cb("stderr", fmt.Sprintf("temp script create error: %v\n", err))
+			return 1, false
+		}
+		tmpPath := tmpFile.Name()
+		defer os.Remove(tmpPath)
+		if _, err := tmpFile.Write(append([]byte{0xEF, 0xBB, 0xBF}, []byte(script)...)); err != nil {
+			tmpFile.Close()
+			cb("stderr", fmt.Sprintf("temp script write error: %v\n", err))
+			return 1, false
+		}
+		if err := tmpFile.Close(); err != nil {
+			cb("stderr", fmt.Sprintf("temp script close error: %v\n", err))
+			return 1, false
+		}
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmpPath)
 	} else {
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", script)
 	}

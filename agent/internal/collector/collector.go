@@ -24,67 +24,197 @@ func Collect(ctx context.Context) (map[string]any, error) {
 }
 
 func collectWindows(ctx context.Context) (map[string]any, error) {
-	ps := `
-$ErrorActionPreference='SilentlyContinue'
-$ProgressPreference='SilentlyContinue'
+	ps := `$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+
 $os = Get-CimInstance Win32_OperatingSystem
 $cs = Get-CimInstance Win32_ComputerSystem
+$csp = Get-CimInstance Win32_ComputerSystemProduct
+$bios = Get-CimInstance Win32_BIOS
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+
+$nics = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter "IPEnabled=TRUE")
+$macAddr = ''
+$ipList = @()
+foreach ($n in $nics) {
+    if (-not $macAddr -and $n.MACAddress) { $macAddr = [string]$n.MACAddress }
+    foreach ($ip in @($n.IPAddress)) {
+        if ($ip -and $ip -notlike 'fe80*' -and $ip -notlike '127.*' -and $ip -notlike '169.254.*') { $ipList += [string]$ip }
+    }
+}
+$ipList = @($ipList | Select-Object -Unique)
+$lastUser = if ($cs -and $cs.UserName) { [string]$cs.UserName } else { '' }
+if (-not $lastUser) {
+    try { $lastUser = [string](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI' -Name LastLoggedOnUser).LastLoggedOnUser } catch {}
+}
+
+$bitlocker = 'Unknown'
+try {
+    $blv = @(Get-BitLockerVolume -ErrorAction Stop)
+    if ($blv.Count -gt 0) {
+        $bitlocker = ($blv | ForEach-Object { "$($_.MountPoint): $($_.ProtectionStatus) ($($_.EncryptionPercentage)%)" }) -join '; '
+    }
+} catch { $bitlocker = 'Unavailable' }
+
+$avInfo = [ordered]@{ product = 'Windows Defender'; enabled = $false; realtime = $false; sig_age_days = $null }
+try {
+    $mpSt = Get-MpComputerStatus -ErrorAction Stop
+    $avInfo.enabled = [bool]$mpSt.AntivirusEnabled
+    $avInfo.realtime = [bool]$mpSt.RealTimeProtectionEnabled
+    $avInfo.sig_age_days = [int]$mpSt.AntivirusSignatureAge
+} catch {}
+
+$fwProfiles = @()
+try {
+    $fwProfiles = @(Get-NetFirewallProfile -ErrorAction Stop | ForEach-Object { "$($_.Name):$(if ($_.Enabled) {'On'} else {'Off'})" })
+} catch {}
+
+$localAdmins = @()
+try {
+    $localAdmins = @(Get-LocalGroupMember -Group 'Administrators' -ErrorAction Stop | Select-Object -First 25 | ForEach-Object { [string]$_.Name })
+} catch {}
+
+$listenPorts = @()
+try {
+    $listenPorts = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object -ExpandProperty LocalPort -Unique | Sort-Object | Select-Object -First 30)
+} catch {}
+
+$keyServices = @()
+try {
+    $svcNames = @('sshd','WinDefend','W32Time','wuauserv','LanmanServer','Spooler','QBCFMonitorService','lux-agent')
+    $keyServices = @(Get-Service -Name $svcNames -ErrorAction SilentlyContinue | ForEach-Object {
+        [ordered]@{ name = $_.Name; status = [string]$_.Status }
+    })
+} catch {}
+
 $dv = if ($cv.DisplayVersion) { $cv.DisplayVersion } else { $cv.ReleaseId }
 $bld = if ($cv.UBR -ne $null) { "$($cv.CurrentBuild).$($cv.UBR)" } else { "$($cv.CurrentBuild)" }
 $uptimeSec = if ($os -and $os.LastBootUpTime) { [int][math]::Max(0, ((Get-Date) - $os.LastBootUpTime).TotalSeconds) } else { 0 }
+
 $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
-  $u = if ($_.Size -gt 0) { [int][math]::Round((($_.Size - $_.FreeSpace)/$_.Size)*100) } else { 0 }
-  [ordered]@{ mount=$_.DeviceID; label=$_.VolumeName; total_gb=[math]::Round($_.Size/1GB,2); free_gb=[math]::Round($_.FreeSpace/1GB,2); used_pct=$u }
+    $u = if ($_.Size -gt 0) { [int][math]::Round((($_.Size - $_.FreeSpace)/$_.Size)*100) } else { 0 }
+    [ordered]@{
+        mount = $_.DeviceID
+        label = $_.VolumeName
+        total_gb = [math]::Round($_.Size/1GB, 2)
+        free_gb = [math]::Round($_.FreeSpace/1GB, 2)
+        used_pct = $u
+    }
 })
-$reb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+
+$reb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
+       (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+$pfro = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations
+if ($pfro.PendingFileRenameOperations) { $reb = $true }
+
 $pending = @()
 try {
-  $s = New-Object -ComObject Microsoft.Update.Session
-  $srch = $s.CreateUpdateSearcher()
-  $srch.Online = $false
-  $res = $srch.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
-  foreach ($u in $res.Updates) {
-    $kbs = @($u.KBArticleIDs | ForEach-Object { "KB$_" })
-    $pending += [ordered]@{ id=(if ($kbs.Count -gt 0) { $kbs[0] } else { $u.Identity.UpdateID }); title=$u.Title; severity=(if ($u.MsrcSeverity) { $u.MsrcSeverity } else { 'Normal' }); reboot_required=[bool]$u.RebootRequired }
-  }
+    $s = New-Object -ComObject Microsoft.Update.Session
+    $srch = $s.CreateUpdateSearcher()
+    $srch.Online = $false
+    $res = $srch.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+    foreach ($u in $res.Updates) {
+        $kbs = @($u.KBArticleIDs | ForEach-Object { "KB$_" })
+        $pending += [ordered]@{
+            id = if ($kbs.Count -gt 0) { $kbs[0] } else { $u.Identity.UpdateID }
+            title = $u.Title
+            severity = if ($u.MsrcSeverity) { $u.MsrcSeverity } else { 'Normal' }
+            reboot_required = [bool]$u.RebootRequired
+        }
+    }
 } catch {}
-$sw = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object {$_.DisplayName} | Sort-Object DisplayName -Unique | ForEach-Object {
-  [ordered]@{ name=[string]$_.DisplayName; version=[string]$_.DisplayVersion; publisher=[string]$_.Publisher; install_date=[string]$_.InstallDate }
+
+$sw = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName } | Sort-Object DisplayName -Unique | ForEach-Object {
+    [ordered]@{
+        name = [string]$_.DisplayName
+        version = [string]$_.DisplayVersion
+        publisher = [string]$_.Publisher
+        install_date = [string]$_.InstallDate
+    }
 })
+
 $facts = @()
 $qb = @($sw | Where-Object { $_.name -like '*QuickBooks*' -and $_.name -notlike '*Tool Hub*' })
 if ($qb.Count -gt 0) {
-  $rLevel = ''
-  foreach ($kp in @('HKLM:\SOFTWARE\Intuit\QuickBooks*','HKLM:\SOFTWARE\WOW6432Node\Intuit\QuickBooks*')) {
-    foreach ($item in (Get-ItemProperty $kp -ErrorAction SilentlyContinue)) {
-      if ($item.ReleaseLevel) { $rLevel = [string]$item.ReleaseLevel }
+    $rLevel = ''
+    foreach ($kp in @('HKLM:\SOFTWARE\Intuit\QuickBooks*','HKLM:\SOFTWARE\WOW6432Node\Intuit\QuickBooks*')) {
+        foreach ($item in (Get-ItemProperty $kp -ErrorAction SilentlyContinue)) {
+            if ($item.ReleaseLevel) { $rLevel = [string]$item.ReleaseLevel }
+            elseif ($item.Version -and -not $rLevel) { $rLevel = [string]$item.Version }
+        }
     }
-  }
-  if (-not $rLevel -and $qb[0].version -match 'R\d+') { $rLevel = $Matches[0] }
-  $defEx = @()
-  try { $defEx = @((Get-MpPreference -ErrorAction Stop).ExclusionPath | Where-Object { $_ -like '*Intuit*' -or $_ -like '*QuickBooks*' }) } catch {}
-  $badge = if ($rLevel) { "QBD $($qb[0].version) $rLevel".Trim() } else { "QBD $($qb[0].version)".Trim() }
-  $facts += [ordered]@{ probe_slug='qbd'; summary_badge=$badge; status=(if ($defEx.Count -eq 0) { 'warning' } else { 'ok' }); data=[ordered]@{ edition=$qb[0].name; version=$qb[0].version; release_level=$rLevel; defender_exclusions_ok=($defEx.Count -gt 0) } }
+    if (-not $rLevel -and $qb[0].version -match 'R\d+') { $rLevel = $Matches[0] }
+    $defEx = @()
+    try { $defEx = @((Get-MpPreference -ErrorAction Stop).ExclusionPath | Where-Object { $_ -like '*Intuit*' -or $_ -like '*QuickBooks*' }) } catch {}
+    $badge = if ($rLevel) { "QBD $($qb[0].version) $rLevel".Trim() } else { "QBD $($qb[0].version)".Trim() }
+    $facts += [ordered]@{
+        probe_slug = 'qbd'
+        summary_badge = $badge
+        status = if ($defEx.Count -eq 0) { 'warning' } else { 'ok' }
+        data = [ordered]@{
+            edition = $qb[0].name
+            version = $qb[0].version
+            release_level = $rLevel
+            defender_exclusions = $defEx
+            defender_exclusions_ok = ($defEx.Count -gt 0)
+        }
+    }
 }
+
 [ordered]@{
-  os_family='windows'
-  hostname=$env:COMPUTERNAME
-  domain_or_workgroup=if ($cs -and $cs.PartOfDomain) { "DOMAIN:$($cs.Domain)" } else { "WORKGROUP:$($cs.Workgroup)" }
-  os_version_summary="$($os.Caption) $dv ($bld)".Trim()
-  uptime_seconds=$uptimeSec
-  os_info=[ordered]@{ caption=$os.Caption; display_version=$dv; build=$bld }
-  hardware_info=[ordered]@{ cpu_model=(if ($cpu) { $cpu.Name.Trim() } else { 'Unknown' }); cpu_cores=[int]$env:NUMBER_OF_PROCESSORS; ram_total_mb=(if ($cs) { [int][math]::Round($cs.TotalPhysicalMemory/1MB) } else { 0 }); disks=$disks }
-  reboot_required=[bool]$reb
-  pending_updates=$pending
-  installed_software=$sw
-  facts=$facts
+    os_family = 'windows'
+    hostname = $env:COMPUTERNAME
+    domain_or_workgroup = if ($cs -and $cs.PartOfDomain) { "DOMAIN:$($cs.Domain)" } else { "WORKGROUP:$($cs.Workgroup)" }
+    os_version_summary = "$($os.Caption) $dv ($bld)".Trim()
+    uptime_seconds = $uptimeSec
+    os_info = [ordered]@{ caption = $os.Caption; display_version = $dv; build = $bld; architecture = $os.OSArchitecture }
+    hardware_info = [ordered]@{
+        cpu_model = if ($cpu) { $cpu.Name.Trim() } else { 'Unknown' }
+        cpu_cores = if ($cpu) { [int]$cpu.NumberOfLogicalProcessors } else { [int]$env:NUMBER_OF_PROCESSORS }
+        ram_total_mb = if ($cs) { [int][math]::Round($cs.TotalPhysicalMemory/1MB) } else { 0 }
+        manufacturer = if ($cs -and $cs.Manufacturer) { $cs.Manufacturer.Trim() } else { '' }
+        model = if ($cs -and $cs.Model) { $cs.Model.Trim() } else { '' }
+        serial_number = if ($bios -and $bios.SerialNumber) { $bios.SerialNumber.Trim() } elseif ($csp) { [string]$csp.IdentifyingNumber } else { '' }
+        bios_version = if ($bios -and $bios.SMBIOSBIOSVersion) { $bios.SMBIOSBIOSVersion.Trim() } else { '' }
+        mac_address = $macAddr
+        ip_addresses = $ipList
+        last_logged_in_user = $lastUser
+        disks = $disks
+    }
+    security_info = [ordered]@{
+        disk_encryption = $bitlocker
+        antivirus = $avInfo
+        firewall = ($fwProfiles -join ', ')
+        local_admins = $localAdmins
+        listening_ports = $listenPorts
+        services = $keyServices
+    }
+    reboot_required = [bool]$reb
+    pending_updates = $pending
+    installed_software = $sw
+    facts = $facts
 } | ConvertTo-Json -Depth 6 -Compress
 `
-	tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	tmpFile, err := os.CreateTemp("", "lux-inv-*.ps1")
+	if err != nil {
+		return nil, fmt.Errorf("create temp inventory script: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	defer os.Remove(tmpPath)
+
+	// Write UTF-8 with BOM so Windows PowerShell 5.1 reads Unicode cleanly and never mangles quotes via -Command.
+	if _, err := tmpFile.Write(append([]byte{0xEF, 0xBB, 0xBF}, []byte(ps)...)); err != nil {
+		tmpFile.Close()
+		return nil, fmt.Errorf("write temp inventory script: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("close temp inventory script: %w", err)
+	}
+
+	tctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(tctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps)
+	cmd := exec.CommandContext(tctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmpPath)
 	var out bytes.Buffer
 	var stderr bytes.Buffer
 	cmd.Stdout = &out
@@ -92,8 +222,20 @@ if ($qb.Count -gt 0) {
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("windows inventory failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
+
+	// Find the JSON object line in stdout (tolerating any stray module/warning lines).
+	var jsonLine string
+	for _, line := range strings.Split(out.String(), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+			jsonLine = trimmed
+		}
+	}
+	if jsonLine == "" {
+		return nil, fmt.Errorf("windows inventory returned no JSON payload (stderr=%s)", strings.TrimSpace(stderr.String()))
+	}
 	var parsed map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &parsed); err != nil {
+	if err := json.Unmarshal([]byte(jsonLine), &parsed); err != nil {
 		return nil, fmt.Errorf("windows inventory invalid JSON: %w", err)
 	}
 	return parsed, nil

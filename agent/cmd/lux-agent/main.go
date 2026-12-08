@@ -68,8 +68,13 @@ func main() {
 			log.Fatalf("failed to load config %s: %v", target, err)
 		}
 		log.Printf("Starting %s v%s (server=%s host_id=%s)", cfg.DisplayName, config.Version, cfg.ServerURL, cfg.HostID)
+		cli := client.New(cfg)
 		if err := service.Run(cfg.ServiceName, func(ctx context.Context) {
-			client.New(cfg).RunLoop(ctx)
+			cli.RunLoop(ctx)
+			if runtime.GOOS == "windows" && cli.RestartRequested() {
+				// Exit non-zero before reporting SERVICE_STOPPED so Windows SCM failure recovery restarts the new binary.
+				os.Exit(1)
+			}
 		}); err != nil {
 			log.Fatalf("service exited with error: %v", err)
 		}
@@ -124,6 +129,7 @@ func installService(svcName, dispName string) error {
 			return fmt.Errorf("sc create failed: %v (%s)", err, string(out))
 		}
 		_ = exec.Command("sc.exe", "failure", svcName, "reset=", "86400", "actions=", "restart/5000/restart/15000/restart/30000").Run()
+		_ = exec.Command("sc.exe", "failureflag", svcName, "1").Run()
 		if out, err := exec.Command("sc.exe", "start", svcName).CombinedOutput(); err != nil {
 			return fmt.Errorf("sc start failed: %v (%s)", err, string(out))
 		}
