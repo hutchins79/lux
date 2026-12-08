@@ -20,10 +20,31 @@ Lux is built as a clean, modern, zero-SMB asset management and patching platform
 
 ## Quick Start (Docker Compose)
 
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published automatically to GitHub Container Registry (`ghcr.io/hutchins79/lux:latest`):
+
+```yaml
+services:
+  lux:
+    image: ghcr.io/hutchins79/lux:latest
+    container_name: lux
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      LUX_ADMIN_PASSWORD: "change-me-strong-password"
+    volumes:
+      - lux_data:/data
+
+volumes:
+  lux_data:
+```
+
+Or clone this repository and run:
+
 ```bash
 cp .env.example .env
 # Generate a 32-byte master key and set LUX_MASTER_KEY & LUX_ADMIN_PASSWORD in .env
-docker compose up -d
+docker compose pull && docker compose up -d
 ```
 
 Open `http://localhost:8080` and sign in with your configured admin password.

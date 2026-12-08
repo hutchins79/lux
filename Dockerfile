@@ -1,5 +1,5 @@
 # ---- Stage 1: Cross-compile zero-dependency Go lux-agent binaries ----
-FROM golang:1.23-alpine AS agent-builder
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS agent-builder
 
 ARG AGENT_VERSION=0.2.1
 ARG AGENT_SERVICE_NAME=lux-agent
@@ -18,6 +18,10 @@ RUN LDFLAGS="-s -w -X github.com/hutchins79/lux/agent/internal/config.Version=${
 
 # ---- Stage 2: Python Control Plane + Bundled Agent Downloads ----
 FROM python:3.12-slim AS runtime
+
+LABEL org.opencontainers.image.source="https://github.com/hutchins79/lux" \
+      org.opencontainers.image.description="Lux — Self-hosted Asset Management" \
+      org.opencontainers.image.licenses="MIT"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

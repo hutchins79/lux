@@ -1,8 +1,10 @@
 services:
   lux:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: ghcr.io/hutchins79/lux:latest
+    # To build locally from source instead of pulling GHCR, comment `image:` above and uncomment:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     container_name: lux
     restart: unless-stopped
     ports:
