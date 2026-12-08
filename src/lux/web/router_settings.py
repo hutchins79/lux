@@ -1,14 +1,13 @@
-"""Web UI routes for Settings Hub: Branding/White-Label, Federation, Credentials, Alerts, AI Portal, Backup."""
+"""Web UI routes for Settings Hub: Appearance, Instances, Credentials, Alerts, AI Portal, System."""
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import UTC, datetime
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
 
 from lux.branding.service import (
@@ -20,6 +19,7 @@ from lux.branding.service import (
     save_branding_settings,
 )
 from lux.db.models import (
+    AlertChannel,
     ApiToken,
     AppSetting,
     AuditEvent,
@@ -29,7 +29,14 @@ from lux.db.models import (
     RemoteInstance,
 )
 from lux.db.session import hot_backup_sqlite
-from lux.notifications.dispatcher import _load_alert_config, notify_event
+from lux.notifications.dispatcher import (
+    ALERT_CHANNEL_KINDS,
+    ALERT_EVENT_CATALOG,
+    decrypt_channel_secrets,
+    send_via_config,
+    summarize_channel_target,
+    test_alert_channel,
+)
 from lux.security.auth import (
     VALID_API_SCOPES,
     generate_prefixed_token,
@@ -59,15 +66,20 @@ async def _upsert_setting(session, key: str, value: str) -> None:
 
 
 @router.get("/settings")
-async def settings_page(request: Request, tab: str = "branding", reveal: str = ""):
+async def settings_page(request: Request, tab: str = "appearance", reveal: str = ""):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
     rt = get_runtime(request)
 
+    # Support backwards-compatible tab=branding link -> appearance
+    if tab == "branding":
+        tab = "appearance"
+
     async with rt.session_factory() as session:
         credentials = (await session.execute(select(Credential).order_by(Credential.name))).scalars().all()
         instances = (await session.execute(select(RemoteInstance).order_by(RemoteInstance.name))).scalars().all()
+        alert_channels = (await session.execute(select(AlertChannel).order_by(AlertChannel.name))).scalars().all()
         api_tokens = (await session.execute(select(ApiToken).order_by(ApiToken.created_at.desc()))).scalars().all()
         approvals = (
             await session.execute(select(PendingApproval).order_by(PendingApproval.created_at.desc()).limit(30))
@@ -75,11 +87,9 @@ async def settings_page(request: Request, tab: str = "branding", reveal: str = "
         audit_rows = (
             await session.execute(select(AuditEvent).order_by(AuditEvent.timestamp.desc()).limit(60))
         ).scalars().all()
-        alert_cfg = await _load_alert_config(session, rt.vault)
         def_win = await session.get(AppSetting, "default_windows_credential_id")
         def_lnx = await session.get(AppSetting, "default_linux_credential_id")
 
-        # Precompute 1-click copyable Windows/Linux SSH onboarding scripts for every SSH key credential
         onboarding_scripts: dict[str, dict[str, str]] = {}
         for c in credentials:
             if c.kind == "ssh_key" and c.public_key:
@@ -87,6 +97,23 @@ async def settings_page(request: Request, tab: str = "branding", reveal: str = "
                     "windows": build_windows_openssh_bootstrap(c.public_key),
                     "linux": build_linux_openssh_bootstrap(c.public_key, username=c.username or "root"),
                 }
+
+        alert_rows = [
+            {
+                "id": ch.id,
+                "name": ch.name,
+                "kind": ch.kind,
+                "kind_label": ALERT_CHANNEL_KINDS.get(ch.kind, ch.kind.title()),
+                "is_enabled": ch.is_enabled,
+                "target": summarize_channel_target(ch),
+                "config": ch.config or {},
+                "events": ch.events or [],
+                "has_secrets": bool(ch.encrypted_secrets),
+                "last_test_status": ch.last_test_status,
+                "last_tested_at": ch.last_tested_at,
+            }
+            for ch in alert_channels
+        ]
 
         revealed = rt.one_time_secrets.pop(reveal) if reveal else None
 
@@ -101,10 +128,12 @@ async def settings_page(request: Request, tab: str = "branding", reveal: str = "
                 "default_windows_cred": def_win.value if def_win else "",
                 "default_linux_cred": def_lnx.value if def_lnx else "",
                 "instances": instances,
+                "alert_rows": alert_rows,
+                "alert_kinds": ALERT_CHANNEL_KINDS,
+                "alert_event_catalog": ALERT_EVENT_CATALOG,
                 "api_tokens": api_tokens,
                 "approvals": approvals,
                 "audit_rows": audit_rows,
-                "alert_cfg": alert_cfg,
                 "revealed": revealed,
                 "public_url": rt.settings.public_url.rstrip("/"),
             },
@@ -113,14 +142,15 @@ async def settings_page(request: Request, tab: str = "branding", reveal: str = "
         )
 
 
-# ---- White-Label & Branding ----
+# ---- Appearance & Custom Branding ----
 
 @router.post("/settings/branding")
-async def update_branding(
+@router.post("/settings/appearance")
+async def update_appearance(
     request: Request,
     csrf_token: str = Form(...),
     brand_name: str = Form("Lux"),
-    tagline: str = Form("Fleet Operations"),
+    tagline: str = Form("Asset Management"),
     instance_name: str = Form("Primary Site"),
     login_headline: str = Form(""),
     footer_text: str = Form(""),
@@ -130,7 +160,7 @@ async def update_branding(
     theme_preset: str = Form("lux-amber"),
     accent_color: str = Form("#f59e0b"),
     agent_service_name: str = Form("lux-agent"),
-    agent_display_name: str = Form("Lux Fleet Agent"),
+    agent_display_name: str = Form("Lux Asset Agent"),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -161,15 +191,16 @@ async def update_branding(
                 "branding_theme_preset": theme_preset,
                 "branding_accent_color": accent_color.strip(),
                 "branding_agent_service_name": safe_svc,
-                "branding_agent_display_name": agent_display_name.strip() or f"{brand_name.strip()} Fleet Agent",
+                "branding_agent_display_name": agent_display_name.strip() or f"{brand_name.strip()} Asset Agent",
             },
         )
-        await record_audit(session, actor=auth, action="branding_updated", target=brand_name.strip())
-    return RedirectResponse(url=f"/settings?tab=branding&ok={quote_plus('White-label branding updated.')}", status_code=303)
+        await record_audit(session, actor=auth, action="appearance_updated", target=brand_name.strip())
+    return RedirectResponse(url=f"/settings?tab=appearance&ok={quote_plus('Appearance settings updated.')}", status_code=303)
 
 
 @router.post("/settings/branding/asset")
-async def upload_branding_asset(
+@router.post("/settings/appearance/asset")
+async def upload_appearance_asset(
     request: Request,
     csrf_token: str = Form(...),
     slot: str = Form(...),
@@ -185,8 +216,8 @@ async def upload_branding_asset(
     try:
         saved = save_branding_asset(rt.settings.branding_dir, slot, file.filename or "asset.png", content)
     except ValueError as exc:
-        return RedirectResponse(url=f"/settings?tab=branding&err={quote_plus(str(exc))}", status_code=303)
-    return RedirectResponse(url=f"/settings?tab=branding&ok={quote_plus(f'Uploaded {saved} for {slot}.')}", status_code=303)
+        return RedirectResponse(url=f"/settings?tab=appearance&err={quote_plus(str(exc))}", status_code=303)
+    return RedirectResponse(url=f"/settings?tab=appearance&ok={quote_plus(f'Uploaded {saved} for {slot}.')}", status_code=303)
 
 
 # ---- Multi-Instance Federation ----
@@ -423,25 +454,66 @@ async def delete_credential(request: Request, cred_id: str, csrf_token: str = Fo
     return RedirectResponse(url=f"/settings?tab=credentials&ok={quote_plus('Credential deleted.')}", status_code=303)
 
 
-# ---- Alerts (Telegram, Email SMTP, Webhooks) ----
+# ---- Extensible Alerts Management ----
 
-@router.post("/settings/alerts")
-async def save_alerts(
+def _build_channel_config_and_secrets(
+    *,
+    kind: str,
+    existing_secrets: dict[str, str],
+    chat_id: str,
+    bot_token: str,
+    smtp_host: str,
+    smtp_port: str,
+    smtp_username: str,
+    smtp_password: str,
+    from_addr: str,
+    to_addr: str,
+    use_starttls: bool,
+    webhook_url: str,
+    webhook_secret: str,
+) -> tuple[dict, dict[str, str]]:
+    if kind == "telegram":
+        return (
+            {"chat_id": chat_id.strip()},
+            {"bot_token": bot_token.strip() or existing_secrets.get("bot_token", "")},
+        )
+    if kind == "email":
+        return (
+            {
+                "smtp_host": smtp_host.strip(),
+                "smtp_port": int(smtp_port.strip() or 587),
+                "smtp_username": smtp_username.strip(),
+                "from_addr": from_addr.strip(),
+                "to_addr": to_addr.strip(),
+                "use_starttls": use_starttls,
+            },
+            {"smtp_password": smtp_password if smtp_password else existing_secrets.get("smtp_password", "")},
+        )
+    return (
+        {"webhook_url": webhook_url.strip()},
+        {"webhook_secret": webhook_secret.strip() or existing_secrets.get("webhook_secret", "")},
+    )
+
+
+@router.post("/settings/alerts/save")
+async def save_alert_channel(
     request: Request,
     csrf_token: str = Form(...),
-    telegram_enabled: str = Form(""),
-    telegram_bot_token: str = Form(""),
-    telegram_chat_id: str = Form(""),
-    email_enabled: str = Form(""),
-    email_host: str = Form(""),
-    email_port: str = Form("587"),
-    email_username: str = Form(""),
-    email_password: str = Form(""),
-    email_from: str = Form(""),
-    email_to: str = Form(""),
-    email_tls: str = Form(""),
-    webhook_enabled: str = Form(""),
+    channel_id: str = Form(""),
+    name: str = Form(...),
+    kind: str = Form(...),
+    is_enabled: str = Form(""),
+    chat_id: str = Form(""),
+    bot_token: str = Form(""),
+    smtp_host: str = Form(""),
+    smtp_port: str = Form("587"),
+    smtp_username: str = Form(""),
+    smtp_password: str = Form(""),
+    from_addr: str = Form(""),
+    to_addr: str = Form(""),
+    use_starttls: str = Form(""),
     webhook_url: str = Form(""),
+    webhook_secret: str = Form(""),
     events: list[str] = Form(default=[]),
 ):
     auth = require_admin_or_redirect(request)
@@ -450,56 +522,158 @@ async def save_alerts(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
+    if kind not in ALERT_CHANNEL_KINDS:
+        return RedirectResponse(url=f"/settings?tab=alerts&err={quote_plus('Unsupported alert channel type.')}", status_code=303)
+
     async with rt.session_factory() as session:
-        existing_cfg = await _load_alert_config(session, rt.vault)
-        secrets_payload = {
-            "telegram_bot_token": telegram_bot_token.strip() or existing_cfg["telegram_bot_token"],
-            "email_password": email_password if email_password else existing_cfg["email_password"],
-        }
-        enc_hex = rt.vault.encrypt_json(secrets_payload, aad="app_settings:alert_secrets").hex()
+        ch = await session.get(AlertChannel, channel_id) if channel_id else None
+        existing_secrets = decrypt_channel_secrets(ch, rt.vault) if ch else {}
 
-        kv = {
-            "alert_telegram_enabled": "true" if telegram_enabled == "1" else "false",
-            "alert_telegram_chat_id": telegram_chat_id.strip(),
-            "alert_email_enabled": "true" if email_enabled == "1" else "false",
-            "alert_email_host": email_host.strip(),
-            "alert_email_port": email_port.strip() or "587",
-            "alert_email_username": email_username.strip(),
-            "alert_email_from": email_from.strip(),
-            "alert_email_to": email_to.strip(),
-            "alert_email_tls": "true" if email_tls == "1" else "false",
-            "alert_webhook_enabled": "true" if webhook_enabled == "1" else "false",
-            "alert_webhook_url": webhook_url.strip(),
-            "alert_events_json": json.dumps(events),
-            "alert_secrets_enc": enc_hex,
-        }
-        for k, v in kv.items():
-            await _upsert_setting(session, k, v)
-        await session.commit()
-        await record_audit(session, actor=auth, action="alerts_updated")
-    return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus('Alert channels saved.')}", status_code=303)
+        cfg, sec = _build_channel_config_and_secrets(
+            kind=kind,
+            existing_secrets=existing_secrets,
+            chat_id=chat_id,
+            bot_token=bot_token,
+            smtp_host=smtp_host,
+            smtp_port=smtp_port,
+            smtp_username=smtp_username,
+            smtp_password=smtp_password,
+            from_addr=from_addr,
+            to_addr=to_addr,
+            use_starttls=use_starttls == "1",
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+        )
+
+        if ch is None:
+            ch = AlertChannel(name=name.strip(), kind=kind)
+            session.add(ch)
+            await session.flush()
+
+        ch.name = name.strip()
+        ch.kind = kind
+        ch.is_enabled = is_enabled == "1"
+        ch.config = cfg
+        ch.events = list(events)
+        ch.encrypted_secrets = rt.vault.encrypt_json(sec, aad=f"alert_channels:{ch.id}")
+
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"/settings?tab=alerts&err={quote_plus(f'Could not save alert: {exc}')}", status_code=303)
+
+        await record_audit(session, actor=auth, action="alert_channel_saved", target=ch.name, summary=ch.kind)
+    return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus(f'Alert {name.strip()} saved.')}", status_code=303)
 
 
-@router.post("/settings/alerts/test")
-async def test_alerts(request: Request, csrf_token: str = Form(...)):
+@router.post("/settings/alerts/test-draft")
+async def test_alert_draft(
+    request: Request,
+    csrf_token: str = Form(...),
+    channel_id: str = Form(""),
+    name: str = Form("Draft Alert"),
+    kind: str = Form(...),
+    chat_id: str = Form(""),
+    bot_token: str = Form(""),
+    smtp_host: str = Form(""),
+    smtp_port: str = Form("587"),
+    smtp_username: str = Form(""),
+    smtp_password: str = Form(""),
+    from_addr: str = Form(""),
+    to_addr: str = Form(""),
+    use_starttls: str = Form(""),
+    webhook_url: str = Form(""),
+    webhook_secret: str = Form(""),
+):
+    """Test an alert directly from the Add/Edit modal without losing form state."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return JSONResponse({"ok": False, "detail": "Not authenticated."}, status_code=401)
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    async with rt.session_factory() as session:
+        existing = await session.get(AlertChannel, channel_id) if channel_id else None
+        existing_secrets = decrypt_channel_secrets(existing, rt.vault) if existing else {}
+        cfg, sec = _build_channel_config_and_secrets(
+            kind=kind,
+            existing_secrets=existing_secrets,
+            chat_id=chat_id,
+            bot_token=bot_token,
+            smtp_host=smtp_host,
+            smtp_port=smtp_port,
+            smtp_username=smtp_username,
+            smtp_password=smtp_password,
+            from_addr=from_addr,
+            to_addr=to_addr,
+            use_starttls=use_starttls == "1",
+            webhook_url=webhook_url,
+            webhook_secret=webhook_secret,
+        )
+        branding = await load_branding(session, rt.settings)
+        try:
+            await send_via_config(
+                kind=kind,
+                config=cfg,
+                secrets=sec,
+                branding=branding,
+                event="test",
+                title=f"Test Alert ({name.strip() or kind})",
+                body=f"Test notification from {branding.brand_name} ({branding.instance_name}).",
+            )
+            return JSONResponse({"ok": True, "detail": f"Test alert sent successfully via {ALERT_CHANNEL_KINDS.get(kind, kind)}."})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "detail": str(exc)}, status_code=400)
+
+
+@router.post("/settings/alerts/{channel_id}/test")
+async def test_saved_alert(request: Request, channel_id: str, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
+        ch = await session.get(AlertChannel, channel_id)
+        if not ch:
+            return RedirectResponse(url=f"/settings?tab=alerts&err={quote_plus('Alert channel not found.')}", status_code=303)
         branding = await load_branding(session, rt.settings)
-        res = await notify_event(
-            session,
-            rt.vault,
-            branding,
-            event="test",
-            title="Test Notification",
-            body=f"Notifications from {branding.brand_name} ({branding.instance_name}) are working.",
-            force=True,
-        )
-    summary = ", ".join(f"{k}={v}" for k, v in res.items()) or "No channels enabled"
-    return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus(f'Test result: {summary}')}", status_code=303)
+        ok, msg = await test_alert_channel(session, rt.vault, branding, ch)
+    key = "ok" if ok else "err"
+    return RedirectResponse(url=f"/settings?tab=alerts&{key}={quote_plus(msg)}", status_code=303)
+
+
+@router.post("/settings/alerts/{channel_id}/toggle")
+async def toggle_alert_channel(request: Request, channel_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        ch = await session.get(AlertChannel, channel_id)
+        if ch:
+            ch.is_enabled = not ch.is_enabled
+            await session.commit()
+    return RedirectResponse(url="/settings?tab=alerts", status_code=303)
+
+
+@router.post("/settings/alerts/{channel_id}/delete")
+async def delete_alert_channel(request: Request, channel_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        ch = await session.get(AlertChannel, channel_id)
+        if ch:
+            name = ch.name
+            await session.delete(ch)
+            await session.commit()
+            await record_audit(session, actor=auth, action="alert_channel_deleted", target=name)
+    return RedirectResponse(url=f"/settings?tab=alerts&ok={quote_plus('Alert channel deleted.')}", status_code=303)
 
 
 # ---- AI Agent Portal & API Tokens + Approvals ----

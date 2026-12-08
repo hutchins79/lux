@@ -1,9 +1,9 @@
-"""Notification dispatcher for Telegram Bot API, Email (SMTP), and generic webhooks."""
+"""Extensible alert dispatcher supporting Telegram, Email (SMTP), Webhook, and future providers."""
 
 from __future__ import annotations
 
-import json
 import logging
+from datetime import UTC, datetime
 from email.message import EmailMessage
 from typing import Any
 
@@ -13,44 +13,29 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lux.branding.service import BrandingConfig
-from lux.db.models import AppSetting
+from lux.db.models import AlertChannel
 from lux.security.vault import SecretVault
 
 log = logging.getLogger("lux.notifications")
 
+ALERT_CHANNEL_KINDS: dict[str, str] = {
+    "telegram": "Telegram",
+    "email": "Email (SMTP)",
+    "webhook": "Webhook",
+}
 
-async def _load_alert_config(session: AsyncSession, vault: SecretVault) -> dict[str, Any]:
-    rows = (await session.execute(select(AppSetting).where(AppSetting.key.like("alert_%")))).scalars().all()
-    kv = {r.key: r.value for r in rows}
-    cfg: dict[str, Any] = {
-        "telegram_enabled": kv.get("alert_telegram_enabled", "false").lower() == "true",
-        "telegram_chat_id": kv.get("alert_telegram_chat_id", "").strip(),
-        "telegram_bot_token": "",
-        "email_enabled": kv.get("alert_email_enabled", "false").lower() == "true",
-        "email_host": kv.get("alert_email_host", "").strip(),
-        "email_port": int(kv.get("alert_email_port", "587") or 587),
-        "email_username": kv.get("alert_email_username", "").strip(),
-        "email_password": "",
-        "email_from": kv.get("alert_email_from", "").strip(),
-        "email_to": kv.get("alert_email_to", "").strip(),
-        "email_tls": kv.get("alert_email_tls", "true").lower() == "true",
-        "webhook_enabled": kv.get("alert_webhook_enabled", "false").lower() == "true",
-        "webhook_url": kv.get("alert_webhook_url", "").strip(),
-        "events": json.loads(kv.get("alert_events_json") or '["job_failed","host_key_changed","approval_pending"]'),
-    }
-
-    if kv.get("alert_secrets_enc"):
-        try:
-            blob = bytes.fromhex(kv["alert_secrets_enc"])
-            sec = vault.decrypt_json(blob, aad="app_settings:alert_secrets")
-            cfg["telegram_bot_token"] = sec.get("telegram_bot_token", "")
-            cfg["email_password"] = sec.get("email_password", "")
-        except Exception as exc:
-            log.warning("Failed to decrypt alert secrets: %s", exc)
-    return cfg
+ALERT_EVENT_CATALOG: list[tuple[str, str]] = [
+    ("job_failed", "Job Failed"),
+    ("job_completed", "Job Completed"),
+    ("host_key_changed", "SSH Key Changed"),
+    ("approval_pending", "AI Approval Needed"),
+    ("host_offline", "Host Offline"),
+]
 
 
 async def send_telegram(bot_token: str, chat_id: str, text: str) -> None:
+    if not bot_token or not chat_id:
+        raise ValueError("Telegram requires both Bot Token and Chat ID.")
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(url, json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
@@ -70,6 +55,8 @@ async def send_email_smtp(
     brand_name: str,
     use_starttls: bool = True,
 ) -> None:
+    if not host or not from_addr or not to_addr:
+        raise ValueError("Email requires SMTP Host, From Email, and To Email.")
     msg = EmailMessage()
     msg["From"] = f"{brand_name} <{from_addr}>" if "<" not in from_addr else from_addr
     msg["To"] = to_addr
@@ -86,10 +73,103 @@ async def send_email_smtp(
     )
 
 
-async def send_webhook(url: str, payload: dict[str, Any]) -> None:
+async def send_webhook(url: str, payload: dict[str, Any], *, bearer_secret: str = "") -> None:
+    if not url:
+        raise ValueError("Webhook requires a target URL.")
+    headers = {"Authorization": f"Bearer {bearer_secret}"} if bearer_secret else {}
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(url, json=payload)
+        resp = await client.post(url, json=payload, headers=headers)
         resp.raise_for_status()
+
+
+def summarize_channel_target(channel: AlertChannel) -> str:
+    cfg = channel.config or {}
+    if channel.kind == "telegram":
+        return f"Chat {cfg.get('chat_id', '—')}"
+    if channel.kind == "email":
+        return f"{cfg.get('to_addr', '—')} via {cfg.get('smtp_host', '—')}:{cfg.get('smtp_port', 587)}"
+    if channel.kind == "webhook":
+        return str(cfg.get("webhook_url", "—"))
+    return "—"
+
+
+def decrypt_channel_secrets(channel: AlertChannel, vault: SecretVault) -> dict[str, str]:
+    if not channel.encrypted_secrets:
+        return {}
+    return vault.decrypt_json(channel.encrypted_secrets, aad=f"alert_channels:{channel.id}")
+
+
+async def send_via_config(
+    *,
+    kind: str,
+    config: dict[str, Any],
+    secrets: dict[str, str],
+    branding: BrandingConfig,
+    event: str,
+    title: str,
+    body: str,
+) -> None:
+    prefix = f"[{branding.brand_name}]"
+    full_subject = f"{prefix} {title}"
+    full_text = f"{full_subject}\n\n{body}"
+
+    if kind == "telegram":
+        await send_telegram(
+            str(secrets.get("bot_token") or ""),
+            str(config.get("chat_id") or ""),
+            full_text,
+        )
+    elif kind == "email":
+        await send_email_smtp(
+            host=str(config.get("smtp_host") or ""),
+            port=int(config.get("smtp_port") or 587),
+            username=str(config.get("smtp_username") or ""),
+            password=str(secrets.get("smtp_password") or ""),
+            from_addr=str(config.get("from_addr") or ""),
+            to_addr=str(config.get("to_addr") or ""),
+            subject=full_subject,
+            body_text=body,
+            brand_name=branding.brand_name,
+            use_starttls=bool(config.get("use_starttls", True)),
+        )
+    elif kind == "webhook":
+        await send_webhook(
+            str(config.get("webhook_url") or ""),
+            {"brand": branding.brand_name, "event": event, "title": title, "body": body},
+            bearer_secret=str(secrets.get("webhook_secret") or ""),
+        )
+    else:
+        raise ValueError(f"Unsupported alert channel type: {kind}")
+
+
+async def test_alert_channel(
+    session: AsyncSession,
+    vault: SecretVault,
+    branding: BrandingConfig,
+    channel: AlertChannel,
+) -> tuple[bool, str]:
+    """Send a test notification to a single configured AlertChannel and persist test status."""
+    secrets = decrypt_channel_secrets(channel, vault)
+    now = datetime.now(UTC)
+    try:
+        await send_via_config(
+            kind=channel.kind,
+            config=channel.config or {},
+            secrets=secrets,
+            branding=branding,
+            event="test",
+            title=f"Test Alert ({channel.name})",
+            body=f"Alert channel '{channel.name}' on {branding.brand_name} ({branding.instance_name}) is working.",
+        )
+        channel.last_tested_at = now
+        channel.last_test_status = "ok"
+        await session.commit()
+        return True, f"Test notification sent via '{channel.name}'."
+    except Exception as exc:
+        channel.last_tested_at = now
+        channel.last_test_status = f"error: {str(exc)[:180]}"
+        await session.commit()
+        return False, f"Test failed for '{channel.name}': {exc}"
 
 
 async def notify_event(
@@ -102,52 +182,28 @@ async def notify_event(
     body: str,
     force: bool = False,
 ) -> dict[str, str]:
-    """Send a white-labeled notification across all enabled channels subscribed to `event`."""
-    cfg = await _load_alert_config(session, vault)
-    if not force and event not in cfg["events"]:
-        return {"skipped": f"event '{event}' not enabled"}
+    """Dispatch a notification across all enabled AlertChannel rows subscribed to `event`."""
+    channels = (
+        await session.execute(select(AlertChannel).where(AlertChannel.is_enabled.is_(True)))
+    ).scalars().all()
 
-    prefix = f"[{branding.brand_name}]"
-    full_subject = f"{prefix} {title}"
-    full_text = f"{full_subject}\n\n{body}"
     outcomes: dict[str, str] = {}
-
-    if cfg["telegram_enabled"] and cfg["telegram_bot_token"] and cfg["telegram_chat_id"]:
+    for ch in channels:
+        if not force and event not in (ch.events or []):
+            continue
         try:
-            await send_telegram(cfg["telegram_bot_token"], cfg["telegram_chat_id"], full_text)
-            outcomes["telegram"] = "sent"
-        except Exception as exc:
-            log.warning("Telegram notification failed: %s", exc)
-            outcomes["telegram"] = f"error: {exc}"
-
-    if cfg["email_enabled"] and cfg["email_host"] and cfg["email_from"] and cfg["email_to"]:
-        try:
-            await send_email_smtp(
-                host=cfg["email_host"],
-                port=cfg["email_port"],
-                username=cfg["email_username"],
-                password=cfg["email_password"],
-                from_addr=cfg["email_from"],
-                to_addr=cfg["email_to"],
-                subject=full_subject,
-                body_text=body,
-                brand_name=branding.brand_name,
-                use_starttls=cfg["email_tls"],
+            secrets = decrypt_channel_secrets(ch, vault)
+            await send_via_config(
+                kind=ch.kind,
+                config=ch.config or {},
+                secrets=secrets,
+                branding=branding,
+                event=event,
+                title=title,
+                body=body,
             )
-            outcomes["email"] = "sent"
+            outcomes[ch.name] = "sent"
         except Exception as exc:
-            log.warning("Email notification failed: %s", exc)
-            outcomes["email"] = f"error: {exc}"
-
-    if cfg["webhook_enabled"] and cfg["webhook_url"]:
-        try:
-            await send_webhook(
-                cfg["webhook_url"],
-                {"brand": branding.brand_name, "event": event, "title": title, "body": body},
-            )
-            outcomes["webhook"] = "sent"
-        except Exception as exc:
-            log.warning("Webhook notification failed: %s", exc)
-            outcomes["webhook"] = f"error: {exc}"
-
+            log.warning("Alert channel '%s' (%s) failed: %s", ch.name, ch.kind, exc)
+            outcomes[ch.name] = f"error: {exc}"
     return outcomes

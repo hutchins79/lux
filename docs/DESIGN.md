@@ -1,7 +1,7 @@
-# Lux — Design Document
+# Lux — Asset Management Design Document
 
-> **Project Name:** `lux` *(fully white-labelable)*  
-> **Purpose:** Self-hosted, hybrid **OpenSSH + Compiled Agent** fleet inventory, OS patching, and package/script deployment platform for **Windows and Linux** — built as a lean, modern, zero-SMB alternative to Lansweeper.  
+> **Project Name:** `lux` *(fully customizable)*  
+> **Purpose:** Self-hosted, hybrid **OpenSSH + Compiled Agent** asset inventory, OS patching, and package/script deployment platform for **Windows and Linux**.  
 > **Target Environment:** Single Docker container (`amd64` & `arm64`) bundling the Python control plane and pre-compiled Go `lux-agent` binaries, SQLite WAL default, zero external CDNs, with multi-site federation.
 
 ---
@@ -22,9 +22,9 @@
 4. **Editable Network Ranges, Discovery & Proxmox VE Safety**
    * Manage named Networks/Zones with editable CIDRs, exclusions, per-network defaults, `ProxyJump` bastions, and opt-in TCP/22 banner discovery into a reviewable Inbox.
    * Proxmox VE API integration for **automated pre-patch VM snapshots** (with retention pruning) and **break-glass `qm guest exec`** recovery.
-5. **Modern Light/Dark Themed UI & First-Class White-Labeling**
+5. **Modern Light/Dark Themed UI & Customizable Appearance**
    * Clean, air-gapped UI with Light, Dark, and System theme modes plus curated accent presets.
-   * Zero hardcoded branding: live-editable product name, light/dark logos, favicon, accent color, custom CSS, branded Telegram/Email alerts, and white-labelable agent service names.
+   * Customizable branding: live-editable product name, light/dark logos, favicon, accent color, custom CSS, custom alert names, and customizable agent service names.
 6. **Universal AI Agent Portal & REST API**
    * OpenAPI REST (`/api/v1`) and Streamable HTTP **FastMCP (`/mcp`)** portal usable by any MCP-compatible AI agent or external dashboard, with scoped Bearer tokens (`fleet:read`, `fleet:scan`, `fleet:run`, `fleet:breakglass`) and a human-in-the-loop **Approval Queue**.
 

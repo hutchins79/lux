@@ -1,4 +1,4 @@
-"""First-class white-label branding and semantic Light/Dark theme service."""
+"""Customizable appearance, branding, and semantic Light/Dark theme service."""
 
 from __future__ import annotations
 
@@ -56,9 +56,9 @@ def _contrast_fg(hex_color: str) -> str:
 @dataclass
 class BrandingConfig:
     brand_name: str = "Lux"
-    tagline: str = "Fleet Operations"
+    tagline: str = "Asset Management"
     instance_name: str = "Primary Site"
-    login_headline: str = "Sign in to Fleet Console"
+    login_headline: str = "Sign in to Asset Console"
     footer_text: str = ""
     support_url: str = ""
     hide_powered_by: bool = False
@@ -149,7 +149,7 @@ async def load_branding(session: AsyncSession, settings: Settings) -> BrandingCo
 
     return BrandingConfig(
         brand_name=brand_name,
-        tagline=(kv.get("branding_tagline") or settings.brand_tagline or "Fleet Operations").strip(),
+        tagline=(kv.get("branding_tagline") or settings.brand_tagline or "Asset Management").strip(),
         instance_name=(kv.get("branding_instance_name") or settings.instance_name or "Primary Site").strip(),
         login_headline=(kv.get("branding_login_headline") or f"Sign in to {brand_name}").strip(),
         footer_text=(kv.get("branding_footer_text") or "").strip(),

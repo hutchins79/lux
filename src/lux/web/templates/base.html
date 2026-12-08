@@ -53,7 +53,7 @@
       <a href="/" class="nav-item {% if active_nav == 'fleet' %}active{% endif %}">
         <span class="nav-left">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          Fleet Matrix
+          Asset Inventory
         </span>
       </a>
       <a href="/jobs" class="nav-item {% if active_nav == 'jobs' %}active{% endif %}">
@@ -85,14 +85,7 @@
         </span>
         {% if discovered_count > 0 %}<span class="nav-badge">{{ discovered_count }}</span>{% endif %}
       </a>
-      <a href="/settings?tab=instances" class="nav-item {% if active_nav == 'settings' and active_tab == 'instances' %}active{% endif %}">
-        <span class="nav-left">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-          Instances
-        </span>
-        {% if remote_instances %}<span class="nav-badge">{{ remote_instances|length + 1 }}</span>{% endif %}
-      </a>
-      <a href="/settings" class="nav-item {% if active_nav == 'settings' and active_tab != 'instances' %}active{% endif %}">
+      <a href="/settings" class="nav-item {% if active_nav == 'settings' %}active{% endif %}">
         <span class="nav-left">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           Settings

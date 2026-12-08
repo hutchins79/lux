@@ -1,1 +1,1 @@
-"""White-labeled notification channels: Telegram, Email (SMTP), and Webhooks."""
+"""Extensible notification channels: Telegram, Email (SMTP), and Webhooks."""

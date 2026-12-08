@@ -1,1 +1,1 @@
-"""White-label branding & Light/Dark theme engine."""
+"""Customizable appearance, branding, and Light/Dark theme engine."""

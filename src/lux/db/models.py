@@ -399,6 +399,26 @@ class PendingApproval(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class AlertChannel(Base):
+    """Extensible notification channel (Telegram, Email, Webhook, and future providers)."""
+
+    __tablename__ = "alert_channels"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)  # telegram | email | webhook
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    encrypted_secrets: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    events: Mapped[list[str]] = mapped_column(
+        JSON, default=lambda: ["job_failed", "host_key_changed", "approval_pending"]
+    )
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_status: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 

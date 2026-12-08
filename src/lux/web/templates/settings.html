@@ -4,10 +4,10 @@
 
 {% block content %}
 <div class="tabs">
-  <a href="/settings?tab=branding" class="tab {% if active_tab == 'branding' %}active{% endif %}">Branding &amp; White-Label</a>
+  <a href="/settings?tab=appearance" class="tab {% if active_tab == 'appearance' %}active{% endif %}">Appearance</a>
   <a href="/settings?tab=instances" class="tab {% if active_tab == 'instances' %}active{% endif %}">Instances &amp; Federation</a>
   <a href="/settings?tab=credentials" class="tab {% if active_tab == 'credentials' %}active{% endif %}">Credentials &amp; SSH Keys</a>
-  <a href="/settings?tab=alerts" class="tab {% if active_tab == 'alerts' %}active{% endif %}">Alerts (Telegram / Email)</a>
+  <a href="/settings?tab=alerts" class="tab {% if active_tab == 'alerts' %}active{% endif %}">Alerts</a>
   <a href="/settings?tab=ai" class="tab {% if active_tab == 'ai' %}active{% endif %}">
     AI Agent Portal &amp; API {% if pending_approvals_count %}<span class="nav-badge" style="margin-left:5px;">{{ pending_approvals_count }}</span>{% endif %}
   </a>
@@ -27,7 +27,7 @@
     <div id="revealed-secret" class="code-box">{{ revealed.token }}</div>
     {% if revealed.hub_url %}
     <div style="margin-top:12px;">
-      <div class="field-label">Remote Spoke Push Endpoint (for zero-inbound-port Work LAN relay)</div>
+      <div class="field-label">Remote Spoke Push Endpoint (zero-inbound-port relay)</div>
       <div class="code-box">POST {{ revealed.hub_url }}  (Authorization: Bearer &lt;token&gt;)</div>
     </div>
     {% endif %}
@@ -35,21 +35,21 @@
 </div>
 {% endif %}
 
-<!-- TAB 1: BRANDING & WHITE-LABEL -->
-{% if active_tab == 'branding' %}
+<!-- TAB 1: APPEARANCE -->
+{% if active_tab == 'appearance' %}
 <div class="grid-2">
   <div class="card">
     <div class="card-header">
       <div>
-        <h3 class="card-title">White-Label Identity &amp; Theme</h3>
-        <div class="card-subtitle">Customize every user-facing name, color, alert prefix, and agent service name.</div>
+        <h3 class="card-title">Appearance &amp; Theme</h3>
+        <div class="card-subtitle">Customize product name, tagline, theme palette, and compiled agent naming.</div>
       </div>
     </div>
-    <form method="post" action="/settings/branding" class="card-body">
+    <form method="post" action="/settings/appearance" class="card-body">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <input type="hidden" id="branding_theme_preset" name="theme_preset" value="{{ branding.theme_preset }}" />
       <div class="form-row">
-        <div class="field"><label class="field-label">Product / Brand Name</label><input type="text" name="brand_name" value="{{ branding.brand_name }}" required /></div>
+        <div class="field"><label class="field-label">Product Name</label><input type="text" name="brand_name" value="{{ branding.brand_name }}" required /></div>
         <div class="field"><label class="field-label">Tagline</label><input type="text" name="tagline" value="{{ branding.tagline }}" /></div>
       </div>
       <div class="form-row">
@@ -57,7 +57,7 @@
         <div class="field"><label class="field-label">Login Screen Headline</label><input type="text" name="login_headline" value="{{ branding.login_headline }}" /></div>
       </div>
       <div class="form-row">
-        <div class="field"><label class="field-label">Custom Footer Text</label><input type="text" name="footer_text" value="{{ branding.footer_text }}" placeholder="© 2026 Your Company" /></div>
+        <div class="field"><label class="field-label">Custom Footer Text</label><input type="text" name="footer_text" value="{{ branding.footer_text }}" placeholder="© 2026 Your Organization" /></div>
         <div class="field"><label class="field-label">Support Link (optional)</label><input type="url" name="support_url" value="{{ branding.support_url }}" placeholder="https://support.example.com" /></div>
       </div>
       <div class="form-row">
@@ -93,7 +93,7 @@
 
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
         <label class="check-label"><input type="checkbox" name="hide_powered_by" value="1" {% if branding.hide_powered_by %}checked{% endif %} /> Hide "Powered by Lux" badge</label>
-        <button type="submit" class="btn btn-primary">Save White-Label Settings</button>
+        <button type="submit" class="btn btn-primary">Save Appearance</button>
       </div>
     </form>
   </div>
@@ -102,7 +102,7 @@
     <div class="card-header">
       <div>
         <h3 class="card-title">Logos, Favicon &amp; Custom CSS</h3>
-        <div class="card-subtitle">Upload separate Light &amp; Dark mode logos or inject an agency override stylesheet.</div>
+        <div class="card-subtitle">Upload custom Light &amp; Dark mode logos or an override stylesheet.</div>
       </div>
     </div>
     <div class="card-body">
@@ -112,7 +112,7 @@
         ('favicon', 'Browser Favicon (SVG/PNG/ICO)', branding.favicon_file),
         ('custom_css', 'Custom Override Stylesheet (.css)', 'custom.css' if branding.has_custom_css else '')
       ] %}
-      <form method="post" action="/settings/branding/asset" enctype="multipart/form-data" style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">
+      <form method="post" action="/settings/appearance/asset" enctype="multipart/form-data" style="padding:10px 0;border-bottom:1px solid var(--border-subtle);">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <input type="hidden" name="slot" value="{{ slot }}" />
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -171,7 +171,7 @@
       </table>
     </div>
     {% else %}
-      <div class="card-body subtext">No remote instances linked yet. Add a Work LAN or remote Lux installation on the right.</div>
+      <div class="card-body subtext">No remote instances linked yet. Add a Work LAN or remote installation on the right.</div>
     {% endif %}
   </div>
 
@@ -190,7 +190,7 @@
           <option value="spoke_relay">Outbound Spoke Relay (Remote site pushes here — zero inbound firewall ports)</option>
         </select>
       </div>
-      <div class="field"><label class="field-label">Remote Instance Base URL (Direct Pull only)</label><input type="url" name="base_url" placeholder="https://work-fleet.example.net" /></div>
+      <div class="field"><label class="field-label">Remote Instance Base URL (Direct Pull only)</label><input type="url" name="base_url" placeholder="https://work-assets.example.net" /></div>
       <div class="field"><label class="field-label">Remote API / Federation Token (Direct Pull only)</label><input type="password" name="remote_token" placeholder="lux_..." /></div>
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <label class="check-label"><input type="checkbox" name="verify_tls" value="1" checked /> Verify TLS</label>
@@ -200,7 +200,7 @@
   </div>
 </div>
 
-<!-- TAB 3: CREDENTIALS & 1-CLICK SSH ONBOARDING -->
+<!-- TAB 3: CREDENTIALS & COLLAPSIBLE SSH KEYS -->
 {% elif active_tab == 'credentials' %}
 <div class="grid-2">
   <div class="card">
@@ -213,7 +213,7 @@
     <form method="post" action="/settings/credentials/generate-ssh" class="card-body">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <div class="form-row">
-        <div class="field"><label class="field-label">Key Name</label><input type="text" name="name" placeholder="fleet-ed25519" required /></div>
+        <div class="field"><label class="field-label">Key Name</label><input type="text" name="name" placeholder="assets-ed25519" required /></div>
         <div class="field"><label class="field-label">SSH Username</label><input type="text" name="username" value="Administrator" required /></div>
       </div>
       <button type="submit" class="btn btn-primary btn-sm">Generate Ed25519 Keypair</button>
@@ -246,41 +246,54 @@
 </div>
 
 <div class="card">
-  <div class="card-header"><h3 class="card-title">Encrypted Vault Entries &amp; Copyable Onboarding Scripts</h3></div>
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">Encrypted Vault Entries ({{ credentials|length }})</h3>
+      <div class="card-subtitle">Click any entry to expand onboarding scripts and key details.</div>
+    </div>
+  </div>
   <div class="card-body">
     {% for c in credentials %}
-    <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:14px;margin-bottom:14px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <div>
+    <details class="cred-accordion">
+      <summary>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;">
+          <span class="cred-chevron">&#9654;</span>
           <strong>{{ c.name }}</strong>
           <span class="badge badge-muted">{{ c.kind }}</span>
           {% if c.username %}<span class="subtext mono">user={{ c.username }}</span>{% endif %}
-          {% if c.key_fingerprint %}<div class="subtext mono">{{ c.key_fingerprint }}</div>{% endif %}
+          {% if c.key_fingerprint %}<span class="subtext mono">{{ c.key_fingerprint }}</span>{% endif %}
         </div>
-        <form method="post" action="/settings/credentials/{{ c.id }}/delete" onsubmit="return confirm('Delete credential {{ c.name }}?');">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-          <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-        </form>
-      </div>
-      {% if onboarding_scripts.get(c.id) %}
-      <div class="grid-2" style="margin-top:12px;">
-        <div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span class="field-label" style="margin:0;">Windows 11 24H2/25H2 OpenSSH 1-Liner (Admin PowerShell)</span>
-            <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'win-ssh-{{ c.id }}')">Copy</button>
+        <span class="subtext">Expand</span>
+      </summary>
+      <div class="cred-body">
+        {% if onboarding_scripts.get(c.id) %}
+        <div class="grid-2" style="margin-bottom:12px;">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <span class="field-label" style="margin:0;">Windows 11 24H2/25H2 OpenSSH 1-Liner (Admin PowerShell)</span>
+              <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'win-ssh-{{ c.id }}')">Copy</button>
+            </div>
+            <div id="win-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows }}</div>
           </div>
-          <div id="win-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows }}</div>
-        </div>
-        <div>
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-            <span class="field-label" style="margin:0;">Linux OpenSSH 1-Liner (Bash)</span>
-            <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <span class="field-label" style="margin:0;">Linux OpenSSH 1-Liner (Bash)</span>
+              <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
+            </div>
+            <div id="lnx-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux }}</div>
           </div>
-          <div id="lnx-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux }}</div>
+        </div>
+        {% else %}
+          <p class="subtext" style="margin:0 0 12px;">Secret payload stored encrypted with AES-256-GCM.{% if c.description %} {{ c.description }}{% endif %}</p>
+        {% endif %}
+        <div style="display:flex;justify-content:flex-end;">
+          <form method="post" action="/settings/credentials/{{ c.id }}/delete" onsubmit="return confirm('Delete credential {{ c.name }}?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+            <button type="submit" class="btn btn-danger btn-sm">Delete Credential</button>
+          </form>
         </div>
       </div>
-      {% endif %}
-    </div>
+    </details>
     {% else %}
       <div class="subtext">No credentials stored yet. Generate an Ed25519 SSH keypair above or import one below.</div>
     {% endfor %}
@@ -313,62 +326,257 @@
   </div>
 </div>
 
-<!-- TAB 4: ALERTS (TELEGRAM & EMAIL) -->
+<!-- TAB 4: ALERTS (EXTENSIBLE CHANNEL LIST + ADD / EDIT / PER-ALERT TEST) -->
 {% elif active_tab == 'alerts' %}
 <div class="card">
   <div class="card-header">
     <div>
-      <h3 class="card-title">White-Labeled Notifications</h3>
-      <div class="card-subtitle">All outgoing Telegram &amp; Email subjects use your configured Brand Name ({{ branding.brand_name }}).</div>
+      <h3 class="card-title">Notifications &amp; Alert Channels</h3>
+      <div class="card-subtitle">Manage configured alert destinations. Currently supports Telegram, Email (SMTP), and Webhooks.</div>
     </div>
-    <form method="post" action="/settings/alerts/test">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-      <button type="submit" class="btn btn-sm">Send Test Alert</button>
-    </form>
+    <button type="button" class="btn btn-primary btn-sm" onclick="luxOpenAlertModal(null)">+ Add Alert</button>
   </div>
-  <form method="post" action="/settings/alerts" class="card-body">
+
+  {% if alert_rows %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Channel</th>
+          <th>Destination</th>
+          <th>Events</th>
+          <th>Status / Last Test</th>
+          <th style="text-align:right;">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in alert_rows %}
+        <tr>
+          <td style="font-weight:650;">{{ a.name }}</td>
+          <td><span class="badge badge-info">{{ a.kind_label }}</span></td>
+          <td class="mono subtext">{{ a.target }}</td>
+          <td>
+            {% for ev in a.events %}
+              <span class="badge badge-muted" style="margin:1px 2px 1px 0;">{{ ev }}</span>
+            {% else %}
+              <span class="subtext">none</span>
+            {% endfor %}
+          </td>
+          <td>
+            <span class="badge {% if a.is_enabled %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Enabled' if a.is_enabled else 'Paused' }}</span>
+            {% if a.last_test_status %}
+              <div class="subtext" style="margin-top:3px;color:{% if a.last_test_status == 'ok' %}var(--ok){% else %}var(--danger){% endif %};">
+                Test: {{ a.last_test_status[:55] }}
+              </div>
+            {% endif %}
+          </td>
+          <td style="text-align:right;white-space:nowrap;">
+            <form method="post" action="/settings/alerts/{{ a.id }}/test" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-sm">Test</button>
+            </form>
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-alert='{{ {
+                "id": a.id,
+                "name": a.name,
+                "kind": a.kind,
+                "is_enabled": a.is_enabled,
+                "config": a.config,
+                "events": a.events,
+                "has_secrets": a.has_secrets
+              } | tojson }}'
+              onclick="luxOpenAlertModal(JSON.parse(this.dataset.alert))"
+            >Edit</button>
+            <form method="post" action="/settings/alerts/{{ a.id }}/toggle" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-sm">{{ 'Pause' if a.is_enabled else 'Enable' }}</button>
+            </form>
+            <form method="post" action="/settings/alerts/{{ a.id }}/delete" style="display:inline;" onsubmit="return confirm('Delete alert {{ a.name }}?');">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <p style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:6px;">No alert channels configured yet</p>
+    <p style="margin-bottom:16px;">Add a Telegram bot, Email (SMTP), or Webhook destination and test it directly.</p>
+    <button type="button" class="btn btn-primary" onclick="luxOpenAlertModal(null)">+ Add Alert</button>
+  </div>
+  {% endif %}
+</div>
+
+<!-- Add / Edit Alert Modal -->
+<dialog id="alert-modal" class="modal">
+  <div class="card-header">
+    <h3 class="card-title" id="alert-modal-title">Add Alert Channel</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+  </div>
+  <form id="alert-form" method="post" action="/settings/alerts/save" class="card-body">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <div class="grid-2">
-      <div>
-        <h4 style="margin:0 0 10px;">Telegram Bot</h4>
-        <div class="field"><label class="check-label"><input type="checkbox" name="telegram_enabled" value="1" {% if alert_cfg.telegram_enabled %}checked{% endif %} /> Enable Telegram alerts</label></div>
-        <div class="field"><label class="field-label">Bot Token (leave blank to keep existing)</label><input type="password" name="telegram_bot_token" placeholder="{% if alert_cfg.telegram_bot_token %}•••••••• (saved){% else %}123456:ABC...{% endif %}" /></div>
-        <div class="field"><label class="field-label">Chat ID</label><input type="text" name="telegram_chat_id" value="{{ alert_cfg.telegram_chat_id }}" placeholder="-1001234567890" /></div>
+    <input type="hidden" id="alert-id" name="channel_id" value="" />
 
-        <h4 style="margin:18px 0 10px;">Webhook (Optional — ntfy / Discord / JSON)</h4>
-        <div class="field"><label class="check-label"><input type="checkbox" name="webhook_enabled" value="1" {% if alert_cfg.webhook_enabled %}checked{% endif %} /> Enable Webhook</label></div>
-        <div class="field"><label class="field-label">Webhook URL</label><input type="url" name="webhook_url" value="{{ alert_cfg.webhook_url }}" /></div>
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">Alert Name</label>
+        <input type="text" id="alert-name" name="name" placeholder="Ops Telegram or Admin Email" required />
       </div>
-
-      <div>
-        <h4 style="margin:0 0 10px;">Email (SMTP)</h4>
-        <div class="field"><label class="check-label"><input type="checkbox" name="email_enabled" value="1" {% if alert_cfg.email_enabled %}checked{% endif %} /> Enable Email alerts</label></div>
-        <div class="form-row">
-          <div class="field"><label class="field-label">SMTP Host</label><input type="text" name="email_host" value="{{ alert_cfg.email_host }}" placeholder="smtp.example.com" /></div>
-          <div class="field"><label class="field-label">Port</label><input type="number" name="email_port" value="{{ alert_cfg.email_port }}" /></div>
-        </div>
-        <div class="form-row">
-          <div class="field"><label class="field-label">SMTP Username</label><input type="text" name="email_username" value="{{ alert_cfg.email_username }}" /></div>
-          <div class="field"><label class="field-label">SMTP Password</label><input type="password" name="email_password" placeholder="{% if alert_cfg.email_password %}•••••••• (saved){% endif %}" /></div>
-        </div>
-        <div class="form-row">
-          <div class="field"><label class="field-label">From Email</label><input type="email" name="email_from" value="{{ alert_cfg.email_from }}" placeholder="fleet@example.com" /></div>
-          <div class="field"><label class="field-label">To Email</label><input type="email" name="email_to" value="{{ alert_cfg.email_to }}" placeholder="ops@example.com" /></div>
-        </div>
-        <label class="check-label"><input type="checkbox" name="email_tls" value="1" {% if alert_cfg.email_tls %}checked{% endif %} /> Use STARTTLS</label>
+      <div class="field">
+        <label class="field-label">Channel Type</label>
+        <select id="alert-kind" name="kind" onchange="luxSwitchAlertKind()">
+          {% for k, lbl in alert_kinds.items() %}
+          <option value="{{ k }}">{{ lbl }}</option>
+          {% endfor %}
+        </select>
       </div>
     </div>
 
-    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
-      <div style="display:flex;gap:14px;flex-wrap:wrap;">
-        {% for ev, lbl in [('job_failed','Job Failed'), ('job_completed','Job Completed'), ('host_key_changed','SSH Key Changed'), ('approval_pending','AI Approval Needed')] %}
-        <label class="check-label"><input type="checkbox" name="events" value="{{ ev }}" {% if ev in alert_cfg.events %}checked{% endif %} /> {{ lbl }}</label>
+    <!-- Telegram Fields -->
+    <div id="alert-fields-telegram">
+      <div class="form-row">
+        <div class="field">
+          <label class="field-label">Bot Token</label>
+          <input type="password" id="alert-bot-token" name="bot_token" placeholder="123456:ABC..." />
+        </div>
+        <div class="field">
+          <label class="field-label">Chat ID</label>
+          <input type="text" id="alert-chat-id" name="chat_id" placeholder="-1001234567890" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Email SMTP Fields -->
+    <div id="alert-fields-email" style="display:none;">
+      <div class="form-row">
+        <div class="field"><label class="field-label">SMTP Host</label><input type="text" id="alert-smtp-host" name="smtp_host" placeholder="smtp.example.com" /></div>
+        <div class="field"><label class="field-label">Port</label><input type="number" id="alert-smtp-port" name="smtp_port" value="587" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">SMTP Username</label><input type="text" id="alert-smtp-user" name="smtp_username" /></div>
+        <div class="field"><label class="field-label">SMTP Password</label><input type="password" id="alert-smtp-pass" name="smtp_password" /></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label class="field-label">From Email</label><input type="email" id="alert-from" name="from_addr" placeholder="alerts@example.com" /></div>
+        <div class="field"><label class="field-label">To Email</label><input type="email" id="alert-to" name="to_addr" placeholder="ops@example.com" /></div>
+      </div>
+      <div class="field">
+        <label class="check-label"><input type="checkbox" id="alert-tls" name="use_starttls" value="1" checked /> Use STARTTLS</label>
+      </div>
+    </div>
+
+    <!-- Webhook Fields -->
+    <div id="alert-fields-webhook" style="display:none;">
+      <div class="field"><label class="field-label">Webhook URL</label><input type="url" id="alert-webhook-url" name="webhook_url" placeholder="https://hooks.example.com/notify" /></div>
+      <div class="field"><label class="field-label">Optional Bearer Secret</label><input type="password" id="alert-webhook-secret" name="webhook_secret" placeholder="Optional Authorization header token" /></div>
+    </div>
+
+    <div class="field">
+      <label class="field-label">Trigger Events</label>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        {% for ev, lbl in alert_event_catalog %}
+        <label class="check-label"><input type="checkbox" class="alert-ev-cb" name="events" value="{{ ev }}" /> {{ lbl }}</label>
         {% endfor %}
       </div>
-      <button type="submit" class="btn btn-primary">Save Alert Channels</button>
+    </div>
+
+    <div class="field">
+      <label class="check-label"><input type="checkbox" id="alert-enabled" name="is_enabled" value="1" checked /> Enabled</label>
+    </div>
+
+    <div id="alert-test-result" style="display:none;margin-bottom:12px;"></div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;">
+      <button type="button" class="btn btn-sm" id="alert-test-btn" onclick="luxTestDraftAlert()">Test Alert</button>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Alert</button>
+      </div>
     </div>
   </form>
-</div>
+</dialog>
+
+<script>
+function luxSwitchAlertKind() {
+  const kind = document.getElementById("alert-kind").value;
+  ["telegram", "email", "webhook"].forEach((k) => {
+    const el = document.getElementById("alert-fields-" + k);
+    if (el) el.style.display = (k === kind) ? "block" : "none";
+  });
+}
+
+function luxOpenAlertModal(data) {
+  const dlg = document.getElementById("alert-modal");
+  const title = document.getElementById("alert-modal-title");
+  const resBox = document.getElementById("alert-test-result");
+  resBox.style.display = "none";
+  resBox.textContent = "";
+
+  document.getElementById("alert-id").value = data ? data.id : "";
+  document.getElementById("alert-name").value = data ? data.name : "";
+  document.getElementById("alert-kind").value = data ? data.kind : "telegram";
+  document.getElementById("alert-enabled").checked = data ? !!data.is_enabled : true;
+
+  const cfg = (data && data.config) ? data.config : {};
+  document.getElementById("alert-chat-id").value = cfg.chat_id || "";
+  document.getElementById("alert-bot-token").value = "";
+  document.getElementById("alert-bot-token").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "123456:ABC...";
+
+  document.getElementById("alert-smtp-host").value = cfg.smtp_host || "";
+  document.getElementById("alert-smtp-port").value = cfg.smtp_port || 587;
+  document.getElementById("alert-smtp-user").value = cfg.smtp_username || "";
+  document.getElementById("alert-smtp-pass").value = "";
+  document.getElementById("alert-smtp-pass").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "";
+  document.getElementById("alert-from").value = cfg.from_addr || "";
+  document.getElementById("alert-to").value = cfg.to_addr || "";
+  document.getElementById("alert-tls").checked = cfg.use_starttls !== undefined ? !!cfg.use_starttls : true;
+
+  document.getElementById("alert-webhook-url").value = cfg.webhook_url || "";
+  document.getElementById("alert-webhook-secret").value = "";
+  document.getElementById("alert-webhook-secret").placeholder = (data && data.has_secrets) ? "•••••••• (leave blank to keep)" : "Optional Bearer token";
+
+  const evs = (data && data.events) ? data.events : ["job_failed", "host_key_changed", "approval_pending"];
+  document.querySelectorAll(".alert-ev-cb").forEach((cb) => {
+    cb.checked = evs.includes(cb.value);
+  });
+
+  title.textContent = data ? ("Edit Alert: " + data.name) : "Add Alert Channel";
+  luxSwitchAlertKind();
+  dlg.showModal();
+}
+
+async function luxTestDraftAlert() {
+  const btn = document.getElementById("alert-test-btn");
+  const resBox = document.getElementById("alert-test-result");
+  const form = document.getElementById("alert-form");
+  btn.disabled = true;
+  btn.textContent = "Testing...";
+  resBox.style.display = "none";
+  try {
+    const resp = await fetch("/settings/alerts/test-draft", {
+      method: "POST",
+      body: new FormData(form),
+    });
+    const body = await resp.json();
+    resBox.className = "flash " + (body.ok ? "flash-ok" : "flash-err");
+    resBox.textContent = body.detail || (body.ok ? "Test succeeded." : "Test failed.");
+    resBox.style.display = "flex";
+  } catch (err) {
+    resBox.className = "flash flash-err";
+    resBox.textContent = "Test request failed: " + err;
+    resBox.style.display = "flex";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test Alert";
+  }
+}
+</script>
 
 <!-- TAB 5: UNIVERSAL AI AGENT PORTAL & API TOKENS -->
 {% elif active_tab == 'ai' %}
@@ -377,7 +585,7 @@
     <div class="card-header">
       <div>
         <h3 class="card-title">Universal AI Agent Portal &amp; REST API</h3>
-        <div class="card-subtitle">Connect any MCP-capable AI agent or Command Center with scoped Bearer tokens.</div>
+        <div class="card-subtitle">Connect any MCP-capable AI agent or external dashboard with scoped Bearer tokens.</div>
       </div>
     </div>
     <div class="card-body">
@@ -386,15 +594,15 @@
         <div class="code-box">{{ public_url }}/mcp   (Header: Authorization: Bearer &lt;token&gt;)</div>
       </div>
       <div class="field">
-        <div class="field-label">OpenAPI REST Endpoint (Command Center / Scripts)</div>
+        <div class="field-label">OpenAPI REST Endpoint (Dashboards / Scripts)</div>
         <div class="code-box">{{ public_url }}/api/v1/summary   |   Swagger Docs: {{ public_url }}/docs</div>
       </div>
 
       <form method="post" action="/settings/tokens/create" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <div class="form-row">
-          <div class="field"><label class="field-label">Agent / Client Name</label><input type="text" name="name" placeholder="ops-agent or command-center" required /></div>
-          <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Read-only fleet status & approval-gated patching" /></div>
+          <div class="field"><label class="field-label">Agent / Client Name</label><input type="text" name="name" placeholder="ops-agent or dashboard" required /></div>
+          <div class="field"><label class="field-label">Description</label><input type="text" name="description" placeholder="Read-only asset status & approval-gated patching" /></div>
         </div>
         <div class="field">
           <div class="field-label">Allowed Scopes</div>

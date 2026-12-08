@@ -60,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await engine.dispose()
 
     app = FastAPI(
-        title=f"{cfg.brand_name} Fleet Operations",
+        title=f"{cfg.brand_name} — {cfg.brand_tagline}",
         version=__version__,
         lifespan=lifespan,
     )

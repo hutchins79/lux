@@ -15,5 +15,5 @@
   <path d="M32 25.5 L38.5 32 L32 38.5 L25.5 32 Z" fill="#FFFBEB"/>
   <circle cx="32" cy="32" r="2.5" fill="#09090D"/>
   <text x="76" y="38" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="30" font-weight="800" letter-spacing="-0.04em">Lux</text>
-  <text x="77" y="53" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="10.5" font-weight="600" letter-spacing="0.14em">FLEET OPERATIONS</text>
+  <text x="77" y="53" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif" font-size="10.5" font-weight="600" letter-spacing="0.14em">ASSET MANAGEMENT</text>
 </svg>

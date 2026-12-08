@@ -7,11 +7,11 @@ import (
 	"runtime"
 )
 
-// Build-time white-label defaults (overridable via Go -ldflags or CLI flags).
+// Build-time customizable defaults (overridable via Go -ldflags or CLI flags).
 var (
 	Version            = "0.1.0"
 	DefaultServiceName = "lux-agent"
-	DefaultDisplayName = "Lux Fleet Agent"
+	DefaultDisplayName = "Lux Asset Agent"
 )
 
 type AgentConfig struct {

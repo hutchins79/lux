@@ -2,11 +2,11 @@
   <img src="src/lux/web/static/branding/lux-icon-192.png" alt="Lux" width="84" height="84" />
 </p>
 
-<h1 align="center">Lux</h1>
+<h1 align="center">Lux — Asset Management</h1>
 
-**Self-hosted, white-labelable hybrid SSH + compiled agent fleet inventory, OS patching, and software deployment platform for Windows and Linux.**
+**Self-hosted, customizable hybrid SSH + compiled agent asset inventory, OS patching, and software deployment platform for Windows and Linux.**
 
-Lux is built as a clean, modern, zero-SMB alternative to Lansweeper Free & LsAgent — engineered to survive Windows 11 24H2/25H2 SMB signing & NTLM hardening without opaque credential pinning or enterprise bloat.
+Lux is built as a clean, modern, zero-SMB asset management and patching platform — engineered to survive Windows 11 24H2/25H2 SMB signing & NTLM hardening without opaque credential pinning or enterprise bloat.
 
 ## Highlights
 
@@ -15,7 +15,7 @@ Lux is built as a clean, modern, zero-SMB alternative to Lansweeper Free & LsAge
 * **Deterministic Windows & Linux Patching** — Built-in `NT AUTHORITY\SYSTEM` Scheduled Task trampoline (over SSH) or native `SYSTEM` service context (via `lux-agent`), automatic **USO UI refresh**, Linux `apt`/`dnf`/`apk`/`pacman` upgrades, coordinated reboots, and Canary / Serial / Parallel rollouts.
 * **Durable Artifact Vault & Ordered Patch Chains** — Host `.msp`, `.msi`, `.exe`, `.deb`, `.rpm`, and scripts with SHA-256 verification and idempotent sequential patch chains (including QuickBooks Desktop `R`-level registry verification, service stop/start, and Defender exclusion checks).
 * **Editable Network Ranges & Proxmox VE Safety** — Manage editable LAN/VPN CIDRs with opt-in TCP/22 discovery into a review Inbox, plus automated **Proxmox pre-patch VM snapshots** and **break-glass `qm guest exec`** recovery.
-* **Modern Light/Dark UI & Full White-Labeling** — 100% air-gapped UI (zero external CDNs) with Light/Dark/System themes, accent presets, and live-customizable product name, logos, favicon, custom CSS, branded alerts, and white-labelable agent service names.
+* **Modern Light/Dark UI & Customizable Appearance** — 100% air-gapped UI (zero external CDNs) with Light/Dark/System themes, accent presets, and live-customizable product name, logos, favicon, custom CSS, branded alerts, and customizable agent service names.
 * **Universal AI Agent Portal & Alerts** — Native **Telegram**, **Email (SMTP)**, and webhook alerts, OpenAPI REST (`/api/v1`), and a **FastMCP (`/mcp`)** AI Agent Portal with scoped Bearer tokens and a human-in-the-loop Approval Queue.
 
 ## Quick Start (Docker Compose)
@@ -35,7 +35,7 @@ Open `http://localhost:8080` and sign in with your configured admin password.
 * [Compiled Agent (`lux-agent`) Setup](docs/setup-agent.md)
 * [Multi-Instance Federation](docs/setup-federation.md)
 * [Proxmox VE Integration](docs/setup-proxmox.md)
-* [White-Labeling & Theming](docs/setup-whitelabel.md)
+* [Appearance & Theme Customization](docs/setup-appearance.md)
 
 ## License
 

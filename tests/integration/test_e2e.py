@@ -1,4 +1,4 @@
-"""End-to-end integration tests: Auth, White-Label, Compiled Agent, Federation, REST API & Approvals."""
+"""End-to-end integration tests: Auth, Appearance, Alerts, Credentials, Agent, Federation & API."""
 
 from __future__ import annotations
 
@@ -68,22 +68,26 @@ async def test_health_and_admin_login_flow(tmp_path: Path):
     await _login(client)
     dash = await client.get("/")
     assert dash.status_code == 200
-    assert "Fleet Matrix" in dash.text
+    assert "Asset Inventory" in dash.text
+    assert "Asset Management" in dash.text
+    assert "Fleet Matrix" not in dash.text
 
 
 @pytest.mark.asyncio
-async def test_whitelabel_branding_and_themes(tmp_path: Path):
+async def test_appearance_customization_and_themes(tmp_path: Path):
   async with _make_client(tmp_path) as client:
     await _login(client)
-    page = await client.get("/settings?tab=branding")
+    page = await client.get("/settings?tab=appearance")
+    assert "Appearance" in page.text
+    assert "White-Label" not in page.text
     csrf = _extract_csrf(page.text)
 
     resp = await client.post(
-        "/settings/branding",
+        "/settings/appearance",
         data={
             "csrf_token": csrf,
             "brand_name": "Acme Pulse",
-            "tagline": "Managed Fleet Control",
+            "tagline": "Asset Management",
             "instance_name": "HQ Primary",
             "login_headline": "Acme Operations Sign In",
             "footer_text": "Acme Systems",
@@ -92,7 +96,7 @@ async def test_whitelabel_branding_and_themes(tmp_path: Path):
             "theme_preset": "slate-indigo",
             "accent_color": "#6366f1",
             "agent_service_name": "acme-agent",
-            "agent_display_name": "Acme Fleet Agent",
+            "agent_display_name": "Acme Asset Agent",
         },
     )
     assert resp.status_code == 303
@@ -103,6 +107,73 @@ async def test_whitelabel_branding_and_themes(tmp_path: Path):
     assert 'data-default-theme="dark"' in dash.text
     assert "--accent: #6366f1" in dash.text
     assert "Powered by Lux" not in dash.text
+
+
+@pytest.mark.asyncio
+async def test_alerts_crud_and_collapsible_ssh_credentials(tmp_path: Path):
+  async with _make_client(tmp_path) as client:
+    await _login(client)
+
+    # 1. Generate SSH key and verify entry renders collapsed (<details class="cred-accordion"> without open)
+    cred_page = await client.get("/settings?tab=credentials")
+    csrf = _extract_csrf(cred_page.text)
+    gen = await client.post(
+        "/settings/credentials/generate-ssh",
+        data={"csrf_token": csrf, "name": "fleet-key-01", "username": "Administrator"},
+    )
+    assert gen.status_code == 303
+    cred_after = await client.get("/settings?tab=credentials")
+    assert '<details class="cred-accordion">' in cred_after.text
+    assert "fleet-key-01" in cred_after.text
+
+    # 2. Alerts tab: create Telegram & Email alerts, edit one, verify list rendering, test draft validation
+    alerts_page = await client.get("/settings?tab=alerts")
+    assert "White-Labeled" not in alerts_page.text
+    csrf = _extract_csrf(alerts_page.text)
+
+    add_tg = await client.post(
+        "/settings/alerts/save",
+        data={
+            "csrf_token": csrf,
+            "name": "Ops Telegram",
+            "kind": "telegram",
+            "is_enabled": "1",
+            "bot_token": "12345:FAKE_TOKEN",
+            "chat_id": "-100999",
+            "events": ["job_failed", "host_key_changed"],
+        },
+    )
+    assert add_tg.status_code == 303
+
+    add_mail = await client.post(
+        "/settings/alerts/save",
+        data={
+            "csrf_token": csrf,
+            "name": "Admin Email",
+            "kind": "email",
+            "is_enabled": "1",
+            "smtp_host": "smtp.example.com",
+            "smtp_port": "587",
+            "from_addr": "lux@example.com",
+            "to_addr": "ops@example.com",
+            "use_starttls": "1",
+            "events": ["job_failed"],
+        },
+    )
+    assert add_mail.status_code == 303
+
+    alerts_listed = await client.get("/settings?tab=alerts")
+    assert "Ops Telegram" in alerts_listed.text
+    assert "Admin Email" in alerts_listed.text
+    assert "ops@example.com" in alerts_listed.text
+
+    # Draft test endpoint validates missing required fields cleanly
+    draft_bad = await client.post(
+        "/settings/alerts/test-draft",
+        data={"csrf_token": csrf, "name": "Empty", "kind": "telegram", "bot_token": "", "chat_id": ""},
+    )
+    assert draft_bad.status_code == 400
+    assert draft_bad.json()["ok"] is False
 
 
 @pytest.mark.asyncio

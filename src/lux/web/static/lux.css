@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Lux — Modern Air-Gapped Design System (Light & Dark + White-Label Tokens)
+   Lux — Modern Air-Gapped Design System (Light & Dark + Customizable Tokens)
    ========================================================================== */
 
 :root {
@@ -593,3 +593,34 @@ dialog.modal::backdrop { background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(
   text-align: center;
   color: var(--text-muted);
 }
+
+/* ---- Collapsible Credential Accordion ---- */
+details.cred-accordion {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  margin-bottom: 10px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+details.cred-accordion > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 15px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  transition: background 0.14s ease;
+}
+details.cred-accordion > summary::-webkit-details-marker { display: none; }
+details.cred-accordion > summary:hover { background: var(--bg-hover); }
+details.cred-accordion[open] > summary { border-bottom: 1px solid var(--border-subtle); }
+.cred-chevron {
+  display: inline-block;
+  width: 14px;
+  color: var(--text-muted);
+  transition: transform 0.15s ease;
+  font-size: 11px;
+}
+details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
+.cred-body { padding: 14px 16px; background: var(--bg-canvas); }

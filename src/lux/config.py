@@ -51,9 +51,9 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = Field(default=True)
     retention_days: int = Field(default=90, ge=1, le=3650)
 
-    # White-Label Boot Defaults (overridable live in Settings -> Branding)
+    # Customizable Appearance Boot Defaults (overridable live in Settings -> Appearance)
     brand_name: str = Field(default="Lux")
-    brand_tagline: str = Field(default="Fleet Operations")
+    brand_tagline: str = Field(default="Asset Management")
     theme_default: str = Field(default="system")
     accent_color: str = Field(default="#f59e0b")
 
