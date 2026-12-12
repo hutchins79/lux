@@ -140,7 +140,7 @@ code, pre, .mono { font-family: var(--font-mono); }
   margin-bottom: 10px;
 }
 
-.drawer-close-btn, .drawer-open-btn { display: none; }
+.btn.drawer-close-btn, .btn.drawer-open-btn { display: none; }
 
 .brand-header {
   display: flex;
@@ -953,8 +953,8 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
   grid-template-columns: 1fr;
 }
 
-:root[data-viewport="mobile"] .drawer-open-btn,
-:root[data-viewport="mobile"] .drawer-close-btn {
+:root[data-viewport="mobile"] .btn.drawer-open-btn,
+:root[data-viewport="mobile"] .btn.drawer-close-btn {
   display: inline-flex;
 }
 

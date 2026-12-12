@@ -438,6 +438,15 @@ async def bulk_host_action(
             triggered_by=auth,
         )
         return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    if action == "reboot":
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=host_ids,
+            job_type="reboot",
+            job_name="Bulk Host Reboot",
+            config={"verify_after_reboot": True, "reboot_initial_delay": 15},
+            triggered_by=auth,
+        )
+        return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
     if action == "template" and template_id:
         try:
             run_id = await rt.orchestrator.start_from_template(
@@ -1006,6 +1015,27 @@ async def trigger_host_update(
         )
     except ValueError as exc:
         return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/reboot")
+async def trigger_host_reboot(request: Request, host_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    try:
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="reboot",
+            job_name="Host Reboot",
+            config={"verify_after_reboot": True, "reboot_initial_delay": 15},
+            triggered_by=auth,
+        )
+    except ValueError as exc:
+        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 

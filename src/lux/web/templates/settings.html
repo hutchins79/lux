@@ -868,11 +868,11 @@
         </div>
         <div class="field">
           <label class="field-label">Allowed Scopes</label>
-          <div style="display:flex;gap:14px;flex-wrap:wrap;">
-            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:read" checked /> fleet:read</label>
-            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:scan" /> fleet:scan</label>
-            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:run" /> fleet:run</label>
-            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:breakglass" /> fleet:breakglass</label>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:read" checked /> <code>fleet:read</code> <span class="subtext">— Read hosts, inventory, software, and job run status</span></label>
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:scan" /> <code>fleet:scan</code> <span class="subtext">— Trigger inventory scans on hosts</span></label>
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:run" /> <code>fleet:run</code> <span class="subtext">— Execute patches, packages, scripts, templates, and reboots</span></label>
+            <label class="check-label"><input type="checkbox" name="scopes" value="fleet:breakglass" /> <code>fleet:breakglass</code> <span class="subtext">— Emergency Proxmox VE out-of-band VM recovery (<code>qm guest exec</code> when SSH is unreachable)</span></label>
           </div>
         </div>
         <div class="field">

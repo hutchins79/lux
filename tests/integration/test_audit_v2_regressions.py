@@ -369,3 +369,50 @@ async def test_federation_recreated_host_and_reboot_marker_and_heartbeat(tmp_pat
             assert refreshed is not None
             assert refreshed.agent_online is False
             assert refreshed.status == "offline"
+
+
+@pytest.mark.asyncio
+async def test_v022_reboot_detection_reboot_action_and_desktop_drawer_css(tmp_path: Path) -> None:
+    """#50, #51, #52: No PFRO false positives, 1-click Reboot Host UI/route, Desktop drawer CSS, API scope docs."""
+    from lux.collectors.windows import WINDOWS_INVENTORY_PS1
+    from lux.runners.orchestrator import _build_reboot_script
+
+    assert "PendingFileRenameOperations" not in WINDOWS_INVENTORY_PS1
+    assert "Component Based Servicing\\RebootPending" in WINDOWS_INVENTORY_PS1
+    assert "WindowsUpdate\\Auto Update\\RebootRequired" in WINDOWS_INVENTORY_PS1
+    assert "LUX_REBOOT_INITIATED=true" in _build_reboot_script("windows")
+    assert "LUX_REBOOT_INITIATED=true" in _build_reboot_script("linux")
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        dash = await client.get("/")
+        csrf = _extract_csrf(dash.text)
+        assert "luxSubmitBulk('reboot')" in dash.text
+
+        # Drawer icons must be hidden on Desktop via .btn.drawer-* specificity
+        css = (await client.get("/static/lux.css")).text
+        assert ".btn.drawer-close-btn, .btn.drawer-open-btn { display: none; }" in css
+        assert ':root[data-viewport="mobile"] .btn.drawer-open-btn' in css
+
+        # API scope docs explain fleet:breakglass
+        settings_ai = await client.get("/settings?tab=ai")
+        assert settings_ai.status_code == 200
+        assert "qm guest exec" in settings_ai.text
+
+        # Add a host with reboot_required=True and verify Host Detail renders Reboot Now + Reboot Host
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "win-reb", "address": "192.0.2.77", "os_family": "windows"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            h = (await session.execute(select(Host).where(Host.hostname == "win-reb"))).scalar_one()
+            h.reboot_required = True
+            await session.commit()
+            hid = h.id
+
+        detail = await client.get(f"/hosts/{hid}")
+        assert detail.status_code == 200
+        assert f'action="/hosts/{hid}/reboot"' in detail.text
+        assert "Reboot Now" in detail.text
+        assert "Reboot Host" in detail.text
+

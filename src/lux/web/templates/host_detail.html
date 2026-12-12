@@ -15,9 +15,19 @@
       {% if host.proxmox_server_id %}Snapshot &amp; Patch{% else %}Patch{% endif %}
     </button>
   </form>
+  {% if host.reboot_required %}
+  <form method="post" action="/hosts/{{ host.id }}/reboot" style="display:inline;" data-confirm="Reboot {{ host.hostname }} now? Active sessions will be disconnected.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <button type="submit" class="btn btn-danger btn-sm">Reboot Now</button>
+  </form>
+  {% endif %}
   <details class="action-menu">
     <summary class="btn btn-sm btn-icon" aria-label="More host actions" title="More actions">&#8943;</summary>
     <div class="action-menu-list">
+      <form method="post" action="/hosts/{{ host.id }}/reboot" data-confirm="Reboot {{ host.hostname }} now? Active sessions will be disconnected.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <button type="submit" class="action-menu-item">Reboot Host</button>
+      </form>
       <form method="post" action="/hosts/{{ host.id }}/test-connection">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Test Connection</button>

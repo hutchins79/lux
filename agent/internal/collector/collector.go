@@ -103,10 +103,12 @@ $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Obj
     }
 })
 
-$reb = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
-       (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
-$pfro = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations
-if ($pfro.PendingFileRenameOperations) { $reb = $true }
+$rebootReasons = @()
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $rebootReasons += 'CBS:RebootPending' }
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootInProgress') { $rebootReasons += 'CBS:RebootInProgress' }
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $rebootReasons += 'WindowsUpdate:RebootRequired' }
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\PostRebootReporting') { $rebootReasons += 'WindowsUpdate:PostRebootReporting' }
+$reb = ($rebootReasons.Count -gt 0)
 
 $pending = @()
 try {
@@ -168,7 +170,7 @@ if ($qb.Count -gt 0) {
     domain_or_workgroup = if ($cs -and $cs.PartOfDomain) { "DOMAIN:$($cs.Domain)" } else { "WORKGROUP:$($cs.Workgroup)" }
     os_version_summary = "$($os.Caption) $dv ($bld)".Trim()
     uptime_seconds = $uptimeSec
-    os_info = [ordered]@{ caption = $os.Caption; display_version = $dv; build = $bld; architecture = $os.OSArchitecture }
+    os_info = [ordered]@{ caption = $os.Caption; display_version = $dv; build = $bld; architecture = $os.OSArchitecture; reboot_reasons = $rebootReasons }
     hardware_info = [ordered]@{
         cpu_model = if ($cpu) { $cpu.Name.Trim() } else { 'Unknown' }
         cpu_cores = if ($cpu) { [int]$cpu.NumberOfLogicalProcessors } else { [int]$env:NUMBER_OF_PROCESSORS }

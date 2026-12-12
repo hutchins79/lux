@@ -56,6 +56,25 @@ from lux.transport.ssh_client import (
 log = logging.getLogger("lux.orchestrator")
 
 
+def _build_reboot_script(os_family: str, *, use_sudo: bool = True) -> str:
+    """Build an OS reboot script that returns cleanly before shutdown and emits LUX_REBOOT_INITIATED=true."""
+    if os_family == "windows":
+        return (
+            "Write-Output '[lux] Initiating controlled Windows restart in 5 seconds...'\n"
+            'shutdown.exe /r /t 5 /c "Lux administrator-initiated reboot"\n'
+            "if ($LASTEXITCODE -eq 0) { Write-Output 'LUX_REBOOT_INITIATED=true' } else { exit $LASTEXITCODE }\n"
+        )
+    sudo = "sudo -n " if use_sudo else ""
+    return (
+        "set -eu\n"
+        f'SUDO="{sudo}"\n'
+        'if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi\n'
+        'echo "[lux] Initiating controlled Linux restart in 5 seconds..."\n'
+        'nohup sh -c "sleep 5; ${SUDO}reboot" >/dev/null 2>&1 &\n'
+        'echo "LUX_REBOOT_INITIATED=true"\n'
+    )
+
+
 class JobOrchestrator:
     """Executes fleet jobs with per-host locks, Canary/Serial/Parallel rollouts, and SSE logs."""
 
@@ -558,14 +577,19 @@ class JobOrchestrator:
                     res.exit_code = exit_code
                     res.rebooted = agent_rebooted or ("lux_reboot_initiated=true" in full_out.lower())
 
-                    # Post-reboot verification wait loop & automatic inventory re-scan (#27)
+                    # Post-reboot verification wait loop & automatic inventory re-scan (#27, #51)
                     if (
                         exit_code == 0
-                        and job_type in ("os_update", "package", "patch_chain")
-                        and str(config.get("reboot_policy", "never")) == "if_required"
                         and res.rebooted
                         and bool(config.get("verify_after_reboot", True))
                         and transport in ("ssh", "agent")
+                        and (
+                            job_type == "reboot"
+                            or (
+                                job_type in ("os_update", "package", "patch_chain")
+                                and str(config.get("reboot_policy", "never")) == "if_required"
+                            )
+                        )
                     ):
                         await self._post_reboot_verify(
                             session, run_id, host, res, transport, config, _append_out, _append_err
@@ -828,6 +852,9 @@ class JobOrchestrator:
                     use_sudo=False,
                 )
                 payload["shell"] = "sh"
+        elif job_type == "reboot":
+            payload["script"] = _build_reboot_script(host.os_family, use_sudo=False)
+            payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
         elif job_type == "package":
             artifact_id = str(config.get("artifact_id") or "")
             art = await session.get(Artifact, artifact_id)
@@ -1027,6 +1054,22 @@ class JobOrchestrator:
                 cred,
                 cmd,
                 timeout=int(config.get("timeout", 2700)),
+                on_stdout=log_out,
+                on_stderr=log_err,
+                jump_host=jump_host,
+                jump_cred=jump_cred,
+            )
+            await _pin_if_needed(cmd_res)
+            return cmd_res.exit_code
+
+        if job_type == "reboot":
+            reboot_script = _build_reboot_script(host.os_family, use_sudo=True)
+            cmd = encode_powershell_command(reboot_script) if host.os_family == "windows" else reboot_script
+            cmd_res = await self._ssh.run_command(
+                host,
+                cred,
+                cmd,
+                timeout=60,
                 on_stdout=log_out,
                 on_stderr=log_err,
                 jump_host=jump_host,

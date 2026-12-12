@@ -86,11 +86,12 @@ $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Obj
     }
 })
 
-$rebootRequired = $false
-if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $rebootRequired = $true }
-if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $rebootRequired = $true }
-$pfro = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations
-if ($pfro.PendingFileRenameOperations) { $rebootRequired = $true }
+$rebootReasons = @()
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $rebootReasons += 'CBS:RebootPending' }
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootInProgress') { $rebootReasons += 'CBS:RebootInProgress' }
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $rebootReasons += 'WindowsUpdate:RebootRequired' }
+if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\PostRebootReporting') { $rebootReasons += 'WindowsUpdate:PostRebootReporting' }
+$rebootRequired = ($rebootReasons.Count -gt 0)
 
 $pendingUpdates = @()
 try {
@@ -181,6 +182,7 @@ $payload = [ordered]@{
         build = $buildStr
         architecture = $os.OSArchitecture
         last_boot = $os.LastBootUpTime.ToUniversalTime().ToString('o')
+        reboot_reasons = $rebootReasons
     }
     hardware_info = [ordered]@{
         cpu_model = if ($cpu) { $cpu.Name.Trim() } else { 'Unknown' }

@@ -343,6 +343,9 @@
     if (actionName === "delete" && !window.confirm("Delete all selected hosts? This cannot be undone.")) {
       return;
     }
+    if (actionName === "reboot" && !window.confirm("Reboot all selected hosts now? Active sessions will be disconnected.")) {
+      return;
+    }
     actInput.value = actionName;
     form.submit();
   };
