@@ -58,6 +58,9 @@ def test_ed25519_keypair_and_onboarding_generators():
     assert "/setowner '*S-1-5-32-544'" in win_cmd
 
     lnx_cmd = build_linux_openssh_bootstrap(pub, username="ops")
+    assert lnx_cmd.startswith("sudo sh -c ")
+    assert "useradd -m" in lnx_cmd
+    assert "/etc/sudoers.d" in lnx_cmd
     assert "authorized_keys" in lnx_cmd
     assert "tail -c 1" in lnx_cmd
     assert "chmod 600" in lnx_cmd

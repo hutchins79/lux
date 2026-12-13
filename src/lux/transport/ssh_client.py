@@ -101,32 +101,40 @@ def build_windows_openssh_bootstrap(public_key: str, *, allow_cidr: str = "Any")
 
 
 def build_linux_openssh_bootstrap(public_key: str, username: str = "root") -> str:
-    """Generate a copyable 1-liner Linux Bash OpenSSH authorized_keys bootstrap command (no eval)."""
-    clean_key = shlex.quote(public_key.strip())
+    """Generate a copyable 1-liner Linux Bash OpenSSH user + sudoers + authorized_keys bootstrap command (no eval)."""
+    clean_pub = public_key.strip()
     raw_user = (username or "root").strip()
     if not _SAFE_LINUX_USER_RE.match(raw_user):
         raw_user = "root"
-    q_user = shlex.quote(raw_user)
-    append_snippet = (
-        f'(grep -qxF {clean_key} "$TARGET_DIR/authorized_keys" 2>/dev/null || '
-        f'{{ [ ! -s "$TARGET_DIR/authorized_keys" ] || [ -z "$(tail -c 1 "$TARGET_DIR/authorized_keys")" ] || '
-        f'printf \'\\n\' >> "$TARGET_DIR/authorized_keys"; '
-        f'printf \'%s\\n\' {clean_key} >> "$TARGET_DIR/authorized_keys"; }})'
-    )
+    q_key = shlex.quote(clean_pub)
     if raw_user == "root":
-        return (
-            "TARGET_DIR=/root/.ssh && mkdir -p \"$TARGET_DIR\" && chmod 700 \"$TARGET_DIR\" && "
-            f"{append_snippet} && "
-            "chmod 600 \"$TARGET_DIR/authorized_keys\" && echo 'SSH key authorized.'"
+        inner_root = (
+            'KEY="$1"; TARGET_DIR=/root/.ssh && mkdir -p "$TARGET_DIR" && chmod 700 "$TARGET_DIR" && '
+            '(grep -qxF "$KEY" "$TARGET_DIR/authorized_keys" 2>/dev/null || '
+            '{ [ ! -s "$TARGET_DIR/authorized_keys" ] || [ -z "$(tail -c 1 "$TARGET_DIR/authorized_keys")" ] || '
+            'printf "\\n" >> "$TARGET_DIR/authorized_keys"; printf "%s\\n" "$KEY" >> "$TARGET_DIR/authorized_keys"; }) && '
+            'chmod 600 "$TARGET_DIR/authorized_keys" && echo "SSH key authorized for root."'
         )
-    return (
-        f"USER_HOME=$(getent passwd {q_user} | cut -d: -f6) && "
-        "[ -n \"$USER_HOME\" ] && TARGET_DIR=\"$USER_HOME/.ssh\" && "
-        "mkdir -p \"$TARGET_DIR\" && chmod 700 \"$TARGET_DIR\" && "
-        f"{append_snippet} && "
-        f"chmod 600 \"$TARGET_DIR/authorized_keys\" && chown -R {q_user}:{q_user} \"$TARGET_DIR\" && "
-        "echo 'SSH key authorized.'"
+        return f"sudo sh -c '{inner_root}' _ {q_key}"
+    # Pass user & key as positional args ($1, $2) to `sudo sh -c` (zero nested quoting, works from non-root shells,
+    # creates user if missing, unlocks key-only SSH login, configures NOPASSWD sudoers, and authorizes key).
+    q_user = shlex.quote(raw_user)
+    inner = (
+        'U="$1"; KEY="$2"; '
+        'id -u "$U" >/dev/null 2>&1 || (useradd -m -s /bin/bash "$U" 2>/dev/null || adduser -D "$U"); '
+        'usermod -p "*" "$U" 2>/dev/null || true; '
+        'USER_HOME=$(getent passwd "$U" | cut -d: -f6); '
+        '[ -n "$USER_HOME" ] || { echo "Failed to resolve home for $U" >&2; exit 1; }; '
+        'TARGET_DIR="$USER_HOME/.ssh"; '
+        'mkdir -p "$TARGET_DIR" && chmod 700 "$TARGET_DIR"; '
+        'grep -qxF "$KEY" "$TARGET_DIR/authorized_keys" 2>/dev/null || '
+        '{ [ ! -s "$TARGET_DIR/authorized_keys" ] || [ -z "$(tail -c 1 "$TARGET_DIR/authorized_keys")" ] || '
+        'printf "\\n" >> "$TARGET_DIR/authorized_keys"; printf "%s\\n" "$KEY" >> "$TARGET_DIR/authorized_keys"; }; '
+        'chmod 600 "$TARGET_DIR/authorized_keys" && chown -R "$U:$U" "$TARGET_DIR"; '
+        'if [ -d /etc/sudoers.d ]; then printf "%s ALL=(ALL) NOPASSWD: ALL\\n" "$U" > "/etc/sudoers.d/$U" && chmod 440 "/etc/sudoers.d/$U"; fi; '
+        'echo "SSH key and sudoers ready for $U."'
     )
+    return f"sudo sh -c '{inner}' _ {q_user} {q_key}"
 
 
 async def resolve_host_credential(
