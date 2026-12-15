@@ -55,22 +55,26 @@
     return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
   }
 
-  function fallbackCopyText(text) {
+  function fallbackCopyText(text, container) {
+    const host = container || document.body;
     const ta = document.createElement("textarea");
     ta.value = text;
     ta.setAttribute("readonly", "");
     ta.style.position = "fixed";
     ta.style.opacity = "0";
     ta.style.left = "-9999px";
-    document.body.appendChild(ta);
+    ta.style.top = "0";
+    host.appendChild(ta);
+    ta.focus();
     ta.select();
+    try { ta.setSelectionRange(0, text.length); } catch (_) {}
     let ok = false;
     try {
       ok = document.execCommand("copy");
     } catch (_) {
       ok = false;
     }
-    document.body.removeChild(ta);
+    host.removeChild(ta);
     return ok;
   }
 
@@ -102,7 +106,8 @@
   window.luxCopy = function (btn, targetId) {
     const el = document.getElementById(targetId);
     if (!el) return;
-    const text = (el.innerText || el.value || "").trim();
+    const text = (el.textContent || el.value || "").trim();
+    const dlg = btn && btn.closest ? btn.closest("dialog") : null;
     const showFeedback = (label) => {
       const orig = btn.textContent;
       btn.textContent = label;
@@ -112,9 +117,18 @@
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text)
         .then(() => showFeedback("Copied!"))
-        .catch(() => showFeedback(fallbackCopyText(text) ? "Copied!" : "Copy failed"));
+        .catch(() => showFeedback(fallbackCopyText(text, dlg) ? "Copied!" : "Copy failed"));
     } else {
-      showFeedback(fallbackCopyText(text) ? "Copied!" : "Copy failed");
+      showFeedback(fallbackCopyText(text, dlg) ? "Copied!" : "Copy failed");
+    }
+  };
+
+  window.luxToggleSudo = function (cb, targetId) {
+    const el = document.getElementById(targetId);
+    if (!el) return;
+    const next = cb && cb.checked ? el.dataset.cmdNosudo : el.dataset.cmdSudo;
+    if (typeof next === "string" && next.length) {
+      el.textContent = next;
     }
   };
 

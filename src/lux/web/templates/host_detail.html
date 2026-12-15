@@ -268,6 +268,112 @@
       </div>
       {% endif %}
 
+      {% set pve_fact = (host.facts | selectattr('probe_slug', 'equalto', 'proxmox') | list | first) %}
+      {% if pve_fact %}
+      {% set pdata = pve_fact.data or {} %}
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Proxmox VE &mdash; VMs &amp; Containers</h3>
+            <div class="card-subtitle mono">{{ pdata.get('version') or 'Proxmox VE' }}</div>
+          </div>
+          <span class="badge {% if pve_fact.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ pve_fact.summary_badge }}</span>
+        </div>
+        <div class="card-body">
+          {% if pdata.get('error') %}
+            <div class="flash flash-err" style="margin-bottom:0;">
+              <span>{{ pdata.get('error') }} &mdash; ensure <code>sudo</code> is installed with passwordless sudoers for the scan user, or connect as <code>root</code>.</span>
+            </div>
+          {% elif pdata.get('guests') %}
+            <div class="table-wrap" style="max-height:300px;overflow-y:auto;">
+              <table class="responsive-table">
+                <thead>
+                  <tr>
+                    <th>VMID</th>
+                    <th>Name</th>
+                    <th>Type</th>
+                    <th>RAM</th>
+                    <th>Status</th>
+                    {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
+                    <th style="text-align:right;">Control</th>
+                    {% endif %}
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for g in pdata.get('guests', []) %}
+                  <tr>
+                    <td class="cell-primary mono" style="font-weight:600;">{{ g.vmid }}</td>
+                    <td data-label="Name" style="font-weight:500;">{{ g.name }}</td>
+                    <td data-label="Type"><span class="badge badge-muted">{{ 'VM' if g.type == 'qemu' else 'LXC' }}</span></td>
+                    <td data-label="RAM" class="mono subtext">{% if g.mem_mb %}{{ g.mem_mb }} MB{% else %}—{% endif %}</td>
+                    <td data-label="Status"><span class="badge {% if g.status == 'running' %}badge-ok{% else %}badge-muted{% endif %}">{{ g.status }}</span></td>
+                    {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
+                    <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                      {% if g.status == 'running' %}
+                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" style="display:inline;" data-confirm="Reboot {{ g.name }} ({{ g.vmid }})?">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="vmid" value="{{ g.vmid }}" />
+                        <input type="hidden" name="guest_type" value="{{ g.type }}" />
+                        <input type="hidden" name="guest_action" value="reboot" />
+                        <button type="submit" class="btn btn-sm">Reboot</button>
+                      </form>
+                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" style="display:inline;" data-confirm="Shut down {{ g.name }} ({{ g.vmid }})?">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="vmid" value="{{ g.vmid }}" />
+                        <input type="hidden" name="guest_type" value="{{ g.type }}" />
+                        <input type="hidden" name="guest_action" value="shutdown" />
+                        <button type="submit" class="btn btn-ghost btn-sm">Shutdown</button>
+                      </form>
+                      {% else %}
+                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" style="display:inline;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="vmid" value="{{ g.vmid }}" />
+                        <input type="hidden" name="guest_type" value="{{ g.type }}" />
+                        <input type="hidden" name="guest_action" value="start" />
+                        <button type="submit" class="btn btn-primary btn-sm">Start</button>
+                      </form>
+                      {% endif %}
+                    </td>
+                    {% endif %}
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% else %}
+            <div class="subtext">No VMs or LXC containers found on this Proxmox VE node.</div>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+
+      {% set zfs_fact = (host.facts | selectattr('probe_slug', 'equalto', 'zfs') | list | first) %}
+      {% if zfs_fact and (zfs_fact.data or {}).get('pools') %}
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">ZFS Storage Pools</h3>
+          <span class="badge {% if zfs_fact.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ zfs_fact.summary_badge }}</span>
+        </div>
+        <div class="table-wrap">
+          <table class="responsive-table">
+            <thead><tr><th>Pool</th><th>Size</th><th>Used</th><th>Free</th><th>Cap</th><th>Health</th></tr></thead>
+            <tbody>
+              {% for p in zfs_fact.data.get('pools', []) %}
+              <tr>
+                <td class="cell-primary mono" style="font-weight:600;">{{ p.name }}</td>
+                <td data-label="Size" class="mono subtext">{{ p.size }}</td>
+                <td data-label="Used" class="mono subtext">{{ p.alloc }}</td>
+                <td data-label="Free" class="mono subtext">{{ p.free }}</td>
+                <td data-label="Cap" class="mono subtext">{{ p.cap }}</td>
+                <td data-label="Health"><span class="badge {% if p.health == 'ONLINE' %}badge-ok{% else %}badge-danger{% endif %}">{{ p.health }}</span></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% endif %}
+
       {% if host.facts %}
       <div class="card">
         <div class="card-header"><h3 class="card-title">Custom Fact Probes ({{ host.facts|length }})</h3></div>

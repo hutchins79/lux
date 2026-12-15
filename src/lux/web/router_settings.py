@@ -129,7 +129,8 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
             if c.kind == "ssh_key" and c.public_key:
                 onboarding_scripts[c.id] = {
                     "windows": build_windows_openssh_bootstrap(c.public_key),
-                    "linux": build_linux_openssh_bootstrap(c.public_key, username=c.username or "root"),
+                    "linux": build_linux_openssh_bootstrap(c.public_key, username=c.username or "root", use_sudo=True),
+                    "linux_nosudo": build_linux_openssh_bootstrap(c.public_key, username=c.username or "root", use_sudo=False),
                 }
 
         alert_rows = [

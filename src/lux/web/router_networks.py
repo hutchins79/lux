@@ -61,9 +61,11 @@ async def networks_page(request: Request, reveal: str = ""):
         revealed = rt.one_time_secrets.pop(reveal, owner=auth) if reveal else None
         agent_install_win = ""
         agent_install_linux = ""
+        agent_install_linux_nosudo = ""
         if revealed and revealed.get("kind") == "enrollment":
             agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding)
-            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding)
+            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=True)
+            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=False)
 
         available_binaries = sorted(
             [p.name for p in rt.settings.downloads_dir.glob("lux-agent*")]
@@ -85,6 +87,7 @@ async def networks_page(request: Request, reveal: str = ""):
                 "revealed": revealed,
                 "agent_install_win": agent_install_win,
                 "agent_install_linux": agent_install_linux,
+                "agent_install_linux_nosudo": agent_install_linux_nosudo,
                 "available_binaries": available_binaries,
             },
             active_nav="networks",
@@ -319,7 +322,8 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
             return JSONResponse({"error": "Could not decrypt stored enrollment token."}, status_code=500)
         branding = await load_branding(session, rt.settings)
         win_cmd = build_agent_install_windows(rt.settings.public_url, raw_token, branding)
-        linux_cmd = build_agent_install_linux(rt.settings.public_url, raw_token, branding)
+        linux_cmd = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=True)
+        linux_cmd_nosudo = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=False)
         return JSONResponse(
             {
                 "id": row.id,
@@ -328,6 +332,7 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
                 "expires_at": row.expires_at.strftime("%Y-%m-%d %H:%M UTC") if row.expires_at else "Never",
                 "win_cmd": win_cmd,
                 "linux_cmd": linux_cmd,
+                "linux_cmd_nosudo": linux_cmd_nosudo,
             }
         )
 

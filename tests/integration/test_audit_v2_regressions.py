@@ -943,6 +943,146 @@ async def test_v026_fleet_actions_run_retry_schedule_now_docker_and_quick_exec(t
             assert started_calls[-1]["target_selector"] == {"os_family": "linux"}
 
 
+@pytest.mark.asyncio
+async def test_v027_proxmox_collector_modal_copy_and_linux_nosudo_toggle(tmp_path: Path) -> None:
+    """#66, #67, #68: Proxmox PATH/sudo/guest list + SSH controls, modal dialog copy fix, Linux sudo/no-sudo toggle."""
+    from lux.branding.service import BrandingConfig
+    from lux.collectors.ingest import ingest_host_inventory
+    from lux.collectors.linux import LINUX_INVENTORY_SH
+    from lux.db.models import AgentEnrollment
+    from lux.transport.agent_hub import build_agent_install_linux
+    from lux.transport.ssh_client import build_linux_openssh_bootstrap
+
+    # #66: Linux collector adds /usr/sbin to PATH and reports explicit root/sudo warning instead of silent 0 VM
+    assert ":/usr/sbin:/sbin:/usr/local/sbin" in LINUX_INVENTORY_SH
+    assert "PVE (needs root/sudo)" in LINUX_INVENTORY_SH
+    assert 'run_priv("qm", "list")' in LINUX_INVENTORY_SH
+    assert 'run_priv("pct", "list")' in LINUX_INVENTORY_SH
+
+    # #68: Linux builders support use_sudo=True and use_sudo=False
+    ssh_sudo = build_linux_openssh_bootstrap("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@lux", "lux-agent", use_sudo=True)
+    ssh_root = build_linux_openssh_bootstrap("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@lux", "lux-agent", use_sudo=False)
+    assert ssh_sudo.startswith("sudo sh -c ")
+    assert ssh_root.startswith("sh -c ") and not ssh_root.startswith("sudo ")
+
+    bcfg = BrandingConfig()
+    ag_sudo = build_agent_install_linux("http://lux.local:8080", "lux_enr_abc", bcfg, use_sudo=True)
+    ag_root = build_agent_install_linux("http://lux.local:8080", "lux_enr_abc", bcfg, use_sudo=False)
+    assert "sudo curl -fsSL" in ag_sudo
+    assert "sudo " not in ag_root and "curl -fsSL" in ag_root
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+
+        # #67: lux.js appends fallback copy textarea inside active <dialog> so HTTP copy inside modals works
+        js = (await client.get("/static/lux.js")).text
+        assert 'btn.closest("dialog")' in js
+        assert "window.luxToggleSudo" in js
+
+        # #68: Settings Credentials renders No sudo (root) toggle on SSH key
+        creds_pg = await client.get("/settings?tab=credentials")
+        csrf = _extract_csrf(creds_pg.text)
+        await client.post(
+            "/settings/credentials/generate-ssh",
+            data={"csrf_token": csrf, "name": "pve-key", "username": "lux-agent"},
+        )
+        creds_after = await client.get("/settings?tab=credentials")
+        assert "luxToggleSudo" in creds_after.text
+        assert "data-cmd-nosudo=" in creds_after.text
+
+        # #68: Compiled Agent /commands returns linux_cmd_nosudo without sudo
+        await client.post(
+            "/agents/enrollments/create",
+            data={"csrf_token": csrf, "label": "Root Linux Test", "expires_hours": "24"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            enr = (await session.execute(select(AgentEnrollment).where(AgentEnrollment.label == "Root Linux Test"))).scalar_one()
+            enr_id = enr.id
+        cdata = (await client.get(f"/agents/enrollments/{enr_id}/commands")).json()
+        assert "sudo curl" in cdata["linux_cmd"]
+        assert "sudo " not in cdata["linux_cmd_nosudo"] and "curl -fsSL" in cdata["linux_cmd_nosudo"]
+
+        # #66: Proxmox VE + ZFS facts render cleanly on Host Detail and SSH guest control validates & runs
+        await client.post(
+            "/hosts/add",
+            data={
+                "csrf_token": csrf,
+                "hostname": "pve-node1",
+                "address": "192.0.2.90",
+                "os_family": "linux",
+                "server_type": "proxmox",
+            },
+        )
+        async with app.state.runtime.session_factory() as session:
+            ph = (await session.execute(select(Host).where(Host.hostname == "pve-node1"))).scalar_one()
+            ph_id = ph.id
+            await ingest_host_inventory(
+                session,
+                ph,
+                {
+                    "os_family": "linux",
+                    "os_version_summary": "Debian GNU/Linux 13 (trixie)",
+                    "facts": [
+                        {
+                            "probe_slug": "proxmox",
+                            "summary_badge": "PVE (2/3 VM · 1 LXC)",
+                            "status": "ok",
+                            "data": {
+                                "version": "pve-manager/9.3.1",
+                                "running_vms": 2,
+                                "total_vms": 3,
+                                "running_lxc": 1,
+                                "total_lxc": 1,
+                                "guests": [
+                                    {"vmid": 100, "name": "media-srv", "type": "qemu", "status": "running", "mem_mb": 8192, "disk_gb": "64.00"},
+                                    {"vmid": 101, "name": "win11-lab", "type": "qemu", "status": "stopped", "mem_mb": 4096, "disk_gb": "80.00"},
+                                    {"vmid": 200, "name": "dns-ct", "type": "lxc", "status": "running", "mem_mb": 0, "disk_gb": ""},
+                                ],
+                            },
+                        },
+                        {
+                            "probe_slug": "zfs",
+                            "summary_badge": "ZFS (1 pool · ONLINE)",
+                            "status": "ok",
+                            "data": {
+                                "pools": [{"name": "rpool", "size": "1.8T", "alloc": "420G", "free": "1.4T", "cap": "23%", "health": "ONLINE"}],
+                            },
+                        },
+                    ],
+                },
+            )
+            await session.commit()
+
+        detail = await client.get(f"/hosts/{ph_id}")
+        assert detail.status_code == 200
+        assert "Proxmox VE &mdash; VMs &amp; Containers" in detail.text
+        assert "PVE (2/3 VM · 1 LXC)" in detail.text
+        assert "media-srv" in detail.text and "dns-ct" in detail.text
+        assert "ZFS Storage Pools" in detail.text and "rpool" in detail.text
+
+        # Guest action rejects invalid VMID and accepts valid reboot
+        started: list[dict] = []
+
+        async def _fake_start(**kwargs):
+            started.append(kwargs)
+            return "pve-run-789"
+
+        with patch.object(app.state.runtime.orchestrator, "create_and_start_run", side_effect=_fake_start):
+            r_bad = await client.post(
+                f"/hosts/{ph_id}/proxmox/guest-action",
+                data={"csrf_token": csrf, "vmid": "100;id", "guest_type": "qemu", "guest_action": "reboot"},
+            )
+            assert r_bad.status_code == 303 and "err=" in r_bad.headers["location"]
+
+            r_ok = await client.post(
+                f"/hosts/{ph_id}/proxmox/guest-action",
+                data={"csrf_token": csrf, "vmid": "100", "guest_type": "qemu", "guest_action": "reboot"},
+            )
+            assert r_ok.status_code == 303 and r_ok.headers["location"] == "/runs/pve-run-789"
+            assert "/usr/sbin/qm reboot 100" in started[-1]["config"]["script"]
+
+
+
 
 
 

@@ -21,11 +21,14 @@
       <div id="agent-win-cmd" class="code-box">{{ agent_install_win }}</div>
     </div>
     <div class="field" style="margin-bottom:0;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
         <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
-        <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-lnx-cmd')">Copy Bash</button>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <label class="check-label" style="font-size:12px;"><input type="checkbox" onchange="luxToggleSudo(this, 'agent-lnx-cmd')" /> No sudo (root)</label>
+          <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-lnx-cmd')">Copy Bash</button>
+        </div>
       </div>
-      <div id="agent-lnx-cmd" class="code-box">{{ agent_install_linux }}</div>
+      <div id="agent-lnx-cmd" class="code-box" data-cmd-sudo="{{ agent_install_linux }}" data-cmd-nosudo="{{ agent_install_linux_nosudo }}">{{ agent_install_linux }}</div>
     </div>
   </div>
 </div>
@@ -284,9 +287,12 @@
         <div id="acm-win-cmd" class="code-box">Loading...</div>
       </div>
       <div class="field" style="margin-bottom:0;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
           <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
-          <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-lnx-cmd')">Copy Bash</button>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label class="check-label" style="font-size:12px;"><input type="checkbox" id="acm-nosudo" onchange="luxToggleSudo(this, 'acm-lnx-cmd')" /> No sudo (root)</label>
+            <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-lnx-cmd')">Copy Bash</button>
+          </div>
         </div>
         <div id="acm-lnx-cmd" class="code-box">Loading...</div>
       </div>
@@ -328,7 +334,10 @@ async function luxRevealEnrollmentCommands(enrId) {
     title.textContent = "Install Commands: " + (data.label || "Agent Enrollment");
     meta.textContent = "Prefix: " + (data.token_prefix || "") + "... · Expires: " + (data.expires_at || "Never");
     winEl.textContent = data.win_cmd || "";
-    lnxEl.textContent = data.linux_cmd || "";
+    lnxEl.dataset.cmdSudo = data.linux_cmd || "";
+    lnxEl.dataset.cmdNosudo = data.linux_cmd_nosudo || data.linux_cmd || "";
+    const noSudoCb = document.getElementById("acm-nosudo");
+    lnxEl.textContent = (noSudoCb && noSudoCb.checked) ? lnxEl.dataset.cmdNosudo : lnxEl.dataset.cmdSudo;
   } catch (err) {
     errEl.textContent = "Network error: " + err;
     errEl.style.display = "flex";

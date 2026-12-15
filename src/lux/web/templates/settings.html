@@ -307,11 +307,14 @@
                 <div id="win-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows }}</div>
               </div>
               <div>
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
                   <span class="field-label" style="margin:0;">Linux OpenSSH 1-Liner (Bash)</span>
-                  <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <label class="check-label" style="font-size:12px;"><input type="checkbox" onchange="luxToggleSudo(this, 'lnx-ssh-{{ c.id }}')" /> No sudo (root)</label>
+                    <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-ssh-{{ c.id }}')">Copy</button>
+                  </div>
                 </div>
-                <div id="lnx-ssh-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux }}</div>
+                <div id="lnx-ssh-{{ c.id }}" class="code-box" data-cmd-sudo="{{ onboarding_scripts[c.id].linux }}" data-cmd-nosudo="{{ onboarding_scripts[c.id].linux_nosudo }}">{{ onboarding_scripts[c.id].linux }}</div>
               </div>
             </div>
             {% else %}

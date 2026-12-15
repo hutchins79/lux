@@ -130,6 +130,7 @@ async def list_hosts(
             "transport_mode": h.transport_mode,
             "agent_online": h.agent_online,
             "os_family": h.os_family,
+            "server_type": h.server_type or "server",
             "os_version": h.os_version_summary,
             "domain_or_workgroup": h.domain_or_workgroup,
             "status": h.status,

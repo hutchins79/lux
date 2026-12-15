@@ -8,6 +8,8 @@ if command -v python3 >/dev/null 2>&1; then
 python3 - <<'PY'
 import json, os, platform, shutil, subprocess
 
+os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + ":/usr/sbin:/sbin:/usr/local/sbin"
+
 def run(cmd):
     try:
         r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=25)
@@ -226,27 +228,96 @@ if shutil.which("docker"):
             },
         })
 
+def run_priv(bin_name, args):
+    exe = shutil.which(bin_name)
+    if not exe:
+        return 127, "", f"{bin_name} not found"
+    rc, out, err = run_rc(f"{exe} {args}")
+    if rc != 0 and hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
+        rc2, out2, err2 = run_rc(f"sudo -n {exe} {args}")
+        if rc2 == 0 or err2:
+            return rc2, out2, err2
+    return rc, out, err
+
 if shutil.which("pveversion"):
     pve_ver = run("pveversion 2>/dev/null")
-    qm_rc, qm_out, _ = run_rc("qm list 2>/dev/null")
-    if qm_rc != 0 and shutil.which("sudo"):
-        qm_rc, qm_out, _ = run_rc("sudo -n qm list 2>/dev/null")
-    pct_rc, pct_out, _ = run_rc("pct list 2>/dev/null")
-    if pct_rc != 0 and shutil.which("sudo"):
-        pct_rc, pct_out, _ = run_rc("sudo -n pct list 2>/dev/null")
-    vms_up = sum(1 for ln in qm_out.splitlines()[1:] if " running " in f" {ln} ") if qm_rc == 0 else 0
-    lxc_up = sum(1 for ln in pct_out.splitlines()[1:] if " running " in f" {ln} ") if pct_rc == 0 else 0
-    facts.append({
-        "probe_slug": "proxmox",
-        "summary_badge": f"PVE ({vms_up} VM · {lxc_up} LXC)",
-        "status": "ok",
-        "data": {"version": pve_ver, "running_vms": vms_up, "running_lxc": lxc_up},
-    })
+    qm_rc, qm_out, qm_err = run_priv("qm", "list")
+    pct_rc, pct_out, pct_err = run_priv("pct", "list")
+    if qm_rc != 0 and pct_rc != 0:
+        err_msg = (qm_err or pct_err or "Cannot query qm/pct").strip()[:240]
+        if "sudo" not in err_msg.lower() and not shutil.which("sudo"):
+            err_msg = f"{err_msg} (install sudo or connect as root)"
+        facts.append({
+            "probe_slug": "proxmox",
+            "summary_badge": "PVE (needs root/sudo)",
+            "status": "warning",
+            "data": {
+                "version": pve_ver,
+                "running_vms": 0,
+                "total_vms": 0,
+                "running_lxc": 0,
+                "total_lxc": 0,
+                "guests": [],
+                "error": err_msg,
+            },
+        })
+    else:
+        guests = []
+        vms_up = 0
+        vms_total = 0
+        lxc_up = 0
+        lxc_total = 0
+        if qm_rc == 0:
+            for ln in qm_out.splitlines()[1:]:
+                parts = ln.split()
+                if len(parts) >= 3 and parts[0].isdigit():
+                    st = parts[2].lower()
+                    vms_total += 1
+                    if st == "running":
+                        vms_up += 1
+                    guests.append({
+                        "vmid": int(parts[0]),
+                        "name": parts[1],
+                        "type": "qemu",
+                        "status": st,
+                        "mem_mb": int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0,
+                        "disk_gb": parts[4] if len(parts) > 4 else "",
+                    })
+        if pct_rc == 0:
+            for ln in pct_out.splitlines()[1:]:
+                parts = ln.split()
+                if len(parts) >= 3 and parts[0].isdigit():
+                    st = parts[1].lower()
+                    lxc_total += 1
+                    if st == "running":
+                        lxc_up += 1
+                    guests.append({
+                        "vmid": int(parts[0]),
+                        "name": parts[-1],
+                        "type": "lxc",
+                        "status": st,
+                        "mem_mb": 0,
+                        "disk_gb": "",
+                    })
+        guests.sort(key=lambda g: g["vmid"])
+        vm_part = f"{vms_up} VM" if vms_total == vms_up else f"{vms_up}/{vms_total} VM"
+        lxc_part = f"{lxc_up} LXC" if lxc_total == lxc_up else f"{lxc_up}/{lxc_total} LXC"
+        facts.append({
+            "probe_slug": "proxmox",
+            "summary_badge": f"PVE ({vm_part} · {lxc_part})",
+            "status": "ok",
+            "data": {
+                "version": pve_ver,
+                "running_vms": vms_up,
+                "total_vms": vms_total,
+                "running_lxc": lxc_up,
+                "total_lxc": lxc_total,
+                "guests": guests[:150],
+            },
+        })
 
 if shutil.which("zpool"):
-    zp_rc, zp_out, _ = run_rc("zpool list -H -o name,size,alloc,free,cap,health 2>/dev/null")
-    if zp_rc != 0 and shutil.which("sudo"):
-        zp_rc, zp_out, _ = run_rc("sudo -n zpool list -H -o name,size,alloc,free,cap,health 2>/dev/null")
+    zp_rc, zp_out, _ = run_priv("zpool", "list -H -o name,size,alloc,free,cap,health")
     if zp_rc == 0 and zp_out:
         pools = []
         degraded = False

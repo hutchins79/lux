@@ -1220,6 +1220,48 @@ async def host_proxmox_snapshot_action(
             return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(f'Snapshot action failed: {exc}')}", status_code=303)
 
 
+@router.post("/hosts/{host_id}/proxmox/guest-action")
+async def proxmox_ssh_guest_action(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    vmid: str = Form(...),
+    guest_type: str = Form("qemu"),
+    guest_action: str = Form("reboot"),
+):
+    """Control a QEMU VM or LXC container directly on a Proxmox VE host via SSH/Agent (`qm`/`pct`)."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    clean_vmid = vmid.strip()
+    gtype = guest_type.strip().lower()
+    gact = guest_action.strip().lower()
+    if not clean_vmid.isdigit() or gtype not in ("qemu", "lxc") or gact not in ("start", "reboot", "shutdown", "stop"):
+        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Invalid Proxmox guest or action.')}", status_code=303)
+    cmd_bin = "/usr/sbin/qm" if gtype == "qemu" else "/usr/sbin/pct"
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or host.remote_instance_id is not None:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Host not found or remote.')}", status_code=303)
+        script = (
+            f'if [ "$(id -u)" -eq 0 ]; then {cmd_bin} {gact} {clean_vmid}; '
+            f'else sudo -n {cmd_bin} {gact} {clean_vmid}; fi'
+        )
+        label = f"PVE {gtype.upper()} {clean_vmid}: {gact.title()}"
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="script",
+            job_name=label,
+            config={"script": script},
+            triggered_by=auth,
+        )
+        await record_audit(session, actor=auth, action=f"pve_guest_{gact}", target=host.hostname, summary=f"{gtype}/{clean_vmid}")
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
 @router.post("/hosts/{host_id}/docker/action")
 async def docker_container_action(
     request: Request,

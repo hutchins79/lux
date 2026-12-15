@@ -565,5 +565,170 @@ func collectLinuxFacts(ctx context.Context) []map[string]any {
 			})
 		}
 	}
+
+	if _, err := exec.LookPath("pveversion"); err == nil {
+		verOut, _ := exec.CommandContext(ctx, "pveversion").Output()
+		pveVer := strings.TrimSpace(string(verOut))
+		qmOut, qmErr := runLinuxPriv(ctx, "/usr/sbin/qm", "qm", "list")
+		pctOut, pctErr := runLinuxPriv(ctx, "/usr/sbin/pct", "pct", "list")
+		if qmErr != nil && pctErr != nil {
+			facts = append(facts, map[string]any{
+				"probe_slug":    "proxmox",
+				"summary_badge": "PVE (needs root/sudo)",
+				"status":        "warning",
+				"data": map[string]any{
+					"version":     pveVer,
+					"running_vms": 0,
+					"total_vms":   0,
+					"running_lxc": 0,
+					"total_lxc":   0,
+					"guests":      []map[string]any{},
+					"error":       qmErr.Error(),
+				},
+			})
+		} else {
+			guests := []map[string]any{}
+			vmsUp, vmsTotal, lxcUp, lxcTotal := 0, 0, 0, 0
+			if qmErr == nil {
+				lines := strings.Split(strings.TrimSpace(qmOut), "\n")
+				for i := 1; i < len(lines); i++ {
+					f := strings.Fields(lines[i])
+					if len(f) >= 3 {
+						if id, err := strconv.Atoi(f[0]); err == nil {
+							st := strings.ToLower(f[2])
+							vmsTotal++
+							if st == "running" {
+								vmsUp++
+							}
+							mem := 0
+							if len(f) > 3 {
+								mem, _ = strconv.Atoi(f[3])
+							}
+							disk := ""
+							if len(f) > 4 {
+								disk = f[4]
+							}
+							guests = append(guests, map[string]any{
+								"vmid": id, "name": f[1], "type": "qemu", "status": st, "mem_mb": mem, "disk_gb": disk,
+							})
+						}
+					}
+				}
+			}
+			if pctErr == nil {
+				lines := strings.Split(strings.TrimSpace(pctOut), "\n")
+				for i := 1; i < len(lines); i++ {
+					f := strings.Fields(lines[i])
+					if len(f) >= 3 {
+						if id, err := strconv.Atoi(f[0]); err == nil {
+							st := strings.ToLower(f[1])
+							lxcTotal++
+							if st == "running" {
+								lxcUp++
+							}
+							guests = append(guests, map[string]any{
+								"vmid": id, "name": f[len(f)-1], "type": "lxc", "status": st, "mem_mb": 0, "disk_gb": "",
+							})
+						}
+					}
+				}
+			}
+			sort.Slice(guests, func(i, j int) bool {
+				return guests[i]["vmid"].(int) < guests[j]["vmid"].(int)
+			})
+			vmPart := fmt.Sprintf("%d VM", vmsUp)
+			if vmsTotal != vmsUp {
+				vmPart = fmt.Sprintf("%d/%d VM", vmsUp, vmsTotal)
+			}
+			lxcPart := fmt.Sprintf("%d LXC", lxcUp)
+			if lxcTotal != lxcUp {
+				lxcPart = fmt.Sprintf("%d/%d LXC", lxcUp, lxcTotal)
+			}
+			facts = append(facts, map[string]any{
+				"probe_slug":    "proxmox",
+				"summary_badge": fmt.Sprintf("PVE (%s · %s)", vmPart, lxcPart),
+				"status":        "ok",
+				"data": map[string]any{
+					"version":     pveVer,
+					"running_vms": vmsUp,
+					"total_vms":   vmsTotal,
+					"running_lxc": lxcUp,
+					"total_lxc":   lxcTotal,
+					"guests":      guests,
+				},
+			})
+		}
+	}
+
+	if zpOut, zpErr := runLinuxPriv(ctx, "/usr/sbin/zpool", "zpool", "list", "-H", "-o", "name,size,alloc,free,cap,health"); zpErr == nil && strings.TrimSpace(zpOut) != "" {
+		pools := []map[string]any{}
+		degraded := false
+		for _, ln := range strings.Split(strings.TrimSpace(zpOut), "\n") {
+			p := strings.Split(ln, "\t")
+			if len(p) >= 6 {
+				if strings.ToUpper(p[5]) != "ONLINE" {
+					degraded = true
+				}
+				pools = append(pools, map[string]any{
+					"name": p[0], "size": p[1], "alloc": p[2], "free": p[3], "cap": p[4], "health": p[5],
+				})
+			}
+		}
+		if len(pools) > 0 {
+			st := "ok"
+			hl := "ONLINE"
+			if degraded {
+				st = "warning"
+				hl = "DEGRADED"
+			}
+			plural := "s"
+			if len(pools) == 1 {
+				plural = ""
+			}
+			facts = append(facts, map[string]any{
+				"probe_slug":    "zfs",
+				"summary_badge": fmt.Sprintf("ZFS (%d pool%s · %s)", len(pools), plural, hl),
+				"status":        st,
+				"data":          map[string]any{"pools": pools},
+			})
+		}
+	}
+
 	return facts
+}
+
+func runLinuxPriv(ctx context.Context, absPath string, fallbackBin string, args ...string) (string, error) {
+	bin := absPath
+	if _, err := os.Stat(bin); err != nil {
+		found, lerr := exec.LookPath(fallbackBin)
+		if lerr != nil {
+			return "", lerr
+		}
+		bin = found
+	}
+	var out, errBuf bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err == nil {
+		return out.String(), nil
+	}
+	if os.Geteuid() != 0 {
+		if sudoPath, serr := exec.LookPath("sudo"); serr == nil {
+			sudoArgs := append([]string{"-n", bin}, args...)
+			var out2, errBuf2 bytes.Buffer
+			cmd2 := exec.CommandContext(ctx, sudoPath, sudoArgs...)
+			cmd2.Stdout = &out2
+			cmd2.Stderr = &errBuf2
+			if err2 := cmd2.Run(); err2 == nil {
+				return out2.String(), nil
+			} else if msg := strings.TrimSpace(errBuf2.String()); msg != "" {
+				return "", fmt.Errorf("%s", msg)
+			}
+		}
+	}
+	if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+		return "", fmt.Errorf("%s", msg)
+	}
+	return "", fmt.Errorf("%s failed", fallbackBin)
 }

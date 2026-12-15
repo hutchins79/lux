@@ -142,6 +142,8 @@ def build_agent_install_linux(
     public_url: str,
     enrollment_token: str,
     branding: BrandingConfig,
+    *,
+    use_sudo: bool = True,
 ) -> str:
     """Generate a 1-liner Bash installer downloading the compiled Go agent from this Lux server."""
     base = shlex.quote(public_url.rstrip("/"))
@@ -149,11 +151,12 @@ def build_agent_install_linux(
     tok = shlex.quote(enrollment_token)
     svc = shlex.quote(branding.agent_service_name)
     disp = shlex.quote(branding.agent_display_name)
+    su = "sudo " if use_sudo else ""
     return (
         "ARCH=$(uname -m); "
         "case $ARCH in x86_64) GOARCH=amd64;; aarch64|arm64) GOARCH=arm64;; *) echo 'Unsupported arch'; exit 1;; esac; "
-        f"sudo curl -fsSL {base_prefix}\"$GOARCH\" -o /usr/local/bin/{svc} && "
-        f"sudo chmod +x /usr/local/bin/{svc} && "
-        f"sudo /usr/local/bin/{svc} enroll --server {base} --token {tok} --service-name {svc} --display-name {disp} && "
-        f"sudo /usr/local/bin/{svc} install --service-name {svc} --display-name {disp}"
+        f"{su}curl -fsSL {base_prefix}\"$GOARCH\" -o /usr/local/bin/{svc} && "
+        f"{su}chmod +x /usr/local/bin/{svc} && "
+        f"{su}/usr/local/bin/{svc} enroll --server {base} --token {tok} --service-name {svc} --display-name {disp} && "
+        f"{su}/usr/local/bin/{svc} install --service-name {svc} --display-name {disp}"
     )
