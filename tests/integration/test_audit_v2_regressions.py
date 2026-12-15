@@ -1483,6 +1483,231 @@ async def test_v030_docker_stack_updates_and_hardened_cleanup(tmp_path: Path) ->
             assert r_win.status_code == 400 and r_win.json()["ok"] is False
 
 
+@pytest.mark.asyncio
+async def test_v031_customizable_asset_columns_and_client_offboarding(tmp_path: Path) -> None:
+    """#76, #77: Customizable Asset Inventory columns (add/remove/reorder) and client offboarding + undo commands."""
+    from lux.db.models import AgentEnrollment
+    from lux.runners.offboard import (
+        build_agent_uninstall_linux,
+        build_agent_uninstall_windows,
+        build_linux_offboard_command,
+        build_windows_offboard_command,
+    )
+
+    pub_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestOffboardKey lux-agent@lux"
+
+    # #77: Unit-verify Linux offboard builder + protected root guard
+    lnx_full = build_linux_offboard_command(
+        public_key=pub_key,
+        username="lux-agent",
+        service_name="lux-agent",
+        remove_ssh_key=True,
+        remove_sudoers=True,
+        remove_user=True,
+        remove_agent=True,
+        remove_openssh=True,
+        use_sudo=True,
+    )
+    assert lnx_full.startswith("sudo sh -c ")
+    assert "authorized_keys" in lnx_full and "/etc/sudoers.d/$U" in lnx_full
+    assert "userdel -r" in lnx_full and "openssh-server" in lnx_full and "uninstall --service-name" in lnx_full
+
+    lnx_root_guard = build_linux_offboard_command(
+        public_key=pub_key,
+        username="root",
+        remove_ssh_key=True,
+        remove_sudoers=True,
+        remove_user=True,
+        use_sudo=False,
+    )
+    assert lnx_root_guard.startswith("sh -c ")
+    assert "userdel" not in lnx_root_guard
+    assert "/etc/sudoers.d/" not in lnx_root_guard
+
+    lnx_detached = build_linux_offboard_command(
+        public_key=pub_key,
+        username="lux-agent",
+        remove_agent=True,
+        detached=True,
+    )
+    assert "LUX_OFFBOARD_SCHEDULED=true" in lnx_detached and "nohup " in lnx_detached
+
+    # #77: Unit-verify Windows offboard builder + protected Administrator guard
+    win_full = build_windows_offboard_command(
+        public_key=pub_key,
+        username="lux-agent",
+        service_name="lux-agent",
+        remove_ssh_key=True,
+        remove_firewall_rule=True,
+        remove_user=True,
+        remove_agent=True,
+        remove_openssh=True,
+    )
+    assert "administrators_authorized_keys" in win_full
+    assert "Remove-NetFirewallRule -Name 'Lux-OpenSSH-In'" in win_full
+    assert "Remove-LocalUser" in win_full
+    assert "OpenSSH.Server~~~~0.0.1.0" in win_full
+    assert "uninstall --service-name" in win_full
+
+    win_admin_guard = build_windows_offboard_command(
+        public_key=pub_key,
+        username="Administrator",
+        remove_user=True,
+    )
+    assert "Remove-LocalUser" not in win_admin_guard
+
+    win_detached = build_windows_offboard_command(remove_agent=True, detached=True)
+    assert "LUX_OFFBOARD_SCHEDULED=true" in win_detached and "Start-Process" in win_detached
+
+    assert "uninstall --service-name" in build_agent_uninstall_windows("lux-agent")
+    assert "uninstall --service-name" in build_agent_uninstall_linux("lux-agent", use_sudo=False)
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+
+        # Generate an SSH key + enrollment token so Settings & Host Detail resolve them
+        creds_pg = await client.get("/settings?tab=credentials")
+        csrf = _extract_csrf(creds_pg.text)
+        await client.post(
+            "/settings/credentials/generate-ssh",
+            data={"csrf_token": csrf, "name": "fleet-key", "username": "lux-agent"},
+        )
+        await client.post(
+            "/agents/enrollments/create",
+            data={"csrf_token": csrf, "label": "Workstations", "expires_hours": "24"},
+        )
+
+        # Settings -> Credentials & Agents renders SSH Undo and Agent Uninstall commands
+        creds_after = await client.get("/settings?tab=credentials")
+        assert creds_after.status_code == 200
+        assert "Remove / Undo Onboarding Commands" in creds_after.text
+        assert "Uninstall / Remove Compiled Agent Commands" in creds_after.text
+        assert "agent-uninst-win" in creds_after.text and "agent-uninst-lnx" in creds_after.text
+
+        async with app.state.runtime.session_factory() as session:
+            enr = (await session.execute(select(AgentEnrollment).where(AgentEnrollment.label == "Workstations"))).scalar_one()
+            enr_id = enr.id
+        enr_json = (await client.get(f"/agents/enrollments/{enr_id}/commands")).json()
+        assert "win_uninstall" in enr_json and "linux_uninstall" in enr_json and "linux_uninstall_nosudo" in enr_json
+
+        # Add a Linux host with rich metadata and verify customizable Asset Inventory columns (#76)
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "col-srv-01", "address": "192.0.2.77", "os_family": "linux", "server_type": "docker"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            h = (await session.execute(select(Host).where(Host.hostname == "col-srv-01"))).scalar_one()
+            h.owner = "PlatformOps"
+            h.location = "Rack-B"
+            h.serial_number = "SN-998877"
+            h.warranty_expires = "2028-12-31"
+            await session.commit()
+            hid = h.id
+
+        # Default /assets page exposes Columns button + modal with Core Fields & All Fields
+        assets_def = await client.get("/assets")
+        assert assets_def.status_code == 200
+        assert "Customize Asset Inventory Columns" in assets_def.text
+        assert "Core Fields" in assets_def.text and "All Fields" in assets_def.text
+        assert "Columns (5)" in assets_def.text
+
+        # Reorder and add custom columns (owner, ip, serial, disk) and verify exact order in rendered HTML
+        r_cols = await client.post(
+            "/assets/columns",
+            data={"csrf_token": csrf, "columns": "owner,ip,serial,disk,bogus_col"},
+            headers={"Accept": "application/json"},
+        )
+        assert r_cols.status_code == 200
+        assert r_cols.json()["columns"] == ["owner", "ip", "serial", "disk"]
+
+        assets_custom = await client.get("/assets")
+        assert "Columns (4)" in assets_custom.text
+        assert "PlatformOps" in assets_custom.text and "SN-998877" in assets_custom.text
+        assert assets_custom.text.index('data-label="Owner"') < assets_custom.text.index('data-label="IP Address"')
+        assert assets_custom.text.index('data-label="IP Address"') < assets_custom.text.index('data-label="Serial"')
+        assert 'data-label="Updates"' not in assets_custom.text
+
+        # Reset columns back to defaults
+        r_reset = await client.post(
+            "/assets/columns",
+            data={"csrf_token": csrf, "reset": "1"},
+            headers={"Accept": "application/json"},
+        )
+        assert r_reset.status_code == 200
+        assert r_reset.json()["columns"] == ["site", "os", "updates", "facts", "disk"]
+
+        # #77: Host Detail renders Offboard & Remove modal and preview/execute endpoints work
+        detail = await client.get(f"/hosts/{hid}")
+        assert detail.status_code == 200
+        assert "Offboard &amp; Remove Client..." in detail.text
+        assert 'id="host-offboard-modal"' in detail.text
+
+        prev = await client.post(
+            f"/hosts/{hid}/offboard/preview",
+            data={
+                "csrf_token": csrf,
+                "remove_ssh_key": "1",
+                "remove_sudoers": "1",
+                "remove_user": "1",
+                "remove_openssh": "1",
+                "use_sudo": "0",
+                "target_user": "lux-agent",
+            },
+        )
+        assert prev.status_code == 200
+        pj = prev.json()
+        assert pj["ok"] is True and pj["is_protected_user"] is False
+        assert pj["command"].startswith("sh -c ")
+        assert "userdel -r" in pj["command"] and "openssh-server" in pj["command"]
+
+        # Preview with root flags is_protected_user=True and excludes userdel
+        prev_root = await client.post(
+            f"/hosts/{hid}/offboard/preview",
+            data={"csrf_token": csrf, "remove_user": "1", "target_user": "root"},
+        )
+        assert prev_root.json()["is_protected_user"] is True
+        assert "userdel" not in prev_root.json()["command"]
+
+        started: list[dict] = []
+
+        async def _fake_start(**kwargs):
+            started.append(kwargs)
+            return "offboard-run-77"
+
+        hdrs = {"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+        with patch.object(app.state.runtime.orchestrator, "create_and_start_run", side_effect=_fake_start):
+            r_off = await client.post(
+                f"/hosts/{hid}/offboard",
+                data={
+                    "csrf_token": csrf,
+                    "remove_ssh_key": "1",
+                    "remove_sudoers": "1",
+                    "remove_user": "1",
+                    "delete_from_lux": "1",
+                    "target_user": "lux-agent",
+                },
+                headers=hdrs,
+            )
+            assert r_off.status_code == 200
+            oj = r_off.json()
+            assert oj["ok"] is True and oj["run_id"] == "offboard-run-77"
+            assert oj["redirect_after"].startswith("/assets")
+            assert started[-1]["job_type"] == "offboard"
+            assert started[-1]["config"]["delete_host_on_success"] is True
+            assert "LUX_OFFBOARD_SCHEDULED=true" in started[-1]["config"]["script"]
+
+            # Delete-only (zero remote checkboxes + delete_from_lux=1) removes host directly
+            r_del_only = await client.post(
+                f"/hosts/{hid}/offboard",
+                data={"csrf_token": csrf, "delete_from_lux": "1"},
+                headers=hdrs,
+            )
+            assert r_del_only.status_code == 200 and r_del_only.json()["deleted_only"] is True
+        async with app.state.runtime.session_factory() as session:
+            assert await session.get(Host, hid) is None
+
+
+
 
 
 

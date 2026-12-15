@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import socket
 from datetime import UTC, datetime
@@ -32,8 +33,14 @@ from lux.db.models import (
     User,
 )
 from lux.runners.maintenance import SAFE_STACK_NAME_RE
+from lux.runners.offboard import (
+    build_linux_offboard_command,
+    build_windows_offboard_command,
+    is_protected_user,
+)
 from lux.security.auth import verify_password
 from lux.transport.proxmox import ProxmoxClient, validate_proxmox_node
+from lux.transport.ssh_client import resolve_host_credential
 from lux.transport.wol import send_wake_on_lan
 from lux.web.deps import (
     SERVER_TYPE_LABELS,
@@ -50,6 +57,61 @@ from lux.web.deps import (
 _SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$")
 _SAFE_CONTAINER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 _GENERIC_LOOPBACK_HOSTS = {"", "localhost", "127.0.0.1", "::1", "0.0.0.0", "testserver", "test"}
+
+ASSET_COLUMNS: list[dict[str, str]] = [
+    # Core fields (default visible at the top of the picker)
+    {"key": "site", "label": "Site / Transport", "group": "core", "sort_key": "", "default_order": "asc"},
+    {"key": "os", "label": "OS & Build", "group": "core", "sort_key": "os", "default_order": "asc"},
+    {"key": "updates", "label": "Updates", "group": "core", "sort_key": "updates", "default_order": "desc"},
+    {"key": "facts", "label": "Facts & Apps", "group": "core", "sort_key": "", "default_order": "asc"},
+    {"key": "disk", "label": "Disk", "group": "core", "sort_key": "disk", "default_order": "desc"},
+    # All additional fields (opt-in, reorderable anywhere)
+    {"key": "ip", "label": "IP Address", "group": "all", "sort_key": "ip", "default_order": "asc"},
+    {"key": "server_type", "label": "Server Type", "group": "all", "sort_key": "server_type", "default_order": "asc"},
+    {"key": "status", "label": "Status", "group": "all", "sort_key": "status", "default_order": "asc"},
+    {"key": "uptime", "label": "Uptime", "group": "all", "sort_key": "uptime", "default_order": "desc"},
+    {"key": "tags", "label": "Tags", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "network", "label": "Network / Site", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "transport", "label": "Transport", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "credential", "label": "Credential", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "domain", "label": "Domain / Workgroup", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "owner", "label": "Owner", "group": "all", "sort_key": "owner", "default_order": "asc"},
+    {"key": "location", "label": "Location", "group": "all", "sort_key": "location", "default_order": "asc"},
+    {"key": "asset_tag", "label": "Asset Tag", "group": "all", "sort_key": "asset_tag", "default_order": "asc"},
+    {"key": "hardware", "label": "Manufacturer & Model", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "serial", "label": "Serial Number", "group": "all", "sort_key": "serial", "default_order": "asc"},
+    {"key": "bios", "label": "BIOS Version", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "mac", "label": "MAC Address", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "last_user", "label": "Last User", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "purchase_date", "label": "Purchase Date", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "warranty", "label": "Warranty Expires", "group": "all", "sort_key": "warranty", "default_order": "asc"},
+    {"key": "agent_version", "label": "Agent Version", "group": "all", "sort_key": "", "default_order": "asc"},
+    {"key": "last_seen", "label": "Last Seen", "group": "all", "sort_key": "last_seen", "default_order": "desc"},
+    {"key": "notes", "label": "Notes", "group": "all", "sort_key": "", "default_order": "asc"},
+]
+ASSET_COLUMN_MAP: dict[str, dict[str, str]] = {c["key"]: c for c in ASSET_COLUMNS}
+DEFAULT_ASSET_COLUMNS: list[str] = [c["key"] for c in ASSET_COLUMNS if c["group"] == "core"]
+
+
+async def _load_user_asset_columns(session, username: str) -> list[dict[str, str]]:
+    """Load the user's ordered Asset Inventory column layout (falling back to Core defaults)."""
+    row = await session.get(AppSetting, f"ui_asset_columns:{username}")
+    keys: list[str] = []
+    if row and row.value:
+        try:
+            raw = json.loads(row.value)
+            if isinstance(raw, list):
+                seen: set[str] = set()
+                for item in raw:
+                    k = str(item).strip()
+                    if k in ASSET_COLUMN_MAP and k not in seen:
+                        keys.append(k)
+                        seen.add(k)
+        except Exception:
+            keys = []
+    if not keys:
+        keys = list(DEFAULT_ASSET_COLUMNS)
+    return [ASSET_COLUMN_MAP[k] for k in keys]
 
 
 def _get_self_identifiers(request: Request, public_url: str) -> tuple[set[str], set[str]]:
@@ -237,7 +299,15 @@ def _wants_json(request: Request) -> bool:
     return "application/json" in accept or xrw == "xmlhttprequest"
 
 
-async def _host_run_response(request: Request, rt, run_id: str, host_id: str, job_name: str):
+async def _host_run_response(
+    request: Request,
+    rt,
+    run_id: str,
+    host_id: str,
+    job_name: str,
+    *,
+    redirect_after: str = "",
+):
     if _wants_json(request):
         result_id = ""
         async with rt.session_factory() as session:
@@ -251,9 +321,10 @@ async def _host_run_response(request: Request, rt, run_id: str, host_id: str, jo
             ).scalar_one_or_none()
             if res:
                 result_id = res
-        return JSONResponse(
-            {"ok": True, "run_id": run_id, "result_id": result_id, "host_id": host_id, "job_name": job_name}
-        )
+        payload = {"ok": True, "run_id": run_id, "result_id": result_id, "host_id": host_id, "job_name": job_name}
+        if redirect_after:
+            payload["redirect_after"] = redirect_after
+        return JSONResponse(payload)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
@@ -500,11 +571,31 @@ async def asset_inventory(
             filtered.sort(key=lambda h: (h.os_version_summary or h.os_family).lower(), reverse=rev)
         elif sort == "status":
             filtered.sort(key=lambda h: (h.status, h.reboot_required), reverse=rev)
+        elif sort == "ip":
+            filtered.sort(key=lambda h: (h.address or "").lower(), reverse=rev)
+        elif sort == "server_type":
+            filtered.sort(key=lambda h: (h.server_type or "server").lower(), reverse=rev)
+        elif sort == "owner":
+            filtered.sort(key=lambda h: (h.owner or "").lower(), reverse=rev)
+        elif sort == "location":
+            filtered.sort(key=lambda h: (h.location or "").lower(), reverse=rev)
+        elif sort == "asset_tag":
+            filtered.sort(key=lambda h: (h.asset_tag or "").lower(), reverse=rev)
+        elif sort == "serial":
+            filtered.sort(key=lambda h: (h.serial_number or "").lower(), reverse=rev)
+        elif sort == "warranty":
+            filtered.sort(key=lambda h: (h.warranty_expires or "").lower(), reverse=rev)
+        elif sort == "last_seen":
+            filtered.sort(
+                key=lambda h: h.last_seen_at.timestamp() if h.last_seen_at else 0.0,
+                reverse=rev,
+            )
         else:
             filtered.sort(key=lambda h: h.hostname.lower(), reverse=rev)
 
         self_addrs, self_names = _get_self_identifiers(request, rt.settings.public_url)
         self_host_ids = {h.id for h in all_hosts if _is_self_lux_host(h, self_addrs, self_names)}
+        active_columns = await _load_user_asset_columns(session, auth)
 
         return await render_page(
             request,
@@ -513,6 +604,9 @@ async def asset_inventory(
             {
                 "hosts": filtered,
                 "self_host_ids": self_host_ids,
+                "active_columns": active_columns,
+                "asset_columns_catalog": ASSET_COLUMNS,
+                "default_asset_columns": DEFAULT_ASSET_COLUMNS,
                 "total_hosts_count": len(all_hosts),
                 "reboot_pending_count": sum(
                     1
@@ -540,6 +634,52 @@ async def asset_inventory(
             active_nav="fleet",
             username=auth,
         )
+
+
+@router.post("/assets/columns")
+async def save_asset_columns(
+    request: Request,
+    csrf_token: str = Form(...),
+    columns: str = Form(""),
+    reset: str = Form(""),
+    next_url: str = Form("/assets"),
+):
+    """Persist per-user visible columns and ordering for the Asset Inventory table."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        if _wants_json(request):
+            return JSONResponse({"ok": False, "error": "Authentication required."}, status_code=401)
+        return auth
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    if reset == "1":
+        clean_cols = list(DEFAULT_ASSET_COLUMNS)
+    else:
+        seen: set[str] = set()
+        clean_cols = []
+        for raw in (columns or "").split(","):
+            k = raw.strip()
+            if k in ASSET_COLUMN_MAP and k not in seen:
+                clean_cols.append(k)
+                seen.add(k)
+        if not clean_cols:
+            clean_cols = list(DEFAULT_ASSET_COLUMNS)
+
+    key = f"ui_asset_columns:{auth}"
+    async with rt.session_factory() as session:
+        row = await session.get(AppSetting, key)
+        serialized = json.dumps(clean_cols)
+        if row:
+            row.value = serialized
+        else:
+            session.add(AppSetting(key=key, value=serialized))
+        await session.commit()
+
+    if _wants_json(request):
+        return JSONResponse({"ok": True, "columns": clean_cols})
+    dest = next_url.strip() if next_url.strip().startswith("/") and not next_url.strip().startswith("//") else "/assets"
+    return RedirectResponse(url=dest, status_code=303)
 
 
 @router.get("/hosts/export.csv")
@@ -1005,6 +1145,77 @@ async def add_host(
     return RedirectResponse(url=f"/assets?ok={quote_plus(f'Host {hostname.strip()} added.')}", status_code=303)
 
 
+async def _resolve_host_offboard_context(session, rt, host: Host) -> dict[str, object]:
+    """Resolve the host's SSH public key, scan username, and compiled agent service name for offboarding."""
+    branding = await load_branding(session, rt.settings)
+    svc_name = branding.agent_service_name or "lux-agent"
+    username = "lux-agent"
+    public_key = ""
+    cred_name = ""
+    try:
+        resolved = await resolve_host_credential(session, rt.vault, host)
+        if resolved.username:
+            username = resolved.username
+        cred_name = resolved.name
+        cred_row = await session.get(Credential, resolved.credential_id)
+        if cred_row and cred_row.public_key:
+            public_key = cred_row.public_key.strip()
+    except Exception:
+        pass
+
+    is_agent = host.transport_mode in ("agent", "hybrid")
+    protected = is_protected_user(host.os_family, username)
+    if host.os_family == "windows":
+        default_cmd = build_windows_offboard_command(
+            public_key=public_key,
+            username=username,
+            service_name=svc_name,
+            remove_ssh_key=bool(public_key),
+            remove_firewall_rule=bool(public_key),
+            remove_user=False,
+            remove_agent=is_agent,
+            remove_openssh=False,
+            detached=False,
+        )
+        default_cmd_nosudo = default_cmd
+    else:
+        default_cmd = build_linux_offboard_command(
+            public_key=public_key,
+            username=username,
+            service_name=svc_name,
+            remove_ssh_key=bool(public_key),
+            remove_sudoers=bool(public_key) and not protected,
+            remove_user=False,
+            remove_agent=is_agent,
+            remove_openssh=False,
+            use_sudo=True,
+            detached=False,
+        )
+        default_cmd_nosudo = build_linux_offboard_command(
+            public_key=public_key,
+            username=username,
+            service_name=svc_name,
+            remove_ssh_key=bool(public_key),
+            remove_sudoers=bool(public_key) and not protected,
+            remove_user=False,
+            remove_agent=is_agent,
+            remove_openssh=False,
+            use_sudo=False,
+            detached=False,
+        )
+    return {
+        "username": username,
+        "cred_name": cred_name,
+        "public_key": public_key,
+        "has_ssh_key": bool(public_key),
+        "service_name": svc_name,
+        "is_agent": is_agent,
+        "is_protected_user": protected,
+        "default_cmd": default_cmd,
+        "default_cmd_nosudo": default_cmd_nosudo,
+    }
+
+
 @router.get("/hosts/{host_id}")
 async def host_detail(request: Request, host_id: str, sw_q: str = ""):
     auth = require_admin_or_redirect(request)
@@ -1074,6 +1285,11 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
 
         self_addrs, self_names = _get_self_identifiers(request, rt.settings.public_url)
         is_self_host = _is_self_lux_host(host, self_addrs, self_names)
+        offboard_ctx = (
+            await _resolve_host_offboard_context(session, rt, host)
+            if not host.remote_instance_id
+            else None
+        )
 
         return await render_page(
             request,
@@ -1082,6 +1298,7 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
             {
                 "host": host,
                 "is_self_host": is_self_host,
+                "offboard_ctx": offboard_ctx,
                 "snapshot": latest_snap,
                 "security_info": latest_sec,
                 "change_history": change_history,
@@ -1553,6 +1770,166 @@ async def trigger_host_cleanup(
             ),
         )
     return await _host_run_response(request, rt, run_id, host_id, label)
+
+
+@router.post("/hosts/{host_id}/offboard/preview")
+async def preview_host_offboard(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    remove_ssh_key: str = Form(""),
+    remove_sudoers: str = Form(""),
+    remove_firewall_rule: str = Form(""),
+    remove_user: str = Form(""),
+    remove_agent: str = Form(""),
+    remove_openssh: str = Form(""),
+    use_sudo: str = Form("1"),
+    target_user: str = Form(""),
+):
+    """Return the exact copyable undo 1-liner for the currently checked offboarding options."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return JSONResponse({"ok": False, "error": "Authentication required."}, status_code=401)
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or host.remote_instance_id is not None:
+            return JSONResponse({"ok": False, "error": "Host not found or remote."}, status_code=404)
+        ctx = await _resolve_host_offboard_context(session, rt, host)
+        uname = target_user.strip() or str(ctx["username"])
+        protected = is_protected_user(host.os_family, uname)
+        if host.os_family == "windows":
+            cmd = build_windows_offboard_command(
+                public_key=str(ctx["public_key"]),
+                username=uname,
+                service_name=str(ctx["service_name"]),
+                remove_ssh_key=remove_ssh_key == "1",
+                remove_firewall_rule=remove_firewall_rule == "1",
+                remove_user=remove_user == "1",
+                remove_agent=remove_agent == "1",
+                remove_openssh=remove_openssh == "1",
+                detached=False,
+            )
+        else:
+            cmd = build_linux_offboard_command(
+                public_key=str(ctx["public_key"]),
+                username=uname,
+                service_name=str(ctx["service_name"]),
+                remove_ssh_key=remove_ssh_key == "1",
+                remove_sudoers=remove_sudoers == "1",
+                remove_user=remove_user == "1",
+                remove_agent=remove_agent == "1",
+                remove_openssh=remove_openssh == "1",
+                use_sudo=use_sudo == "1",
+                detached=False,
+            )
+        return JSONResponse({"ok": True, "command": cmd, "is_protected_user": protected})
+
+
+@router.post("/hosts/{host_id}/offboard")
+async def execute_host_offboard(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    remove_ssh_key: str = Form(""),
+    remove_sudoers: str = Form(""),
+    remove_firewall_rule: str = Form(""),
+    remove_user: str = Form(""),
+    remove_agent: str = Form(""),
+    remove_openssh: str = Form(""),
+    delete_from_lux: str = Form(""),
+    target_user: str = Form(""),
+):
+    """Execute remote client offboarding over SSH/Agent with granular options, optionally deleting host from Lux."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    do_key = remove_ssh_key == "1"
+    do_sudoers = remove_sudoers == "1"
+    do_fw = remove_firewall_rule == "1"
+    do_user = remove_user == "1"
+    do_agent = remove_agent == "1"
+    do_sshd = remove_openssh == "1"
+    do_delete = delete_from_lux == "1"
+
+    has_remote_steps = do_key or do_sudoers or do_fw or do_user or do_agent or do_sshd
+    if not has_remote_steps and not do_delete:
+        return _host_err_response(request, f"/hosts/{host_id}", "Select at least one removal option.")
+
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or host.remote_instance_id is not None:
+            return _host_err_response(request, f"/hosts/{host_id}", "Host not found or remote.")
+
+        if not has_remote_steps and do_delete:
+            hname = host.hostname
+            await session.delete(host)
+            await session.commit()
+            await record_audit(session, actor=auth, action="host_deleted", target=hname)
+            if _wants_json(request):
+                return JSONResponse({"ok": True, "deleted_only": True, "redirect_after": f"/assets?ok={quote_plus(f'Host {hname} removed.')}"})
+            return RedirectResponse(url=f"/assets?ok={quote_plus(f'Host {hname} removed.')}", status_code=303)
+
+        ctx = await _resolve_host_offboard_context(session, rt, host)
+        uname = target_user.strip() or str(ctx["username"])
+        # Detach whenever removing the active transport (agent service, sshd, user account, or sudoers)
+        needs_detach = do_agent or do_sshd or do_user or do_sudoers
+
+        if host.os_family == "windows":
+            script = build_windows_offboard_command(
+                public_key=str(ctx["public_key"]),
+                username=uname,
+                service_name=str(ctx["service_name"]),
+                remove_ssh_key=do_key,
+                remove_firewall_rule=do_fw,
+                remove_user=do_user,
+                remove_agent=do_agent,
+                remove_openssh=do_sshd,
+                detached=needs_detach,
+            )
+        else:
+            script = build_linux_offboard_command(
+                public_key=str(ctx["public_key"]),
+                username=uname,
+                service_name=str(ctx["service_name"]),
+                remove_ssh_key=do_key,
+                remove_sudoers=do_sudoers,
+                remove_user=do_user,
+                remove_agent=do_agent,
+                remove_openssh=do_sshd,
+                use_sudo=(host.transport_mode != "agent"),
+                detached=needs_detach,
+            )
+
+        label = f"Offboard Client: {host.hostname}"
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="offboard",
+            job_name=label,
+            config={
+                "script": script,
+                "delete_host_on_success": do_delete,
+            },
+            triggered_by=auth,
+        )
+        await record_audit(
+            session,
+            actor=auth,
+            action="host_offboard",
+            target=host.hostname,
+            summary=(
+                f"key={do_key} sudoers={do_sudoers} fw={do_fw} user={do_user} "
+                f"agent={do_agent} sshd={do_sshd} delete={do_delete}"
+            ),
+        )
+    redir = f"/assets?ok={quote_plus('Client offboarding completed.')}" if do_delete else ""
+    return await _host_run_response(request, rt, run_id, host_id, label, redirect_after=redir)
 
 
 @router.post("/hosts/{host_id}/exec")

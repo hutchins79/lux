@@ -56,9 +56,10 @@
       {% endif %}
       {% if not host.remote_instance_id %}
       <div class="action-menu-sep"></div>
-      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm="Delete host {{ host.hostname }}?">
+      <button type="button" class="action-menu-item danger" onclick="this.closest('details').removeAttribute('open'); luxOpenOffboardModal();">Offboard &amp; Remove Client...</button>
+      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm="Delete host {{ host.hostname }} from Lux only (does not uninstall on the client)?">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <button type="submit" class="action-menu-item danger">Delete Host</button>
+        <button type="submit" class="action-menu-item danger">Delete Host (Lux Only)</button>
       </form>
       {% endif %}
     </div>
@@ -793,6 +794,99 @@
   </form>
 </dialog>
 {% endif %}
+
+{% if not host.remote_instance_id and offboard_ctx %}
+<!-- Offboard & Remove Client Modal -->
+<dialog id="host-offboard-modal" class="modal" style="max-width:660px;width:94vw;">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">Offboard &amp; Remove Client &mdash; {{ host.hostname }}</h3>
+      <div class="card-subtitle">Choose exactly what to uninstall or reverse on this {{ 'Windows' if host.os_family == 'windows' else 'Linux' }} host, then run remotely or copy the manual command.</div>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
+  </div>
+  <form id="host-offboard-form" method="post" action="/hosts/{{ host.id }}/offboard" data-host-action="1" class="card-body" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Are you sure you want to run client offboarding on it?{% else %}Execute the selected offboarding / removal actions on {{ host.hostname }}?{% endif %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div style="display:flex;flex-direction:column;gap:9px;margin-bottom:14px;">
+      {% if host.os_family == 'windows' %}
+      <label class="check-label">
+        <input type="checkbox" name="remove_ssh_key" value="1" {% if offboard_ctx.has_ssh_key %}checked{% endif %} {% if not offboard_ctx.has_ssh_key %}disabled{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Remove Lux SSH public key</strong> from <code>C:\ProgramData\ssh\administrators_authorized_keys</code>{% if not offboard_ctx.has_ssh_key %} <span class="subtext">(no SSH key resolved)</span>{% endif %}</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="remove_firewall_rule" value="1" {% if offboard_ctx.has_ssh_key %}checked{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Remove firewall rule</strong> <code>Lux-OpenSSH-In</code> (TCP 22)</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="remove_user" value="1" {% if offboard_ctx.is_protected_user %}disabled{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Delete local user account</strong> (<code>Remove-LocalUser</code>){% if offboard_ctx.is_protected_user %} <span class="subtext">(protected system account '{{ offboard_ctx.username }}' cannot be deleted)</span>{% endif %}</span>
+      </label>
+      <div style="display:flex;align-items:center;gap:8px;padding-left:24px;">
+        <span class="subtext" style="font-size:12px;">Target username:</span>
+        <input type="text" name="target_user" value="{{ offboard_ctx.username }}" style="max-width:200px;padding:4px 8px;font-size:12.5px;" oninput="luxRefreshOffboardPreview()" />
+      </div>
+      <label class="check-label">
+        <input type="checkbox" name="remove_agent" value="1" {% if offboard_ctx.is_agent %}checked{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Uninstall compiled agent</strong> (stop &amp; remove service <code>{{ offboard_ctx.service_name }}</code>, binary &amp; config)</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="remove_openssh" value="1" onchange="luxRefreshOffboardPreview()" />
+        <span style="color:var(--danger);"><strong>Remove OpenSSH Server</strong> (stop <code>sshd</code> &amp; remove <code>OpenSSH.Server</code> Windows capability)</span>
+      </label>
+      {% else %}
+      <label class="check-label">
+        <input type="checkbox" name="remove_ssh_key" value="1" {% if offboard_ctx.has_ssh_key %}checked{% endif %} {% if not offboard_ctx.has_ssh_key %}disabled{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Remove Lux SSH public key</strong> from <code>authorized_keys</code>{% if not offboard_ctx.has_ssh_key %} <span class="subtext">(no SSH key resolved)</span>{% endif %}</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="remove_sudoers" value="1" {% if offboard_ctx.has_ssh_key and not offboard_ctx.is_protected_user %}checked{% endif %} {% if offboard_ctx.is_protected_user %}disabled{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Remove sudoers file</strong> <code>/etc/sudoers.d/{{ offboard_ctx.username }}</code></span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="remove_user" value="1" {% if offboard_ctx.is_protected_user %}disabled{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Delete local scan user</strong> (<code>userdel -r</code>){% if offboard_ctx.is_protected_user %} <span class="subtext">(protected system account '{{ offboard_ctx.username }}' cannot be deleted)</span>{% endif %}</span>
+      </label>
+      <div style="display:flex;align-items:center;gap:8px;padding-left:24px;">
+        <span class="subtext" style="font-size:12px;">Target username:</span>
+        <input type="text" name="target_user" value="{{ offboard_ctx.username }}" style="max-width:200px;padding:4px 8px;font-size:12.5px;" oninput="luxRefreshOffboardPreview()" />
+      </div>
+      <label class="check-label">
+        <input type="checkbox" name="remove_agent" value="1" {% if offboard_ctx.is_agent %}checked{% endif %} onchange="luxRefreshOffboardPreview()" />
+        <span><strong>Uninstall compiled agent</strong> (stop systemd service <code>{{ offboard_ctx.service_name }}</code>, delete binary &amp; <code>/etc/{{ offboard_ctx.service_name }}</code>)</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="remove_openssh" value="1" onchange="luxRefreshOffboardPreview()" />
+        <span style="color:var(--danger);"><strong>Remove OpenSSH Server package</strong> (<code>openssh-server</code> &mdash; disables SSH login to this machine!)</span>
+      </label>
+      {% endif %}
+      <div style="border-top:1px solid var(--border-subtle);padding-top:9px;margin-top:2px;">
+        <label class="check-label">
+          <input type="checkbox" name="delete_from_lux" value="1" checked />
+          <span><strong>Also remove host from Lux inventory</strong> once offboarding succeeds</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="field" style="margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+        <label class="field-label" style="margin:0;">Manual Undo Command (updates live with checkboxes above)</label>
+        <div style="display:flex;align-items:center;gap:10px;">
+          {% if host.os_family != 'windows' %}
+          <label class="check-label" style="font-size:12px;"><input type="checkbox" id="offboard-nosudo" onchange="luxRefreshOffboardPreview()" /> No sudo (root)</label>
+          {% endif %}
+          <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'offboard-manual-cmd')">Copy Command</button>
+        </div>
+      </div>
+      <div id="offboard-manual-cmd" class="code-box">{{ offboard_ctx.default_cmd }}</div>
+    </div>
+
+    <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+      <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="btn btn-danger btn-sm">Run Remote Offboard</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 {% endif %}
 
 <!-- In-Page Host Job History Output Modal -->
@@ -825,6 +919,44 @@
 <script>
 let _luxRunES = null;
 let _luxModalNeedsReload = false;
+let _luxModalRedirectAfter = "";
+
+function luxOpenOffboardModal() {
+  const dlg = document.getElementById("host-offboard-modal");
+  if (!dlg) return;
+  if (!dlg.dataset.backdropBound) {
+    dlg.dataset.backdropBound = "1";
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  }
+  dlg.showModal();
+  luxRefreshOffboardPreview();
+}
+
+async function luxRefreshOffboardPreview() {
+  const form = document.getElementById("host-offboard-form");
+  const outEl = document.getElementById("offboard-manual-cmd");
+  if (!form || !outEl) return;
+  const fd = new FormData(form);
+  const noSudo = document.getElementById("offboard-nosudo");
+  fd.set("use_sudo", (noSudo && noSudo.checked) ? "0" : "1");
+  try {
+    const resp = await fetch("/hosts/{{ host.id }}/offboard/preview", { method: "POST", body: fd });
+    const d = await resp.json();
+    if (resp.ok && d.ok) {
+      outEl.textContent = d.command || "";
+      const rmUserCb = form.querySelector('input[name="remove_user"]');
+      if (rmUserCb) {
+        rmUserCb.disabled = !!d.is_protected_user;
+        if (d.is_protected_user) rmUserCb.checked = false;
+      }
+      const rmSudoCb = form.querySelector('input[name="remove_sudoers"]');
+      if (rmSudoCb) {
+        rmSudoCb.disabled = !!d.is_protected_user;
+        if (d.is_protected_user) rmSudoCb.checked = false;
+      }
+    }
+  } catch (_) {}
+}
 
 function _luxCloseRunStream() {
   if (_luxRunES) {
@@ -839,6 +971,13 @@ function _luxEnsureRunModalBound(dlg) {
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   dlg.addEventListener("close", () => {
     _luxCloseRunStream();
+    if (_luxModalRedirectAfter) {
+      const dest = _luxModalRedirectAfter;
+      _luxModalRedirectAfter = "";
+      _luxModalNeedsReload = false;
+      window.location.href = dest;
+      return;
+    }
     if (_luxModalNeedsReload) {
       _luxModalNeedsReload = false;
       window.location.reload();
@@ -951,6 +1090,12 @@ window.luxHandleHostActionSubmit = async function (e, form) {
       termEl.textContent = (d && d.error) ? d.error : ("Request failed (HTTP " + resp.status + ")");
       return;
     }
+    if (d.deleted_only && d.redirect_after) {
+      dlg.close();
+      window.location.href = d.redirect_after;
+      return;
+    }
+    _luxModalRedirectAfter = d.redirect_after || "";
     titleEl.textContent = d.job_name || "Host Action";
     statusEl.textContent = "queued";
     statusEl.className = "badge badge-warn";

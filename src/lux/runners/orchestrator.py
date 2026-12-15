@@ -599,6 +599,18 @@ class JobOrchestrator:
                         res.stderr_log = "".join(stderr_buf)
 
                     res.status = "succeeded" if exit_code == 0 else "failed"
+                    if (
+                        exit_code == 0
+                        and job_type == "offboard"
+                        and bool(config.get("delete_host_on_success", False))
+                    ):
+                        removed_name = host.hostname
+                        host.agent_token_hash = None
+                        await _append_out(f"\n[lux] Removed host '{removed_name}' from Lux inventory.\n")
+                        res.stdout_log = "".join(stdout_buf)
+                        res.host_id = None
+                        await session.delete(host)
+
                     res.finished_at = datetime.now(UTC)
                     await session.commit()
                     await self.publish_event(
@@ -975,7 +987,7 @@ class JobOrchestrator:
             payload["self_update"] = {
                 "target_version": str(config.get("target_version") or ""),
             }
-        elif job_type == "script":
+        elif job_type in ("script", "offboard"):
             payload["script"] = str(config.get("script") or "")
             payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
 

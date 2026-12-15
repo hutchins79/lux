@@ -50,6 +50,13 @@ from lux.notifications.dispatcher import (
     summarize_channel_target,
     test_alert_channel,
 )
+from lux.runners.offboard import (
+    build_agent_uninstall_linux,
+    build_agent_uninstall_windows,
+    build_linux_offboard_command,
+    build_windows_offboard_command,
+    is_protected_user,
+)
 from lux.scheduler.cron import compute_next_run
 from lux.security.auth import (
     VALID_API_SCOPES,
@@ -139,11 +146,32 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         for c in credentials:
             if c.kind == "ssh_key" and c.public_key:
                 uname = c.username or "root"
+                protected = is_protected_user("linux", uname)
                 onboarding_scripts[c.id] = {
                     "windows": build_windows_openssh_bootstrap(c.public_key),
                     "linux": build_linux_openssh_bootstrap(c.public_key, username=uname, use_sudo=True),
                     "linux_nosudo": build_linux_openssh_bootstrap(c.public_key, username=uname, use_sudo=False),
                     "linux_sudo_install": build_linux_install_sudo_cmd(uname) if uname != "root" else "",
+                    "windows_undo": build_windows_offboard_command(
+                        public_key=c.public_key,
+                        username=uname,
+                        remove_ssh_key=True,
+                        remove_firewall_rule=True,
+                    ),
+                    "linux_undo": build_linux_offboard_command(
+                        public_key=c.public_key,
+                        username=uname,
+                        remove_ssh_key=True,
+                        remove_sudoers=not protected,
+                        use_sudo=True,
+                    ),
+                    "linux_undo_nosudo": build_linux_offboard_command(
+                        public_key=c.public_key,
+                        username=uname,
+                        remove_ssh_key=True,
+                        remove_sudoers=not protected,
+                        use_sudo=False,
+                    ),
                 }
 
         alert_rows = [
@@ -166,15 +194,18 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
             for ch in alert_channels
         ]
 
+        branding_cfg = await load_branding(session, rt.settings)
         revealed = rt.one_time_secrets.pop(reveal, owner=auth) if reveal else None
         agent_install_win = ""
         agent_install_linux = ""
         agent_install_linux_nosudo = ""
         if revealed and revealed.get("kind") == "enrollment":
-            branding = await load_branding(session, rt.settings)
-            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding)
-            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=True)
-            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=False)
+            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding_cfg)
+            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=True)
+            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=False)
+        agent_uninstall_win = build_agent_uninstall_windows(branding_cfg.agent_service_name)
+        agent_uninstall_linux = build_agent_uninstall_linux(branding_cfg.agent_service_name, use_sudo=True)
+        agent_uninstall_linux_nosudo = build_agent_uninstall_linux(branding_cfg.agent_service_name, use_sudo=False)
         available_binaries = sorted(
             [p.name for p in rt.settings.downloads_dir.glob("lux-agent*")]
             if rt.settings.downloads_dir.exists()
@@ -194,6 +225,9 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
                 "agent_install_win": agent_install_win,
                 "agent_install_linux": agent_install_linux,
                 "agent_install_linux_nosudo": agent_install_linux_nosudo,
+                "agent_uninstall_win": agent_uninstall_win,
+                "agent_uninstall_linux": agent_uninstall_linux,
+                "agent_uninstall_linux_nosudo": agent_uninstall_linux_nosudo,
                 "onboarding_scripts": onboarding_scripts,
                 "default_windows_cred": def_win.value if def_win else "",
                 "default_linux_cred": def_lnx.value if def_lnx else "",

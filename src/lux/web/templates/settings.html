@@ -326,6 +326,28 @@
               <div id="lnx-sudo-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux_sudo_install }}</div>
             </div>
             {% endif %}
+            <details style="margin-bottom:12px;">
+              <summary class="subtext" style="cursor:pointer;">Remove / Undo Onboarding Commands (revoke SSH key &amp; rules)</summary>
+              <div class="grid-2" style="margin-top:8px;">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <span class="field-label" style="margin:0;">Windows Undo (Admin PowerShell)</span>
+                    <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'win-undo-{{ c.id }}')">Copy</button>
+                  </div>
+                  <div id="win-undo-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].windows_undo }}</div>
+                </div>
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                    <span class="field-label" style="margin:0;">Linux Undo (Bash)</span>
+                    <div style="display:flex;align-items:center;gap:10px;">
+                      <label class="check-label" style="font-size:12px;"><input type="checkbox" onchange="luxToggleSudo(this, 'lnx-undo-{{ c.id }}')" /> No sudo (root)</label>
+                      <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-undo-{{ c.id }}')">Copy</button>
+                    </div>
+                  </div>
+                  <div id="lnx-undo-{{ c.id }}" class="code-box" data-cmd-sudo="{{ onboarding_scripts[c.id].linux_undo }}" data-cmd-nosudo="{{ onboarding_scripts[c.id].linux_undo_nosudo }}">{{ onboarding_scripts[c.id].linux_undo }}</div>
+                </div>
+              </div>
+            </details>
             {% else %}
               <p class="subtext" style="margin:0 0 12px;">Secret payload stored encrypted with AES-256-GCM.{% if c.description %} {{ c.description }}{% endif %}</p>
             {% endif %}
@@ -489,6 +511,29 @@
         {% else %}
           <div class="subtext">No enrollment tokens created yet.</div>
         {% endif %}
+
+        <details style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+          <summary class="subtext" style="cursor:pointer;">Uninstall / Remove Compiled Agent Commands (Windows &amp; Linux)</summary>
+          <div class="grid-2" style="margin-top:10px;">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <span class="field-label" style="margin:0;">Windows Uninstall (Admin PowerShell)</span>
+                <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-uninst-win')">Copy</button>
+              </div>
+              <div id="agent-uninst-win" class="code-box">{{ agent_uninstall_win }}</div>
+            </div>
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                <span class="field-label" style="margin:0;">Linux Uninstall (Bash)</span>
+                <div style="display:flex;align-items:center;gap:10px;">
+                  <label class="check-label" style="font-size:12px;"><input type="checkbox" onchange="luxToggleSudo(this, 'agent-uninst-lnx')" /> No sudo (root)</label>
+                  <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-uninst-lnx')">Copy</button>
+                </div>
+              </div>
+              <div id="agent-uninst-lnx" class="code-box" data-cmd-sudo="{{ agent_uninstall_linux }}" data-cmd-nosudo="{{ agent_uninstall_linux_nosudo }}">{{ agent_uninstall_linux }}</div>
+            </div>
+          </div>
+        </details>
       </div>
     </div>
 
@@ -511,7 +556,7 @@
             </div>
             <div id="acm-win-cmd" class="code-box">Loading...</div>
           </div>
-          <div class="field" style="margin-bottom:0;">
+          <div class="field" style="margin-bottom:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
               <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
               <div style="display:flex;align-items:center;gap:10px;">
@@ -521,6 +566,28 @@
             </div>
             <div id="acm-lnx-cmd" class="code-box">Loading...</div>
           </div>
+          <details>
+            <summary class="subtext" style="cursor:pointer;">Uninstall / Remove Compiled Agent Commands</summary>
+            <div style="margin-top:10px;">
+              <div class="field">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <label class="field-label" style="margin:0;">Windows Uninstall (Admin PowerShell)</label>
+                  <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-win-uninst')">Copy</button>
+                </div>
+                <div id="acm-win-uninst" class="code-box">Loading...</div>
+              </div>
+              <div class="field" style="margin-bottom:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                  <label class="field-label" style="margin:0;">Linux Uninstall (Bash)</label>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <label class="check-label" style="font-size:12px;"><input type="checkbox" id="acm-uninst-nosudo" onchange="luxToggleSudo(this, 'acm-lnx-uninst')" /> No sudo (root)</label>
+                    <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-lnx-uninst')">Copy</button>
+                  </div>
+                </div>
+                <div id="acm-lnx-uninst" class="code-box">Loading...</div>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </dialog>
@@ -563,6 +630,15 @@
         lnxEl.dataset.cmdNosudo = data.linux_cmd_nosudo || data.linux_cmd || "";
         const noSudoCb = document.getElementById("acm-nosudo");
         lnxEl.textContent = (noSudoCb && noSudoCb.checked) ? lnxEl.dataset.cmdNosudo : lnxEl.dataset.cmdSudo;
+        const winUninst = document.getElementById("acm-win-uninst");
+        const lnxUninst = document.getElementById("acm-lnx-uninst");
+        if (winUninst) winUninst.textContent = data.win_uninstall || "";
+        if (lnxUninst) {
+          lnxUninst.dataset.cmdSudo = data.linux_uninstall || "";
+          lnxUninst.dataset.cmdNosudo = data.linux_uninstall_nosudo || data.linux_uninstall || "";
+          const unNoSudo = document.getElementById("acm-uninst-nosudo");
+          lnxUninst.textContent = (unNoSudo && unNoSudo.checked) ? lnxUninst.dataset.cmdNosudo : lnxUninst.dataset.cmdSudo;
+        }
       } catch (err) {
         errEl.textContent = "Network error: " + err;
         errEl.style.display = "flex";

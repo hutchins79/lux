@@ -12,6 +12,7 @@ from sqlalchemy.orm import selectinload
 
 from lux.branding.service import load_branding
 from lux.db.models import AgentEnrollment, Credential, Host, Network, ProxmoxServer
+from lux.runners.offboard import build_agent_uninstall_linux, build_agent_uninstall_windows
 from lux.security.auth import generate_prefixed_token
 from lux.transport.agent_hub import build_agent_install_linux, build_agent_install_windows
 from lux.transport.discovery import parse_cidr_list, scan_cidrs
@@ -333,6 +334,9 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
                 "win_cmd": win_cmd,
                 "linux_cmd": linux_cmd,
                 "linux_cmd_nosudo": linux_cmd_nosudo,
+                "win_uninstall": build_agent_uninstall_windows(branding.agent_service_name),
+                "linux_uninstall": build_agent_uninstall_linux(branding.agent_service_name, use_sudo=True),
+                "linux_uninstall_nosudo": build_agent_uninstall_linux(branding.agent_service_name, use_sudo=False),
             }
         )
 

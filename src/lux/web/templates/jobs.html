@@ -117,7 +117,7 @@
         </select>
         <select name="run_type" style="width:145px;">
           <option value="">All Types</option>
-          {% for jt in ('inventory', 'os_update', 'docker_update', 'system_cleanup', 'reboot', 'package', 'patch_chain', 'script', 'self_update') %}
+          {% for jt in ('inventory', 'os_update', 'docker_update', 'system_cleanup', 'offboard', 'reboot', 'package', 'patch_chain', 'script', 'self_update') %}
           <option value="{{ jt }}" {% if run_type == jt %}selected{% endif %}>{{ jt }}</option>
           {% endfor %}
         </select>

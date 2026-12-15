@@ -1252,3 +1252,40 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
     max-width: 430px;
   }
 }
+
+/* ---- Asset Inventory Column Customizer ---- */
+.col-order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
+.col-order-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  cursor: grab;
+  font-size: 13px;
+}
+.col-order-item.is-dragging { opacity: 0.45; }
+.col-order-item.is-dragover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.col-drag-grip { color: var(--text-muted); font-size: 13px; letter-spacing: -1px; user-select: none; }
+.col-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 7px 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+}
