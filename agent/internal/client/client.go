@@ -172,13 +172,13 @@ func (c *Client) PushCheckin(ctx context.Context, includeInventory bool) error {
 
 func stageRootDir() string {
 	if runtime.GOOS == "windows" {
-		base := os.Getenv("ProgramData")
+		base := os.Getenv("ProgramFiles")
 		if base == "" {
-			base = `C:\ProgramData`
+			base = `C:\Program Files`
 		}
 		return filepath.Join(base, "Lux", "stage")
 	}
-	return "/var/tmp/lux-stage"
+	return "/var/lib/lux-agent/stage"
 }
 
 // sanitizeStagePath confines artifact downloads strictly inside the OS staging directory.

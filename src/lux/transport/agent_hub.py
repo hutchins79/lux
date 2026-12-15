@@ -74,7 +74,7 @@ class AgentGateway:
     async def dispatch_job(self, job: PendingAgentJob) -> bool:
         """Dispatch a job immediately if the agent SSE stream is connected, else queue offline."""
         self._active_jobs[job.result_id] = job
-        message = {"event": "job", **job.payload}
+        message = {"event": "job", "result_id": job.result_id, **job.payload}
         queue = self._streams.get(job.host_id)
         if queue is not None:
             await queue.put(message)
@@ -111,6 +111,32 @@ class AgentGateway:
 
     def get_active_job(self, result_id: str) -> PendingAgentJob | None:
         return self._active_jobs.get(result_id)
+
+    def is_artifact_authorized_for_host(self, host_id: str, artifact_id: str) -> bool:
+        """Return True only if artifact_id is referenced by an active or queued job for host_id."""
+        if not host_id or not artifact_id:
+            return False
+
+        def _payload_has_artifact(payload: dict[str, Any]) -> bool:
+            art = payload.get("artifact")
+            if isinstance(art, dict) and str(art.get("id") or "") == artifact_id:
+                return True
+            chain = payload.get("chain")
+            if isinstance(chain, dict):
+                for step in chain.get("steps") or []:
+                    if isinstance(step, dict):
+                        s_art = step.get("artifact")
+                        if isinstance(s_art, dict) and str(s_art.get("id") or "") == artifact_id:
+                            return True
+            return False
+
+        for job in self._active_jobs.values():
+            if job.host_id == host_id and _payload_has_artifact(job.payload):
+                return True
+        for msg in self._offline_queues.get(host_id) or []:
+            if _payload_has_artifact(msg):
+                return True
+        return False
 
     def clear_job(self, result_id: str) -> None:
         job = self._active_jobs.pop(result_id, None)

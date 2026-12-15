@@ -22,6 +22,10 @@ class Settings(BaseSettings):
         default="",
         description="32-byte URL-safe base64 key for AES-256-GCM vault encryption.",
     )
+    master_key_file: str = Field(
+        default="",
+        description="Optional path to a secret file containing the master key (e.g. Docker secret /run/secrets/lux_master_key).",
+    )
     admin_password: str = Field(
         default="",
         description="Initial admin password (Argon2id-hashed into app_settings on first boot).",
@@ -32,7 +36,23 @@ class Settings(BaseSettings):
     )
     trusted_auth_header: str = Field(
         default="",
-        description="Optional reverse-proxy SSO header (e.g. Remote-User, Tailscale-User-Login).",
+        description="Optional reverse-proxy SSO header (e.g. Remote-User, Tailscale-User-Login). Requires trusted_proxy_cidrs.",
+    )
+    trusted_proxy_cidrs: str = Field(
+        default="",
+        description="Comma-separated CIDR allowlist of reverse proxies allowed to assert trusted_auth_header (fail-closed if empty).",
+    )
+    trusted_auth_secret: str = Field(
+        default="",
+        description="Optional shared secret required in X-Lux-Proxy-Secret alongside trusted_auth_header.",
+    )
+    allow_sso_auto_viewer: bool = Field(
+        default=False,
+        description="If true, unknown SSO usernames are granted read-only viewer access; default false denies unknown users.",
+    )
+    enable_openapi: bool = Field(
+        default=False,
+        description="Expose /docs, /redoc, and /openapi.json (disabled by default for air-gapped deployments).",
     )
 
     # Storage & Database

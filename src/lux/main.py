@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -23,6 +24,7 @@ from lux.web.deps import (
     build_runtime,
     ensure_initial_admin_password,
     ensure_starter_templates,
+    is_trusted_proxy_ip,
 )
 from lux.web.router_fleet import router as fleet_router
 from lux.web.router_jobs import router as jobs_router
@@ -78,6 +80,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         title=f"{cfg.brand_name} — {cfg.brand_tagline}",
         version=__version__,
         lifespan=lifespan,
+        docs_url="/docs" if cfg.enable_openapi else None,
+        redoc_url="/redoc" if cfg.enable_openapi else None,
+        openapi_url="/openapi.json" if cfg.enable_openapi else None,
     )
     app.state.runtime = runtime
 
@@ -87,7 +92,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not path.startswith(("/static/", "/api/v1/", "/mcp")):
             resolved_auth: tuple[str, str] | None = None
             header_name = runtime.settings.trusted_auth_header.strip()
-            fwd = request.headers.get(header_name, "").strip() if header_name else ""
+            client_ip = request.client.host if request.client else None
+            proxy_ok = bool(header_name) and is_trusted_proxy_ip(client_ip, runtime.settings.trusted_proxy_cidrs)
+            if proxy_ok and runtime.settings.trusted_auth_secret.strip():
+                supplied_secret = request.headers.get("X-Lux-Proxy-Secret", "").strip()
+                proxy_ok = bool(supplied_secret) and secrets.compare_digest(
+                    supplied_secret, runtime.settings.trusted_auth_secret.strip()
+                )
+            fwd = request.headers.get(header_name, "").strip() if proxy_ok else ""
             if fwd:
                 async with session_factory() as session:
                     user_row = (
@@ -96,7 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if user_row:
                         if user_row.is_active:
                             resolved_auth = (user_row.username, user_row.role or "viewer")
-                    else:
+                    elif runtime.settings.allow_sso_auto_viewer:
                         resolved_auth = (fwd, "viewer")
             else:
                 cookie = request.cookies.get("lux_session")

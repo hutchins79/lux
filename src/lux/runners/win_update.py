@@ -28,8 +28,12 @@ def build_windows_update_script(
     inner_ps = f"""
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$runDir = 'C:\\ProgramData\\Lux\\runs\\{safe_run}'
+$luxBase = 'C:\\Program Files\\Lux'
+$runDir = 'C:\\Program Files\\Lux\\runs\\{safe_run}'
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+icacls $luxBase /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+$ownerSid = (Get-Acl $luxBase).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+if ($ownerSid -notin @('S-1-5-18', 'S-1-5-32-544')) {{ throw "Unsafe staging directory owner: $ownerSid" }}
 $logFile = Join-Path $runDir 'output.log'
 $doneFile = Join-Path $runDir 'done.flag'
 $excludeKbs = @({excluded_array})
@@ -120,8 +124,13 @@ try {{
     inner_b64 = base64.b64encode(inner_ps.encode("utf-8")).decode("ascii")
     return f"""
 $ErrorActionPreference = 'Stop'
-$runDir = 'C:\\ProgramData\\Lux\\runs\\{safe_run}'
+$luxBase = 'C:\\Program Files\\Lux'
+$runDir = 'C:\\Program Files\\Lux\\runs\\{safe_run}'
 New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+icacls $luxBase /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+icacls $luxBase /setowner '*S-1-5-32-544' | Out-Null
+$ownerSid = (Get-Acl $luxBase).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+if ($ownerSid -notin @('S-1-5-18', 'S-1-5-32-544')) {{ throw "Unsafe staging directory owner: $ownerSid" }}
 $scriptPath = Join-Path $runDir 'run-wu.ps1'
 $logFile = Join-Path $runDir 'output.log'
 $doneFile = Join-Path $runDir 'done.flag'

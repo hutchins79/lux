@@ -164,7 +164,7 @@ def build_linux_offboard_command(
         # Remove files/unit BEFORE stopping the systemd unit so KillMode=control-group cannot abort cleanup.
         steps.append(
             'rm -f "/etc/systemd/system/$SVC.service" "/usr/local/bin/$SVC"; '
-            'rm -rf "/etc/$SVC" /var/tmp/lux-stage; '
+            'rm -rf "/etc/$SVC" /var/lib/lux-agent/stage /var/tmp/lux-stage; '
             'systemctl daemon-reload 2>/dev/null || true; '
             'systemctl disable --now "$SVC" 2>/dev/null || true; '
             'echo "[lux] Compiled agent ($SVC) removed."'
@@ -247,6 +247,7 @@ def build_windows_offboard_command(
             "Start-Sleep -Seconds 1; "
             "Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue; "
             "Remove-Item -LiteralPath (Join-Path 'C:\\ProgramData' $svc) -Recurse -Force -ErrorAction SilentlyContinue; "
+            "Remove-Item -LiteralPath 'C:\\Program Files\\Lux' -Recurse -Force -ErrorAction SilentlyContinue; "
             "Remove-Item -LiteralPath 'C:\\ProgramData\\Lux' -Recurse -Force -ErrorAction SilentlyContinue; "
             "Write-Host '[lux] Compiled agent removed.' -ForegroundColor Yellow"
         )

@@ -41,7 +41,8 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 		}
 		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tmpPath)
 	} else {
-		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", script)
+		cmd = exec.CommandContext(ctx, "/bin/sh", "-s")
+		cmd.Stdin = strings.NewReader(script)
 	}
 
 	cmd.WaitDelay = 5 * time.Second

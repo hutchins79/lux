@@ -103,6 +103,11 @@ def build_package_install_command(
                 else "/qn /norestart"
             )
             tokens = _safe_arg_tokens(install_args) or _safe_arg_tokens(default_extra)
+            lower_tokens = {t.lower() for t in tokens}
+            if not any(t.startswith(("/q", "-q")) for t in lower_tokens):
+                tokens.append("/qn")
+            if "/norestart" not in lower_tokens and "-norestart" not in lower_tokens and "/forcerestart" not in lower_tokens:
+                tokens.append("/norestart")
             flag = "/p" if kind == "msp" else "/i"
             ps_args = ", ".join(
                 [_ps_quote(flag), wp_lit, *(_ps_quote(t) for t in tokens), _ps_quote("/L*v"), lp_lit]
@@ -131,14 +136,20 @@ def build_package_install_command(
 
     q_path = shlex.quote(remote_path)
     q_extra = " ".join(shlex.quote(t) for t in _safe_arg_tokens(install_args))
+    sudo_prelude = 'SUDO="sudo -n "; if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi; '
     if kind == "deb":
         return (
-            f"(sudo -n env DEBIAN_FRONTEND=noninteractive dpkg -i {q_path} || "
-            f"(sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -f -y && "
-            f"sudo -n env DEBIAN_FRONTEND=noninteractive dpkg -i {q_path}))"
+            sudo_prelude
+            + f"(${{SUDO}}env DEBIAN_FRONTEND=noninteractive dpkg -i {q_path} || "
+            + "(${SUDO}env DEBIAN_FRONTEND=noninteractive apt-get install -f -y && "
+            + f"${{SUDO}}env DEBIAN_FRONTEND=noninteractive dpkg -i {q_path}))"
         )
     if kind == "rpm":
-        return f"sudo -n dnf install -y {q_path} || sudo -n rpm -Uvh {q_path}"
+        return (
+            sudo_prelude
+            + f"if command -v dnf >/dev/null 2>&1; then ${{SUDO}}dnf install -y {q_path}; "
+            + f"else ${{SUDO}}rpm -Uvh {q_path}; fi"
+        )
     if q_extra:
         return f"chmod +x {q_path} && {q_path} {q_extra}"
     return f"chmod +x {q_path} && {q_path}"

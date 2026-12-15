@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from datetime import UTC, datetime
 from typing import Any
 
@@ -123,30 +124,24 @@ async def enroll_agent(
                 status_code=409,
                 detail=f"Host '{hostname}' already has an enrolled agent. Revoke or remove it before re-enrolling.",
             )
-        existing.agent_token_hash = agent_hash
-        existing.agent_version = body.agent_version[:32]
-        existing.agent_online = True
-        if existing.transport_mode == "ssh":
-            existing.transport_mode = "hybrid"
-        if body.os_family in ("windows", "linux"):
-            existing.os_family = body.os_family
-        existing.last_seen_at = now
-        host = existing
-    else:
-        host = Host(
-            hostname=hostname,
-            address=client_ip,
-            transport_mode="agent",
-            agent_token_hash=agent_hash,
-            agent_version=body.agent_version[:32],
-            agent_online=True,
-            os_family=body.os_family if body.os_family in ("windows", "linux") else "unknown",
-            network_id=enrollment.network_id,
-            tags=list(enrollment.default_tags or []),
-            status="active",
-            last_seen_at=now,
-        )
-        session.add(host)
+        # Security (S6): Never silently merge/hijack an existing SSH-managed host by hostname.
+        # Create a separate agent host record so enrollment tokens cannot redirect jobs from SSH hosts.
+        hostname = f"{hostname[:240]}-agent-{secrets.token_hex(2)}"
+
+    host = Host(
+        hostname=hostname,
+        address=client_ip,
+        transport_mode="agent",
+        agent_token_hash=agent_hash,
+        agent_version=body.agent_version[:32],
+        agent_online=True,
+        os_family=body.os_family if body.os_family in ("windows", "linux") else "unknown",
+        network_id=enrollment.network_id,
+        tags=list(enrollment.default_tags or []),
+        status="active",
+        last_seen_at=now,
+    )
+    session.add(host)
 
     await session.commit()
     await record_audit(
@@ -268,8 +263,12 @@ async def agent_download_artifact(
     host: Host = Depends(_authenticate_agent),
     session: AsyncSession = Depends(_get_session),
 ) -> FileResponse:
-    _ = host
     rt = get_runtime(request)
+    if not rt.agent_gateway.is_artifact_authorized_for_host(host.id, artifact_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Artifact is not authorized for any active job on this host.",
+        )
     art = await session.get(Artifact, artifact_id)
     if not art:
         raise HTTPException(status_code=404, detail="Artifact not found.")

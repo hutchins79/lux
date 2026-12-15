@@ -93,6 +93,7 @@ class Network(Base):
         String(32), ForeignKey("credentials.id", ondelete="SET NULL"), nullable=True
     )
     jump_host: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    jump_host_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     jump_credential_id: Mapped[str | None] = mapped_column(
         String(32), ForeignKey("credentials.id", ondelete="SET NULL"), nullable=True
     )

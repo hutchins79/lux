@@ -1245,9 +1245,10 @@
     {% else %}
     <div class="grid-2">
       <div class="card">
-        <div class="card-header"><h3 class="card-title">Admin Password (Argon2id)</h3></div>
+        <div class="card-header"><h3 class="card-title">Account Password ({{ username }})</h3></div>
         <form method="post" action="/settings/password" class="card-body">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <div class="field"><label class="field-label">Current Password</label><input type="password" name="current_password" required /></div>
           <div class="field"><label class="field-label">New Password (min 8 chars)</label><input type="password" name="new_password" minlength="8" required /></div>
           <div class="field"><label class="field-label">Confirm Password</label><input type="password" name="confirm_password" minlength="8" required /></div>
           <button type="submit" class="btn btn-primary btn-sm">Update Password</button>

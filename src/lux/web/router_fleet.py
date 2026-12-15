@@ -38,7 +38,7 @@ from lux.runners.offboard import (
     build_windows_offboard_command,
     is_protected_user,
 )
-from lux.security.auth import verify_password
+from lux.security.auth import hash_password, verify_password_constant_time
 from lux.transport.proxmox import ProxmoxClient, validate_proxmox_node
 from lux.transport.ssh_client import resolve_host_credential
 from lux.transport.wol import send_wake_on_lan
@@ -115,6 +115,13 @@ async def _load_user_asset_columns(session, username: str) -> list[dict[str, str
 
 
 _LOCAL_SELF_CACHE: tuple[set[str], set[str]] | None = None
+
+
+def _csv_safe(value: object) -> object:
+    """Neutralize Excel/Sheets CSV formula injection on string cells starting with formula triggers."""
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
 
 
 def _safe_next_url(raw: str, default: str) -> str:
@@ -215,14 +222,14 @@ async def login_page(request: Request):
 async def login_submit(request: Request, password: str = Form(...), username: str = Form("admin")):
     rt = get_runtime(request)
     client_ip = request.client.host if request.client else "unknown"
-    wait_sec = rt.rate_limiter.check_retry_after(client_ip)
+    uname = (username or "admin").strip() or "admin"
+    wait_sec = rt.rate_limiter.check_retry_after(client_ip, uname)
     if wait_sec > 0:
         return RedirectResponse(
             url=f"/login?err={quote_plus(f'Too many attempts. Try again in {wait_sec}s.')}",
             status_code=303,
         )
 
-    uname = (username or "admin").strip() or "admin"
     role = "admin"
     async with rt.session_factory() as session:
         user_row = (
@@ -230,15 +237,18 @@ async def login_submit(request: Request, password: str = Form(...), username: st
         ).scalar_one_or_none()
         valid = False
         if user_row and user_row.password_hash:
-            valid = verify_password(user_row.password_hash, password)
+            valid = verify_password_constant_time(user_row.password_hash, password)
             role = user_row.role or "operator"
         elif uname == "admin":
             row = await session.get(AppSetting, "admin_password_hash")
-            valid = bool(row and verify_password(row.value, password))
+            valid = verify_password_constant_time(row.value if row else None, password)
             role = "admin"
+        else:
+            # Dummy Argon2id verification prevents username enumeration via response timing
+            verify_password_constant_time(None, password)
 
         if not valid:
-            lock = rt.rate_limiter.record_failure(client_ip)
+            lock = rt.rate_limiter.record_failure(client_ip, uname)
             await record_audit(session, actor=client_ip, action="login_failed", target=uname, status="denied")
             msg = f"Invalid credentials. Locked for {lock}s." if lock else "Invalid username or password."
             return RedirectResponse(url=f"/login?err={quote_plus(msg)}", status_code=303)
@@ -247,7 +257,7 @@ async def login_submit(request: Request, password: str = Form(...), username: st
             user_row.last_login_at = datetime.now(UTC)
             await session.commit()
         session_version = user_row.session_version if user_row else 1
-        rt.rate_limiter.record_success(client_ip)
+        rt.rate_limiter.record_success(client_ip, uname)
         await record_audit(session, actor=uname, action="login_succeeded", summary=f"role={role}")
 
     cookie = rt.signer.create_session_cookie(uname, role=role, session_version=session_version)
@@ -269,8 +279,80 @@ async def logout(request: Request, csrf_token: str = Form(default="")):
     user = get_current_admin(request)
     if user:
         require_csrf(request, csrf_token, user)
+        rt = get_runtime(request)
+        async with rt.session_factory() as session:
+            user_row = (await session.execute(select(User).where(User.username == user))).scalar_one_or_none()
+            if user_row:
+                user_row.session_version = (user_row.session_version or 1) + 1
+                await session.commit()
     resp = RedirectResponse(url="/login", status_code=303)
     resp.delete_cookie("lux_session")
+    return resp
+
+
+@router.post("/account/password")
+async def change_own_password(
+    request: Request,
+    csrf_token: str = Form(...),
+    current_password: str = Form(...),
+    new_password: str = Form(...),
+    confirm_password: str = Form(...),
+    next_url: str = Form("/"),
+):
+    """Self-service password update for any authenticated user (admin, operator, or viewer)."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_csrf(request, csrf_token, auth)
+    dest_base = _safe_next_url(next_url, "/")
+    sep = "&" if "?" in dest_base else "?"
+    if len(new_password) < 8 or new_password != confirm_password:
+        return RedirectResponse(
+            url=f"{dest_base}{sep}err={quote_plus('New passwords must match and be at least 8 characters.')}",
+            status_code=303,
+        )
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        user_row = (await session.execute(select(User).where(User.username == auth))).scalar_one_or_none()
+        stored_hash = user_row.password_hash if user_row and user_row.password_hash else None
+        if not stored_hash and auth == "admin":
+            row = await session.get(AppSetting, "admin_password_hash")
+            stored_hash = row.value if row else None
+        if not verify_password_constant_time(stored_hash, current_password):
+            return RedirectResponse(
+                url=f"{dest_base}{sep}err={quote_plus('Current password is incorrect.')}",
+                status_code=303,
+            )
+        pw_hash = hash_password(new_password)
+        new_sv = 1
+        role = get_current_role(request)
+        if user_row:
+            user_row.password_hash = pw_hash
+            user_row.session_version = (user_row.session_version or 1) + 1
+            new_sv = user_row.session_version
+            role = user_row.role or role
+        if auth == "admin":
+            adm_row = await session.get(AppSetting, "admin_password_hash")
+            if adm_row:
+                adm_row.value = pw_hash
+            else:
+                session.add(AppSetting(key="admin_password_hash", value=pw_hash))
+            flag = await session.get(AppSetting, "admin_password_needs_change")
+            if flag:
+                flag.value = "false"
+        await session.commit()
+        await record_audit(session, actor=auth, action="user_password_changed", target=auth)
+
+    resp = RedirectResponse(url=f"{dest_base}{sep}ok={quote_plus('Password updated (Argon2id).')}", status_code=303)
+    is_https = request.url.scheme == "https" or rt.settings.public_url.lower().startswith("https://")
+    resp.set_cookie(
+        "lux_session",
+        rt.signer.create_session_cookie(auth, role=role, session_version=new_sv),
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        max_age=86400 * 7,
+    )
     return resp
 
 
@@ -739,13 +821,27 @@ async def export_hosts_csv(request: Request):
     ])
     for h in hosts:
         writer.writerow([
-            h.remote_instance.name if h.remote_instance else "Local",
-            h.network.name if h.network else "",
-            h.hostname, h.address, SERVER_TYPE_LABELS.get(h.server_type or "server", h.server_type or "server"),
-            h.os_family, h.os_version_summary, h.status, h.transport_mode,
-            h.pending_updates_count, h.reboot_required, h.disk_max_used_pct if h.disk_max_used_pct is not None else "",
-            h.manufacturer, h.model, h.serial_number, h.mac_address, h.asset_tag, h.owner, h.location,
-            h.warranty_expires, ", ".join(h.tags or []),
+            _csv_safe(h.remote_instance.name if h.remote_instance else "Local"),
+            _csv_safe(h.network.name if h.network else ""),
+            _csv_safe(h.hostname),
+            _csv_safe(h.address),
+            _csv_safe(SERVER_TYPE_LABELS.get(h.server_type or "server", h.server_type or "server")),
+            _csv_safe(h.os_family),
+            _csv_safe(h.os_version_summary),
+            _csv_safe(h.status),
+            _csv_safe(h.transport_mode),
+            h.pending_updates_count,
+            h.reboot_required,
+            h.disk_max_used_pct if h.disk_max_used_pct is not None else "",
+            _csv_safe(h.manufacturer),
+            _csv_safe(h.model),
+            _csv_safe(h.serial_number),
+            _csv_safe(h.mac_address),
+            _csv_safe(h.asset_tag),
+            _csv_safe(h.owner),
+            _csv_safe(h.location),
+            _csv_safe(h.warranty_expires),
+            _csv_safe(", ".join(h.tags or [])),
         ])
     buf.seek(0)
     return StreamingResponse(
@@ -1325,6 +1421,13 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
             else None
         )
 
+        bg_out = ""
+        bg_key = request.query_params.get("bg_key", "")
+        if bg_key:
+            bg_payload = rt.one_time_secrets.pop(bg_key, owner=auth)
+            if bg_payload and bg_payload.get("kind") == "breakglass":
+                bg_out = bg_payload.get("output", "")
+
         return await render_page(
             request,
             session,
@@ -1344,7 +1447,7 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
                 "credentials": credentials,
                 "proxmox_servers": proxmox_servers,
                 "job_templates": templates_list,
-                "breakglass_output": request.query_params.get("bg_out", ""),
+                "breakglass_output": bg_out,
             },
             active_nav="fleet",
             username=auth,
@@ -2047,7 +2150,7 @@ async def repin_host_key(request: Request, host_id: str, csrf_token: str = Form(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
-    require_role(request, ("admin", "operator"))
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -2192,15 +2295,17 @@ async def proxmox_breakglass(
         try:
             res = await client.guest_exec(host.proxmox_node, int(host.proxmox_vmid), cmd, args)
             out_txt = f"exit={res['exitcode']}\n{res['stdout']}\n{res['stderr']}".strip()[:1500]
+            cmd_summary = f" cmd={custom_command.strip()[:200]}" if action == "custom" else ""
             await record_audit(
                 session,
                 actor=auth,
                 action="proxmox_breakglass",
                 target=host.hostname,
-                summary=f"action={action} exit={res['exitcode']}",
+                summary=f"action={action} exit={res['exitcode']}{cmd_summary}",
             )
+            bg_key = rt.one_time_secrets.put({"kind": "breakglass", "output": out_txt}, owner=auth)
             return RedirectResponse(
-                url=f"/hosts/{host_id}?ok={quote_plus('Guest-exec completed.')}&bg_out={quote_plus(out_txt)}",
+                url=f"/hosts/{host_id}?ok={quote_plus('Guest-exec completed.')}&bg_key={quote_plus(bg_key)}#host-proxmox",
                 status_code=303,
             )
         except Exception as exc:
@@ -2279,7 +2384,14 @@ async def export_software_csv(request: Request, q: str = ""):
     writer.writerow(["Instance", "Hostname", "OS", "Software", "Version", "Publisher"])
     for sw, host in rows:
         inst_name = host.remote_instance.name if host.remote_instance else "Local"
-        writer.writerow([inst_name, host.hostname, host.os_family, sw.name, sw.version, sw.publisher])
+        writer.writerow([
+            _csv_safe(inst_name),
+            _csv_safe(host.hostname),
+            _csv_safe(host.os_family),
+            _csv_safe(sw.name),
+            _csv_safe(sw.version),
+            _csv_safe(sw.publisher),
+        ])
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]),

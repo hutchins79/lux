@@ -945,9 +945,9 @@ class JobOrchestrator:
             if not art:
                 raise ValueError("Selected artifact not found in vault.")
             remote_path = (
-                f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                f"C:\\Program Files\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
                 if host.os_family == "windows"
-                else f"/var/tmp/lux-stage/{run_id[:8]}/{art.filename}"
+                else f"/var/lib/lux-agent/stage/{run_id[:8]}/{art.filename}"
             )
             payload["artifact"] = {
                 "id": art.id,
@@ -987,9 +987,9 @@ class JobOrchestrator:
             for step in missing:
                 art = step.artifact
                 remote_path = (
-                    f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                    f"C:\\Program Files\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
                     if host.os_family == "windows"
-                    else f"/var/tmp/lux-stage/{run_id[:8]}/{art.filename}"
+                    else f"/var/lib/lux-agent/stage/{run_id[:8]}/{art.filename}"
                 )
                 steps_payload.append(
                     {
@@ -1068,6 +1068,8 @@ class JobOrchestrator:
 
         jump_host: str | None = None
         jump_cred = None
+        jump_net: Network | None = None
+        jump_host_key: str | None = None
         if host.network_id:
             net = await session.get(Network, host.network_id)
             if net and net.jump_host and net.jump_credential_id:
@@ -1076,7 +1078,9 @@ class JobOrchestrator:
                     j_payload = self._vault.decrypt_json(j_row.encrypted_payload, aad=f"credentials:{j_row.id}")
                     from lux.transport.ssh_client import ResolvedCredential
 
+                    jump_net = net
                     jump_host = net.jump_host
+                    jump_host_key = net.jump_host_key
                     jump_cred = ResolvedCredential(
                         credential_id=j_row.id,
                         name=j_row.name,
@@ -1090,10 +1094,19 @@ class JobOrchestrator:
                     )
 
         async def _pin_if_needed(cmd_res) -> None:
+            nonlocal jump_host_key
+            changed = False
             if cmd_res.host_key_check and cmd_res.host_key_check.newly_pinned:
                 host.ssh_host_key = cmd_res.host_key_check.pinned_key
-                await session.commit()
+                changed = True
                 await log_out(f"[ssh] TOFU pinned host key {cmd_res.host_key_check.fingerprint}\n")
+            if jump_net and cmd_res.jump_host_key_check and cmd_res.jump_host_key_check.newly_pinned:
+                jump_net.jump_host_key = cmd_res.jump_host_key_check.pinned_key
+                jump_host_key = jump_net.jump_host_key
+                changed = True
+                await log_out(f"[ssh] TOFU pinned jump-host key {cmd_res.jump_host_key_check.fingerprint}\n")
+            if changed:
+                await session.commit()
 
         if job_type == "inventory":
             cmd = (
@@ -1102,7 +1115,7 @@ class JobOrchestrator:
                 else LINUX_INVENTORY_SH
             )
             cmd_res = await self._ssh.run_command(
-                host, cred, cmd, timeout=120, jump_host=jump_host, jump_cred=jump_cred
+                host, cred, cmd, timeout=120, jump_host=jump_host, jump_cred=jump_cred, jump_host_key=jump_host_key
             )
             await _pin_if_needed(cmd_res)
             if cmd_res.exit_code != 0:
@@ -1110,7 +1123,9 @@ class JobOrchestrator:
                 return cmd_res.exit_code
             parsed = parse_collector_json(cmd_res.stdout)
             await ingest_host_inventory(session, host, parsed)
-            await self._run_custom_probes_ssh(session, host, cred, jump_host, jump_cred, log_out)
+            await self._run_custom_probes_ssh(
+                session, host, cred, jump_host, jump_cred, log_out, jump_host_key=jump_host_key
+            )
             await log_out(
                 f"[inventory] OK: {host.os_version_summary} | pending={host.pending_updates_count} "
                 f"| reboot_required={host.reboot_required}\n"
@@ -1142,6 +1157,7 @@ class JobOrchestrator:
                 on_stderr=log_err,
                 jump_host=jump_host,
                 jump_cred=jump_cred,
+                jump_host_key=jump_host_key,
             )
             await _pin_if_needed(cmd_res)
             return cmd_res.exit_code
@@ -1158,6 +1174,7 @@ class JobOrchestrator:
                 on_stderr=log_err,
                 jump_host=jump_host,
                 jump_cred=jump_cred,
+                jump_host_key=jump_host_key,
             )
             await _pin_if_needed(cmd_res)
             return cmd_res.exit_code
@@ -1183,6 +1200,7 @@ class JobOrchestrator:
                 on_stderr=log_err,
                 jump_host=jump_host,
                 jump_cred=jump_cred,
+                jump_host_key=jump_host_key,
             )
             await _pin_if_needed(cmd_res)
             if cmd_res.exit_code == 0 and bool(config.get("rescan_after", True)):
@@ -1216,6 +1234,7 @@ class JobOrchestrator:
                 on_stderr=log_err,
                 jump_host=jump_host,
                 jump_cred=jump_cred,
+                jump_host_key=jump_host_key,
             )
             await _pin_if_needed(cmd_res)
             if cmd_res.exit_code == 0 and bool(config.get("rescan_after", True)):
@@ -1233,13 +1252,13 @@ class JobOrchestrator:
                 raise ValueError("Selected artifact not found in vault.")
             local_file = self._settings.vault_dir / art.rel_path
             remote_path = (
-                f"C:\\ProgramData\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
+                f"C:\\Program Files\\Lux\\stage\\{run_id[:8]}\\{art.filename}"
                 if host.os_family == "windows"
-                else f"/var/tmp/lux-stage/{run_id[:8]}/{art.filename}"
+                else f"/var/lib/lux-agent/stage/{run_id[:8]}/{art.filename}"
             )
             await log_out(f"[stage] Uploading {art.filename} ({art.size_bytes} bytes) via SFTP + SHA-256 verify...\n")
             await self._ssh.upload_and_verify(
-                host, cred, local_file, remote_path, art.sha256, jump_host=jump_host, jump_cred=jump_cred
+                host, cred, local_file, remote_path, art.sha256, jump_host=jump_host, jump_cred=jump_cred, jump_host_key=jump_host_key
             )
             install_script = build_package_install_command(
                 os_family=host.os_family,
@@ -1257,6 +1276,7 @@ class JobOrchestrator:
                 on_stderr=log_err,
                 jump_host=jump_host,
                 jump_cred=jump_cred,
+                jump_host_key=jump_host_key,
             )
             await _pin_if_needed(cmd_res)
             return cmd_res.exit_code
@@ -1391,6 +1411,8 @@ class JobOrchestrator:
         jump_host: str | None,
         jump_cred,
         log_out,
+        *,
+        jump_host_key: str | None = None,
     ) -> None:
         """Execute user-defined CustomProbe scripts matching the host's OS family and upsert HostFacts."""
         host_id = host.id
@@ -1409,7 +1431,13 @@ class JobOrchestrator:
             try:
                 cmd = encode_powershell_command(p_script) if host_os == "windows" else p_script
                 res = await self._ssh.run_command(
-                    host, cred, cmd, timeout=45, jump_host=jump_host, jump_cred=jump_cred
+                    host,
+                    cred,
+                    cmd,
+                    timeout=45,
+                    jump_host=jump_host,
+                    jump_cred=jump_cred,
+                    jump_host_key=jump_host_key,
                 )
                 badge = f"{p_name}: exit {res.exit_code}"
                 status = "ok" if res.exit_code == 0 else "error"

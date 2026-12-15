@@ -14,7 +14,6 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import asyncssh
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lux.db.models import AppSetting, Credential, Host, Network
@@ -54,6 +53,7 @@ class CommandResult:
     stdout: str
     stderr: str
     host_key_check: HostKeyCheckResult | None = None
+    jump_host_key_check: HostKeyCheckResult | None = None
 
 
 _ENCODED_PS_PREFIX = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand "
@@ -194,28 +194,9 @@ async def resolve_host_credential(
                 tier = "Global Default"
 
     if cred is None:
-        for fallback_key in ("default_windows_credential_id", "default_linux_credential_id"):
-            setting = await session.get(AppSetting, fallback_key)
-            if setting and setting.value:
-                cred = await session.get(Credential, setting.value)
-                if cred:
-                    tier = "Global Default"
-                    break
-
-    if cred is None:
-        first_ssh = (
-            await session.execute(
-                select(Credential).where(Credential.kind.in_(("ssh_key", "ssh_password"))).limit(1)
-            )
-        ).scalar_one_or_none()
-        if first_ssh:
-            cred = first_ssh
-            tier = "Global Default"
-
-    if cred is None:
         raise ValueError(
-            f"No SSH credential configured for host '{host.hostname}'. "
-            "Add an SSH key or password in Settings -> Credentials."
+            f"No {host.os_family} SSH credential configured for host '{host.hostname}'. "
+            "Assign a Host Override, Network Default, or matching OS Global Default in Settings -> Credentials."
         )
 
     payload = vault.decrypt_json(cred.encrypted_payload, aad=f"credentials:{cred.id}")
@@ -295,17 +276,29 @@ class SSHSessionManager:
         cred: ResolvedCredential,
         jump_host: str | None = None,
         jump_cred: ResolvedCredential | None = None,
-    ) -> tuple[asyncssh.SSHClientConnection, asyncssh.SSHClientConnection | None, _TOFUClient]:
+        jump_host_key: str | None = None,
+    ) -> tuple[
+        asyncssh.SSHClientConnection,
+        asyncssh.SSHClientConnection | None,
+        _TOFUClient,
+        _TOFUClient | None,
+    ]:
         tunnel_conn: asyncssh.SSHClientConnection | None = None
+        jump_tofu: _TOFUClient | None = None
         if jump_host and jump_cred:
             j_host, j_port = _parse_host_port(jump_host, 22)
-            jump_tofu = _TOFUClient(j_host, None)
-            tunnel_conn, _ = await asyncssh.create_connection(
-                lambda: jump_tofu,
-                j_host,
-                port=j_port,
-                **_connect_kwargs_from_cred(jump_cred, use_tofu=True),
-            )
+            jump_tofu = _TOFUClient(f"jump:{j_host}", jump_host_key)
+            try:
+                tunnel_conn, _ = await asyncssh.create_connection(
+                    lambda: jump_tofu,
+                    j_host,
+                    port=j_port,
+                    **_connect_kwargs_from_cred(jump_cred, use_tofu=True),
+                )
+            except asyncssh.HostKeyNotVerifiable:
+                if jump_tofu.mismatch_error is not None:
+                    raise jump_tofu.mismatch_error from None
+                raise
 
         tofu_client = _TOFUClient(host.hostname, host.ssh_host_key)
         kwargs = _connect_kwargs_from_cred(cred, use_tofu=True)
@@ -319,7 +312,7 @@ class SSHSessionManager:
                 port=host.ssh_port or 22,
                 **kwargs,
             )
-            return conn, tunnel_conn, tofu_client
+            return conn, tunnel_conn, tofu_client, jump_tofu
         except asyncssh.HostKeyNotVerifiable:
             if tunnel_conn is not None:
                 tunnel_conn.close()
@@ -345,22 +338,31 @@ class SSHSessionManager:
         on_stderr: Callable[[str], Awaitable[None]] | None = None,
         jump_host: str | None = None,
         jump_cred: ResolvedCredential | None = None,
+        jump_host_key: str | None = None,
     ) -> CommandResult:
-        conn, tunnel_conn, tofu = await self._open_connection(host, cred, jump_host, jump_cred)
+        conn, tunnel_conn, tofu, jump_tofu = await self._open_connection(
+            host, cred, jump_host, jump_cred, jump_host_key
+        )
         staged_sftp_path: str | None = None
         wire_command = command
         try:
             # Windows OpenSSH defaults to cmd.exe (8,191-char command line limit).
-            # Automatically stage large PowerShell scripts over SFTP to a temp .ps1 file and execute via -File.
+            # Stage large PowerShell scripts over SFTP into an ACL-locked admin-only directory.
             if host.os_family == "windows" and len(command) > _MAX_WINDOWS_CMDLINE:
                 ps_script = _decode_encoded_powershell(command)
                 if ps_script is not None:
-                    tmp_dir = r"C:\ProgramData\Lux\tmp"
+                    lux_base = r"C:\Program Files\Lux"
+                    tmp_dir = r"C:\Program Files\Lux\tmp"
                     win_path = f"{tmp_dir}\\lux-{uuid.uuid4().hex[:12]}.ps1"
                     staged_sftp_path = "/" + win_path.replace("\\", "/")
                     await conn.run(
                         encode_powershell_command(
-                            f"New-Item -ItemType Directory -Force -Path {_ps_quote(tmp_dir)} | Out-Null"
+                            f"$b={_ps_quote(lux_base)}; $d={_ps_quote(tmp_dir)}; "
+                            "New-Item -ItemType Directory -Force -Path $d | Out-Null; "
+                            "icacls $b /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; "
+                            "icacls $b /setowner '*S-1-5-32-544' | Out-Null; "
+                            "$o=(Get-Acl $b).GetOwner([System.Security.Principal.SecurityIdentifier]).Value; "
+                            "if ($o -notin @('S-1-5-18','S-1-5-32-544')) { throw ('Unsafe staging dir owner: ' + $o) }"
                         ),
                         check=True,
                     )
@@ -399,6 +401,7 @@ class SSHSessionManager:
                         stdout="".join(stdout_chunks),
                         stderr="".join(stderr_chunks),
                         host_key_check=tofu.check_result,
+                        jump_host_key_check=jump_tofu.check_result if jump_tofu else None,
                     )
 
             res = await asyncio.wait_for(conn.run(wire_command, input=stdin_input, check=False), timeout=timeout)
@@ -408,6 +411,7 @@ class SSHSessionManager:
                 stdout=res.stdout or "",
                 stderr=res.stderr or "",
                 host_key_check=tofu.check_result,
+                jump_host_key_check=jump_tofu.check_result if jump_tofu else None,
             )
         finally:
             if staged_sftp_path is not None:
@@ -432,16 +436,22 @@ class SSHSessionManager:
         *,
         jump_host: str | None = None,
         jump_cred: ResolvedCredential | None = None,
+        jump_host_key: str | None = None,
     ) -> HostKeyCheckResult | None:
         """Upload an artifact over SFTP and verify its SHA-256 hash on the remote target."""
-        conn, tunnel_conn, tofu = await self._open_connection(host, cred, jump_host, jump_cred)
+        conn, tunnel_conn, tofu, _jump_tofu = await self._open_connection(
+            host, cred, jump_host, jump_cred, jump_host_key
+        )
         try:
             if host.os_family == "windows":
                 win_path = remote_path.replace("/", "\\")
                 parent = str(PureWindowsPath(win_path).parent)
                 await conn.run(
                     encode_powershell_command(
-                        f"New-Item -ItemType Directory -Force -Path {_ps_quote(parent)} | Out-Null"
+                        f"$p={_ps_quote(parent)}; "
+                        "New-Item -ItemType Directory -Force -Path $p | Out-Null; "
+                        "icacls $p /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null; "
+                        "icacls $p /setowner '*S-1-5-32-544' | Out-Null"
                     ),
                     check=True,
                 )
@@ -449,7 +459,14 @@ class SSHSessionManager:
             else:
                 posix_path = remote_path.replace("\\", "/")
                 parent = str(PurePosixPath(posix_path).parent)
-                await conn.run(f"mkdir -p {shlex.quote(parent)}", check=True)
+                await conn.run(
+                    'SUDO="sudo -n "; [ "$(id -u)" -eq 0 ] && SUDO=""; '
+                    f"${{SUDO}}mkdir -p /var/lib/lux-agent/stage {shlex.quote(parent)} && "
+                    "${SUDO}chmod 711 /var/lib/lux-agent /var/lib/lux-agent/stage && "
+                    f'${{SUDO}}chown "$(id -u):$(id -g)" {shlex.quote(parent)} && '
+                    f"${{SUDO}}chmod 700 {shlex.quote(parent)}",
+                    check=True,
+                )
                 sftp_path = posix_path
 
             async with conn.start_sftp_client() as sftp:

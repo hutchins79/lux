@@ -466,16 +466,40 @@ async def upload_artifact(
         return RedirectResponse(url=f"/jobs?err={quote_plus(f'Upload failed: {exc}')}", status_code=303)
 
     sha = hasher.hexdigest()
-    dest = rt.settings.vault_dir / raw_name
-    if dest.exists():
-        stem = Path(raw_name).stem
-        suffix = Path(raw_name).suffix
-        raw_name = f"{stem}-{sha[:8]}{suffix}"
-        dest = rt.settings.vault_dir / raw_name
-    tmp_path.replace(dest)
-
     async with rt.session_factory() as session:
+        existing_same_sha = (
+            await session.execute(select(Artifact).where(Artifact.sha256 == sha).limit(1))
+        ).scalar_one_or_none()
+        if existing_same_sha:
+            tmp_path.unlink(missing_ok=True)
+            return RedirectResponse(
+                url=f"/jobs?ok={quote_plus(f'Identical artifact already in vault as {existing_same_sha.filename} (SHA-256 match).')}#jobs-vault",
+                status_code=303,
+            )
+
+        dest = rt.settings.vault_dir / raw_name
+        if dest.exists():
+            stem = Path(raw_name).stem
+            suffix = Path(raw_name).suffix
+            candidate_name = f"{stem}-{sha[:8]}{suffix}"
+            candidate = rt.settings.vault_dir / candidate_name
+            counter = 1
+            while candidate.exists():
+                candidate_name = f"{stem}-{sha[:8]}-{counter}{suffix}"
+                candidate = rt.settings.vault_dir / candidate_name
+                counter += 1
+            raw_name = candidate_name
+            dest = candidate
+
         art_name = name.strip() or dest.stem
+        name_dup = (
+            await session.execute(select(Artifact.id).where(Artifact.name == art_name).limit(1))
+        ).scalar_one_or_none()
+        if name_dup:
+            art_name = f"{art_name}-{sha[:8]}"
+
+        tmp_path.replace(dest)
+        created_dest = True
         session.add(
             Artifact(
                 name=art_name,
@@ -490,12 +514,16 @@ async def upload_artifact(
         )
         try:
             await session.commit()
-        except Exception as exc:
+        except Exception:
             await session.rollback()
-            dest.unlink(missing_ok=True)
-            return RedirectResponse(url=f"/jobs?err={quote_plus(f'Upload failed: {exc}')}", status_code=303)
+            if created_dest:
+                dest.unlink(missing_ok=True)
+            return RedirectResponse(
+                url=f"/jobs?err={quote_plus('Could not save artifact (duplicate name or filename already exists in vault).')}#jobs-vault",
+                status_code=303,
+            )
         await record_audit(session, actor=auth, action="artifact_uploaded", target=art_name, summary=f"sha256={sha[:12]}")
-    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Artifact {raw_name} staged in vault.')}", status_code=303)
+    return RedirectResponse(url=f"/jobs?ok={quote_plus(f'Artifact {raw_name} staged in vault.')}#jobs-vault", status_code=303)
 
 
 @router.post("/vault/reindex")

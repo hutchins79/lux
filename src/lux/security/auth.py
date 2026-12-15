@@ -12,6 +12,7 @@ from argon2.exceptions import VerifyMismatchError
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 _HASHER = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
+_DUMMY_HASH = _HASHER.hash("lux-dummy-timing-guard-password")
 
 VALID_API_SCOPES = frozenset({"fleet:read", "fleet:scan", "fleet:run", "fleet:breakglass"})
 VALID_FED_SCOPES = frozenset({"fed:read", "fed:scan", "fed:run"})
@@ -28,6 +29,19 @@ def verify_password(password_hash: str, candidate: str) -> bool:
         return _HASHER.verify(password_hash, candidate)
     except (VerifyMismatchError, Exception):
         return False
+
+
+def verify_password_constant_time(password_hash: str | None, candidate: str) -> bool:
+    """Verify password against hash, running a dummy Argon2id verify if no hash exists to prevent user enumeration."""
+    if not candidate:
+        return False
+    if not password_hash:
+        try:
+            _HASHER.verify(_DUMMY_HASH, candidate)
+        except Exception:
+            pass
+        return False
+    return verify_password(password_hash, candidate)
 
 
 def hash_token(raw_token: str) -> str:
@@ -91,35 +105,65 @@ class SessionSigner:
 class _RateRecord:
     failures: int = 0
     locked_until: float = 0.0
+    last_seen: float = 0.0
 
 
 class LoginRateLimiter:
-    """Per-IP exponential backoff rate limiter for admin login."""
+    """Bounded per-(IP, username) exponential backoff rate limiter for login."""
 
-    def __init__(self, max_free_attempts: int = 5, base_lock_seconds: float = 15.0) -> None:
+    def __init__(
+        self,
+        max_free_attempts: int = 5,
+        base_lock_seconds: float = 15.0,
+        max_entries: int = 4096,
+        entry_ttl: float = 3600.0,
+    ) -> None:
         self._max_free = max_free_attempts
         self._base_lock = base_lock_seconds
+        self._max_entries = max_entries
+        self._entry_ttl = entry_ttl
         self._records: dict[str, _RateRecord] = {}
 
-    def check_retry_after(self, ip: str) -> int:
-        rec = self._records.get(ip)
+    @staticmethod
+    def _make_key(ip: str, username: str = "") -> str:
+        clean_ip = (ip or "unknown").strip()
+        clean_user = (username or "").strip().lower()
+        return f"{clean_ip}|{clean_user}" if clean_user else clean_ip
+
+    def _evict_if_needed(self, now: float) -> None:
+        if len(self._records) <= self._max_entries:
+            return
+        stale = [k for k, rec in self._records.items() if now - rec.last_seen > self._entry_ttl and rec.locked_until <= now]
+        for k in stale:
+            self._records.pop(k, None)
+        if len(self._records) > self._max_entries:
+            oldest = sorted(self._records.items(), key=lambda kv: kv[1].last_seen)[: len(self._records) - self._max_entries]
+            for k, _ in oldest:
+                self._records.pop(k, None)
+
+    def check_retry_after(self, ip: str, username: str = "") -> int:
+        rec = self._records.get(self._make_key(ip, username))
         if not rec:
             return 0
         remaining = rec.locked_until - time.monotonic()
         return max(0, int(remaining)) if remaining > 0 else 0
 
-    def record_failure(self, ip: str) -> int:
-        rec = self._records.setdefault(ip, _RateRecord())
+    def record_failure(self, ip: str, username: str = "") -> int:
+        now = time.monotonic()
+        key = self._make_key(ip, username)
+        rec = self._records.setdefault(key, _RateRecord())
         rec.failures += 1
+        rec.last_seen = now
+        self._evict_if_needed(now)
         if rec.failures >= self._max_free:
             exponent = min(rec.failures - self._max_free, 6)
             lock_secs = self._base_lock * (2**exponent)
-            rec.locked_until = time.monotonic() + lock_secs
+            rec.locked_until = now + lock_secs
             return int(lock_secs)
         return 0
 
-    def record_success(self, ip: str) -> None:
-        self._records.pop(ip, None)
+    def record_success(self, ip: str, username: str = "") -> None:
+        self._records.pop(self._make_key(ip, username), None)
 
 
 class OneTimeSecretStore:

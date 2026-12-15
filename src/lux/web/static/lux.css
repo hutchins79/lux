@@ -757,7 +757,7 @@ tbody tr:hover td { background: var(--bg-hover); }
   vertical-align: middle;
   margin-right: 6px;
 }
-.meter-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+.meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .meter-fill.danger { background: var(--danger); }
 .meter-fill.warn { background: var(--warn); }
 

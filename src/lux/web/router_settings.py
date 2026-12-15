@@ -62,6 +62,7 @@ from lux.security.auth import (
     VALID_API_SCOPES,
     generate_prefixed_token,
     hash_password,
+    verify_password_constant_time,
 )
 from lux.security.vault import compute_ssh_public_key_fingerprint, generate_ed25519_keypair
 from lux.transport.agent_hub import build_agent_install_linux, build_agent_install_windows
@@ -1247,6 +1248,7 @@ async def decide_approval(
 async def change_admin_password(
     request: Request,
     csrf_token: str = Form(...),
+    current_password: str = Form(...),
     new_password: str = Form(...),
     confirm_password: str = Form(...),
 ):
@@ -1261,27 +1263,41 @@ async def change_admin_password(
             status_code=303,
         )
     rt = get_runtime(request)
-    pw_hash = hash_password(new_password)
     async with rt.session_factory() as session:
-        await _upsert_setting(session, "admin_password_hash", pw_hash)
-        admin_user = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
-        if admin_user:
-            admin_user.password_hash = pw_hash
-            admin_user.session_version = (admin_user.session_version or 1) + 1
+        user_row = (await session.execute(select(User).where(User.username == auth))).scalar_one_or_none()
+        stored_hash = user_row.password_hash if user_row and user_row.password_hash else None
+        if not stored_hash and auth == "admin":
+            adm_row = await session.get(AppSetting, "admin_password_hash")
+            stored_hash = adm_row.value if adm_row else None
+        if not verify_password_constant_time(stored_hash, current_password):
+            return RedirectResponse(
+                url=f"/settings?tab=system&err={quote_plus('Current password is incorrect.')}",
+                status_code=303,
+            )
+
+        pw_hash = hash_password(new_password)
+        new_sv = 1
+        role = "admin"
+        if user_row:
+            user_row.password_hash = pw_hash
+            user_row.session_version = (user_row.session_version or 1) + 1
+            new_sv = user_row.session_version
+            role = user_row.role or "admin"
+        if auth == "admin":
+            await _upsert_setting(session, "admin_password_hash", pw_hash)
+            await _upsert_setting(session, "admin_password_needs_change", "false")
         await session.commit()
-        await record_audit(session, actor=auth, action="admin_password_changed")
-    # Re-issue session cookie for the current admin if they changed their own password
-    resp = RedirectResponse(url=f"/settings?tab=system&ok={quote_plus('Admin password updated (Argon2id).')}", status_code=303)
-    if auth == "admin" and admin_user:
-        is_https = request.url.scheme == "https" or rt.settings.public_url.lower().startswith("https://")
-        resp.set_cookie(
-            "lux_session",
-            rt.signer.create_session_cookie("admin", role="admin", session_version=admin_user.session_version),
-            httponly=True,
-            secure=is_https,
-            samesite="lax",
-            max_age=86400 * 7,
-        )
+        await record_audit(session, actor=auth, action="admin_password_changed", target=auth)
+    resp = RedirectResponse(url=f"/settings?tab=system&ok={quote_plus('Password updated (Argon2id).')}", status_code=303)
+    is_https = request.url.scheme == "https" or rt.settings.public_url.lower().startswith("https://")
+    resp.set_cookie(
+        "lux_session",
+        rt.signer.create_session_cookie(auth, role=role, session_version=new_sv),
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        max_age=86400 * 7,
+    )
     return resp
 
 

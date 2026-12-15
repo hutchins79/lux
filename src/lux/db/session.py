@@ -42,6 +42,7 @@ _ADDITIVE_COLUMNS: list[tuple[str, str, str]] = [
     ("users", "session_version", "INTEGER DEFAULT 1"),
     ("hosts", "server_type", "VARCHAR(32) DEFAULT 'server'"),
     ("agent_enrollments", "encrypted_token", "BLOB"),
+    ("networks", "jump_host_key", "TEXT"),
 ]
 
 

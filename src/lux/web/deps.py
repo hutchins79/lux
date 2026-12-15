@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import logging
 import os
+import secrets
+import socket
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,6 +36,8 @@ from lux.scheduler.cron import BackgroundScheduler
 from lux.security.auth import LoginRateLimiter, OneTimeSecretStore, SessionSigner, hash_password
 from lux.security.vault import SecretVault, generate_master_key
 from lux.transport.agent_hub import AgentGateway
+
+log = logging.getLogger("lux.deps")
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -92,12 +98,18 @@ class AppRuntime:
     agent_gateway: AgentGateway
     orchestrator: JobOrchestrator
     scheduler: BackgroundScheduler | None = None
+    master_key_on_data_volume: bool = False
 
 
 def build_runtime(settings: Settings, engine: AsyncEngine, session_factory: async_sessionmaker[AsyncSession]) -> AppRuntime:
     master_key = settings.master_key.strip()
+    master_key_on_data_volume = False
+    if (not master_key or master_key.startswith("CHANGE_ME")) and settings.master_key_file.strip():
+        kf = Path(settings.master_key_file.strip())
+        if kf.is_file():
+            master_key = kf.read_text(encoding="utf-8").strip()
     if not master_key or master_key.startswith("CHANGE_ME"):
-        # Persist an auto-generated master key in data dir for frictionless first boot if env omitted
+        # Persist an auto-generated master key in data dir for frictionless first boot if env/secret file omitted
         key_file = settings.data_dir / ".master.key"
         settings.ensure_directories()
         if key_file.is_file():
@@ -109,6 +121,12 @@ def build_runtime(settings: Settings, engine: AsyncEngine, session_factory: asyn
                 os.chmod(key_file, 0o600)
             except OSError:
                 pass
+        master_key_on_data_volume = True
+        log.warning(
+            "SECURITY WARNING: Master key is stored on the data volume (%s) alongside lux.db. "
+            "Move it into LUX_MASTER_KEY or LUX_MASTER_KEY_FILE (Docker secret) for encryption-at-rest separation.",
+            key_file,
+        )
 
     vault = SecretVault(master_key)
     session_secret = settings.session_secret.strip() or vault.derived_session_secret
@@ -126,6 +144,7 @@ def build_runtime(settings: Settings, engine: AsyncEngine, session_factory: asyn
         one_time_secrets=OneTimeSecretStore(),
         agent_gateway=agent_gateway,
         orchestrator=orchestrator,
+        master_key_on_data_volume=master_key_on_data_volume,
     )
 
 
@@ -135,10 +154,29 @@ async def ensure_initial_admin_password(session: AsyncSession, settings: Setting
         pw_hash = row.value
     else:
         initial = settings.admin_password.strip()
+        generated = False
         if not initial or initial.startswith("CHANGE_ME"):
-            initial = "admin"
+            initial = secrets.token_urlsafe(15)
+            generated = True
+            log.warning(
+                "======================================================================"
+            )
+            log.warning(
+                "SECURITY: LUX_ADMIN_PASSWORD was unset/placeholder. Generated initial "
+                "admin password: %s  (change immediately in Settings -> System)",
+                initial,
+            )
+            log.warning(
+                "======================================================================"
+            )
         pw_hash = hash_password(initial)
         session.add(AppSetting(key="admin_password_hash", value=pw_hash))
+        if generated:
+            flag = await session.get(AppSetting, "admin_password_needs_change")
+            if flag:
+                flag.value = "true"
+            else:
+                session.add(AppSetting(key="admin_password_needs_change", value="true"))
 
     # Ensure matching default 'admin' row exists in multi-user RBAC table
     admin_user = (await session.execute(select(User).where(User.username == "admin"))).scalar_one_or_none()
@@ -268,8 +306,14 @@ async def ensure_starter_templates(session: AsyncSession) -> None:
 _BLOCKED_OUTBOUND_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "169.254.170.2"})
 
 
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified)
+
+
 def sanitize_outbound_url(raw: str, *, allow_empty: bool = False) -> str:
-    """Validate an outbound http(s) URL, rejecting control chars and cloud metadata endpoints."""
+    """Validate an outbound http(s) URL, rejecting control chars, cloud metadata, and link-local/decimal IP tricks."""
     val = (raw or "").strip()
     if not val:
         if allow_empty:
@@ -280,9 +324,51 @@ def sanitize_outbound_url(raw: str, *, allow_empty: bool = False) -> str:
     parsed = urlparse(val)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("URL must start with http:// or https:// and include a valid hostname.")
-    if parsed.hostname.lower() in _BLOCKED_OUTBOUND_HOSTS:
+    host = parsed.hostname.lower().strip("[]")
+    if host in _BLOCKED_OUTBOUND_HOSTS:
         raise ValueError("URL target host is not permitted.")
+    # Reject raw IP literals (including IPv4-mapped IPv6 and integer-encoded IPv4 like 2852039166)
+    try:
+        ip_val = ipaddress.ip_address(int(host)) if host.isdigit() else ipaddress.ip_address(host)
+        if _is_blocked_ip(ip_val):
+            raise ValueError("URL target IP range is not permitted.")
+    except ValueError as exc:
+        if "not permitted" in str(exc):
+            raise
+    # Best-effort DNS check for link-local metadata aliases (without blocking unresolvable internal names)
+    try:
+        for info in socket.getaddrinfo(host, None):
+            resolved_ip = ipaddress.ip_address(info[4][0])
+            if _is_blocked_ip(resolved_ip):
+                raise ValueError("URL target resolves to a non-permitted link-local/metadata IP.")
+    except ValueError:
+        raise
+    except OSError:
+        pass
     return val.rstrip("/")
+
+
+def is_trusted_proxy_ip(client_ip: str | None, cidrs_csv: str) -> bool:
+    """Return True only when client_ip matches a configured trusted_proxy_cidrs entry (fail-closed if empty)."""
+    if not client_ip or not (cidrs_csv or "").strip():
+        return False
+    try:
+        addr = ipaddress.ip_address(client_ip.strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    for part in cidrs_csv.split(","):
+        tok = part.strip()
+        if not tok:
+            continue
+        try:
+            net = ipaddress.ip_network(tok, strict=False)
+            if addr.version == net.version and addr in net:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def get_runtime(request: Request) -> AppRuntime:
@@ -293,11 +379,6 @@ def get_current_user_info(request: Request) -> tuple[str, str] | None:
     if hasattr(request.state, "lux_auth"):
         return request.state.lux_auth
     rt = get_runtime(request)
-    header_name = rt.settings.trusted_auth_header.strip()
-    if header_name:
-        fwd = request.headers.get(header_name, "").strip()
-        if fwd:
-            return fwd, "viewer"
     cookie = request.cookies.get("lux_session")
     return rt.signer.verify_session_cookie_full(cookie)
 
@@ -370,6 +451,23 @@ async def render_page(
         await session.execute(select(func.count(Host.id)).where(Host.status == "discovered"))
     ).scalar_one()
     instances = (await session.execute(select(RemoteInstance).order_by(RemoteInstance.name))).scalars().all()
+    role = get_current_role(request) if username else ""
+
+    security_warnings: list[str] = []
+    if role == "admin":
+        pw_flag = await session.get(AppSetting, "admin_password_needs_change")
+        if pw_flag and pw_flag.value == "true":
+            security_warnings.append(
+                "Initial auto-generated admin password is still active — change it in Settings -> System."
+            )
+        if rt.master_key_on_data_volume:
+            security_warnings.append(
+                "Master key is stored on /data/.master.key alongside lux.db — move to LUX_MASTER_KEY or LUX_MASTER_KEY_FILE."
+            )
+        if rt.settings.trusted_auth_header.strip() and not rt.settings.trusted_proxy_cidrs.strip():
+            security_warnings.append(
+                "LUX_TRUSTED_AUTH_HEADER is set without LUX_TRUSTED_PROXY_CIDRS — SSO header auth is disabled (fail-closed)."
+            )
 
     base_ctx = {
         "request": request,
@@ -380,7 +478,8 @@ async def render_page(
         "server_type_labels": SERVER_TYPE_LABELS,
         "active_nav": active_nav,
         "username": username,
-        "user_role": get_current_role(request) if username else "",
+        "user_role": role,
+        "security_warnings": security_warnings,
         "csrf_token": rt.signer.create_csrf_token(csrf_marker_for(request, username)),
         "pending_approvals_count": pending_approvals,
         "discovered_count": discovered_count,

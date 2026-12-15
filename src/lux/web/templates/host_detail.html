@@ -179,6 +179,11 @@
                 <span style="margin-left:6px;">{{ u.title }}</span>
               </div>
             {% endfor %}
+          {% elif host.pending_updates_count > 0 %}
+            <div class="subtext">
+              {{ host.pending_updates_count }} pending update(s) reported.
+              {% if host.remote_instance %}Detailed update list is stored on remote instance <strong>{{ host.remote_instance.name }}</strong>.{% else %}Run a fresh inventory scan to populate per-package details.{% endif %}
+            </div>
           {% else %}
             <div class="subtext">Zero pending updates recorded on last scan.</div>
           {% endif %}

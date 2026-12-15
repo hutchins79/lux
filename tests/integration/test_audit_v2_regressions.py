@@ -51,14 +51,16 @@ class _NestedFormDetector(HTMLParser):
 @asynccontextmanager
 async def _make_client(tmp_path: Path, **extra_settings):
     public_url = extra_settings.pop("public_url", "http://testserver")
+    admin_password = extra_settings.pop("admin_password", "TestPassword123!")
+    master_key = extra_settings.pop("master_key", generate_master_key())
     cfg = Settings(
         data_dir=tmp_path / "data",
         vault_dir=tmp_path / "data" / "vault",
         branding_dir=tmp_path / "data" / "branding",
         downloads_dir=tmp_path / "downloads",
         database_url=f"sqlite+aiosqlite:///{(tmp_path / 'lux.db').as_posix()}",
-        master_key=generate_master_key(),
-        admin_password="TestPassword123!",
+        master_key=master_key,
+        admin_password=admin_password,
         scheduler_enabled=False,
         public_url=public_url,
         **extra_settings,
@@ -159,12 +161,18 @@ async def test_session_revocation_rbac_and_sso_roles(tmp_path: Path) -> None:
             assert (await alice_cli.get("/settings")).status_code == 403
             assert (await alice_cli.post(f"/jobs/templates/{tpl_id}/preview", data={"csrf_token": alice_csrf})).status_code == 403
 
-    # #39: Reverse-proxy SSO must NOT unconditionally grant admin to unknown or viewer users
-    async with _make_client(tmp_path / "sso", trusted_auth_header="X-Remote-User", public_url="https://lux.example.com") as (
+    # #39 & #85: Reverse-proxy SSO requires trusted_proxy_cidrs and explicit allow_sso_auto_viewer
+    async with _make_client(
+        tmp_path / "sso",
+        trusted_auth_header="X-Remote-User",
+        trusted_proxy_cidrs="127.0.0.1/32",
+        allow_sso_auto_viewer=True,
+        public_url="https://lux.example.com",
+    ) as (
         sso_client,
         _sso_app,
     ):
-        # Unknown SSO user gets viewer role (200 on /, 403 on /settings)
+        # Unknown SSO user gets viewer role when allow_sso_auto_viewer=True (200 on /, 403 on /settings)
         r_unk_dash = await sso_client.get("/", headers={"X-Remote-User": "unknown-sso"})
         assert r_unk_dash.status_code == 200
         r_unk_set = await sso_client.get("/settings", headers={"X-Remote-User": "unknown-sso"})
@@ -1848,6 +1856,296 @@ async def test_v032_deep_audit_fixes_and_revoked_enrollment_removal(tmp_path: Pa
             headers={"Accept": "application/json"},
         )
         assert r_unauth.status_code == 401 and r_unauth.json()["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_v033_phase1_security_and_bug_fixes(tmp_path: Path) -> None:
+    """#84-#88: Phase 1 confirmed bugs, SSO/key/OpenAPI hardening, staging/TOFU/agent scoping, RBAC/CSV/SSRF."""
+    import hashlib
+
+    from lux.db.models import AgentEnrollment, Artifact, Credential, Network
+    from lux.runners.patch_chain import build_package_install_command
+    from lux.security.auth import LoginRateLimiter, generate_prefixed_token
+    from lux.transport.ssh_client import resolve_host_credential
+
+    # --- #84: CSS meter-fill, patch_chain MSI /qn retention & root-aware SUDO ---
+    css_path = Path(__file__).resolve().parents[2] / "src" / "lux" / "web" / "static" / "lux.css"
+    css_text = css_path.read_text(encoding="utf-8")
+    assert re.search(r"\.meter-fill\s*\{[^}]*display:\s*block", css_text), ".meter-fill must have display: block"
+
+    msi_cmd = build_package_install_command(
+        os_family="windows",
+        remote_path=r"C:\Program Files\Lux\stage\app.msi",
+        kind="msi",
+        install_args="ALLUSERS=1",
+    )
+    assert "'/qn'" in msi_cmd and "'/norestart'" in msi_cmd and "'ALLUSERS=1'" in msi_cmd
+
+    deb_cmd = build_package_install_command(
+        os_family="linux",
+        remote_path="/var/lib/lux-agent/stage/pkg.deb",
+        kind="deb",
+    )
+    assert "id -u" in deb_cmd and "${SUDO}" in deb_cmd
+
+    # --- #86: Windows trampoline path uses ACL-locked C:\Program Files\Lux\runs & owner check ---
+    win_script = build_windows_update_script(run_id="run-sec-1")
+    assert r"C:\Program Files\Lux\runs" in win_script
+    assert "S-1-5-18" in win_script and "S-1-5-32-544" in win_script
+    assert r"C:\ProgramData\Lux" not in win_script
+
+    # --- #88: Bounded (ip, username) rate limiter & SSRF edge-case IP blocking ---
+    limiter = LoginRateLimiter(max_free_attempts=2, base_lock_seconds=15.0, max_entries=3)
+    limiter.record_failure("10.0.0.1", "alice")
+    limiter.record_failure("10.0.0.1", "alice")
+    assert limiter.check_retry_after("10.0.0.1", "alice") > 0
+    assert limiter.check_retry_after("10.0.0.1", "bob") == 0  # scoped per (ip, username)
+    limiter.record_failure("10.0.0.2", "c")
+    limiter.record_failure("10.0.0.3", "d")
+    limiter.record_failure("10.0.0.4", "e")
+    assert len(limiter._records) <= 3  # bounded memory
+
+    for ssrf_url in (
+        "http://2852039166/latest/meta-data/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://0.0.0.0/",
+    ):
+        with pytest.raises(ValueError):
+            sanitize_outbound_url(ssrf_url)
+
+    # --- #85: Default random admin password, master_key_file, OpenAPI disabled, fail-closed SSO ---
+    key_file = tmp_path / "lux.master.key"
+    key_file.write_text(generate_master_key() + "\n", encoding="utf-8")
+    async with _make_client(
+        tmp_path / "hardened",
+        admin_password="",
+        master_key="",
+        master_key_file=str(key_file),
+        trusted_auth_header="X-Remote-User",
+        trusted_proxy_cidrs="",  # empty -> fail closed!
+    ) as (h_client, h_app):
+        assert h_app.state.runtime.master_key_on_data_volume is False
+        # OpenAPI / Swagger disabled by default
+        assert (await h_client.get("/docs")).status_code == 404
+        assert (await h_client.get("/openapi.json")).status_code == 404
+        # Empty admin_password does NOT fall back to "admin"
+        r_def = await _login(h_client, "admin", "admin")
+        assert r_def.status_code == 303 and "err=" in r_def.headers["location"]
+        # SSO header rejected when trusted_proxy_cidrs is empty (fail-closed)
+        r_spoof = await h_client.get("/", headers={"X-Remote-User": "admin"})
+        assert r_spoof.status_code == 303 and r_spoof.headers["location"] == "/login"
+        async with h_app.state.runtime.session_factory() as session:
+            flag = await session.get(AppSetting, "admin_password_needs_change")
+            assert flag is not None and flag.value == "true"
+
+    # SSO with proxy CIDR + shared secret + allow_sso_auto_viewer=False
+    async with _make_client(
+        tmp_path / "sso_secret",
+        trusted_auth_header="X-Remote-User",
+        trusted_proxy_cidrs="127.0.0.1/32",
+        trusted_auth_secret="proxy-shared-s3cr3t",
+        allow_sso_auto_viewer=False,
+    ) as (s_client, _s_app):
+        # Missing or wrong proxy secret -> rejected
+        r_no_sec = await s_client.get("/", headers={"X-Remote-User": "admin"})
+        assert r_no_sec.status_code == 303
+        r_bad_sec = await s_client.get("/", headers={"X-Remote-User": "admin", "X-Lux-Proxy-Secret": "wrong"})
+        assert r_bad_sec.status_code == 303
+        # Unknown user denied when allow_sso_auto_viewer=False
+        r_unk = await s_client.get(
+            "/", headers={"X-Remote-User": "stranger", "X-Lux-Proxy-Secret": "proxy-shared-s3cr3t"}
+        )
+        assert r_unk.status_code == 303
+        # Known admin with valid proxy secret succeeds
+        r_ok = await s_client.get(
+            "/settings", headers={"X-Remote-User": "admin", "X-Lux-Proxy-Secret": "proxy-shared-s3cr3t"}
+        )
+        assert r_ok.status_code == 200
+
+    # --- Main app tests covering #84, #86, #87, #88 ---
+    async with _make_client(tmp_path / "main") as (client, app):
+        await _login(client)
+        csrf = _extract_csrf((await client.get("/")).text)
+
+        # #84: Uploading the same artifact 3 times deduplicates & preserves file on disk without SQL error;
+        # uploading 3 distinct payloads with the same filename preserves all 3 files without deleting earlier ones!
+        payload = b"lux-artifact-dedup-test-bytes-12345"
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        for i in range(3):
+            r_up = await client.post(
+                "/vault/upload",
+                data={"csrf_token": csrf, "name": f"AgentPkg {i}", "version": "1.0", "os_family": "linux"},
+                files={"file": ("pkg.deb", payload, "application/octet-stream")},
+            )
+            assert r_up.status_code == 303
+            assert "ok=" in r_up.headers["location"]
+        for i in range(2):
+            r_up2 = await client.post(
+                "/vault/upload",
+                data={"csrf_token": csrf, "name": "SameNamePkg", "version": f"2.{i}", "os_family": "linux"},
+                files={"file": ("pkg.deb", payload + f"-variant-{i}".encode(), "application/octet-stream")},
+            )
+            assert r_up2.status_code == 303
+            assert "ok=" in r_up2.headers["location"]
+        async with app.state.runtime.session_factory() as session:
+            arts = list((await session.execute(select(Artifact).where(Artifact.sha256 == expected_sha))).scalars().all())
+            assert len(arts) == 1
+            art_id = arts[0].id
+            all_arts = list((await session.execute(select(Artifact))).scalars().all())
+            assert len(all_arts) == 3
+            for a in all_arts:
+                assert (app.state.runtime.settings.vault_dir / a.rel_path).is_file()
+
+        # #86: No cross-OS or first-credential spraying in resolve_host_credential; Network.jump_host_key column exists
+        async with app.state.runtime.session_factory() as session:
+            win_cred = Credential(
+                name="win-default",
+                kind="ssh_password",
+                username="lux-win",
+                encrypted_payload=b"dummy",
+            )
+            net = Network(name="dmz", cidrs=["192.0.2.0/24"], jump_host_key="ssh-ed25519 AAAAtest")
+            lin_host = Host(hostname="lin-nocred", address="192.0.2.10", os_family="linux")
+            session.add_all([win_cred, net, lin_host])
+            await session.flush()
+            session.add(AppSetting(key="default_windows_credential_id", value=win_cred.id))
+            await session.commit()
+            with pytest.raises(ValueError, match="No linux SSH credential"):
+                await resolve_host_credential(session, app.state.runtime.vault, lin_host)
+
+        # #84: Host with pending_updates_count > 0 but no snapshot details shows informative message instead of "Zero pending"
+        async with app.state.runtime.session_factory() as session:
+            fed_host = Host(
+                hostname="spoke-box",
+                address="192.0.2.20",
+                os_family="linux",
+                pending_updates_count=4,
+            )
+            session.add(fed_host)
+            await session.commit()
+            fed_id = fed_host.id
+        fed_page = await client.get(f"/hosts/{fed_id}")
+        assert fed_page.status_code == 200
+        assert "4 pending update(s) reported." in fed_page.text
+        assert "Zero pending updates recorded" not in fed_page.text
+
+        # #87: Agent enrollment never hijacks an existing SSH host; artifact download requires active job authorization
+        async with app.state.runtime.session_factory() as session:
+            ssh_host = Host(hostname="corp-srv-01", address="192.0.2.30", os_family="linux", transport_mode="ssh")
+            raw_enr, enr_pref, enr_hash = generate_prefixed_token("lux_enr")
+            session.add(ssh_host)
+            session.add(AgentEnrollment(label="TestEnr", token_prefix=enr_pref, token_hash=enr_hash))
+            await session.commit()
+            ssh_host_id = ssh_host.id
+
+        r_enr = await client.post(
+            "/api/v1/agent/enroll",
+            json={
+                "enrollment_token": raw_enr,
+                "hostname": "corp-srv-01",
+                "address": "192.0.2.30",
+                "os_family": "linux",
+                "agent_version": "0.3.3",
+            },
+        )
+        assert r_enr.status_code == 200
+        enr_data = r_enr.json()
+        agent_host_id = enr_data["host_id"]
+        agent_tok = enr_data["agent_token"]
+        assert agent_host_id != ssh_host_id  # must NOT hijack existing SSH host!
+        async with app.state.runtime.session_factory() as session:
+            orig_ssh = await session.get(Host, ssh_host_id)
+            assert orig_ssh is not None and orig_ssh.transport_mode == "ssh"
+
+        # Unauthorized agent artifact download -> 403
+        r_dl_deny = await client.get(
+            f"/api/v1/agent/artifacts/{art_id}",
+            headers={"Authorization": f"Bearer {agent_tok}"},
+        )
+        assert r_dl_deny.status_code == 403
+
+        # Authorized via active job -> 200
+        from lux.transport.agent_hub import PendingAgentJob
+
+        gw = app.state.runtime.agent_gateway
+        await gw.dispatch_job(
+            PendingAgentJob(
+                result_id="res-art-1",
+                run_id="run-art-1",
+                host_id=agent_host_id,
+                payload={"job_type": "package", "artifact": {"id": art_id}},
+            )
+        )
+        r_dl_ok = await client.get(
+            f"/api/v1/agent/artifacts/{art_id}",
+            headers={"Authorization": f"Bearer {agent_tok}"},
+        )
+        assert r_dl_ok.status_code == 200 and r_dl_ok.content == payload
+        gw.clear_job("res-art-1")
+        r_dl_revoked = await client.get(
+            f"/api/v1/agent/artifacts/{art_id}",
+            headers={"Authorization": f"Bearer {agent_tok}"},
+        )
+        assert r_dl_revoked.status_code == 403
+
+        # #88: CSV formula neutralization
+        async with app.state.runtime.session_factory() as session:
+            session.add(Host(hostname="=CMD('calc')", address="192.0.2.40", os_family="linux"))
+            await session.commit()
+        csv_resp = await client.get("/hosts/export.csv")
+        assert csv_resp.status_code == 200
+        assert "'=CMD('calc')" in csv_resp.text
+
+        # #88: Create operator, test self-service /account/password & admin-only /hosts/{id}/repin-key
+        r_op = await client.post(
+            "/settings/users/create",
+            data={"csrf_token": csrf, "username": "op1", "role": "operator", "password": "OpOldPassword1!"},
+        )
+        assert r_op.status_code == 303
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver", follow_redirects=False) as op_cli:
+            assert (await _login(op_cli, "op1", "OpOldPassword1!")).status_code == 303
+            op_csrf = _extract_csrf((await op_cli.get("/")).text)
+            # Operator cannot repin SSH host keys (admin only)
+            r_repin = await op_cli.post(f"/hosts/{ssh_host_id}/repin-key", data={"csrf_token": op_csrf})
+            assert r_repin.status_code == 403
+            # Wrong current password rejected on /account/password
+            r_bad_pw = await op_cli.post(
+                "/account/password",
+                data={
+                    "csrf_token": op_csrf,
+                    "current_password": "WrongPassword!",
+                    "new_password": "OpNewPassword2!",
+                    "confirm_password": "OpNewPassword2!",
+                },
+            )
+            assert r_bad_pw.status_code == 303 and "err=" in r_bad_pw.headers["location"]
+            # Correct current password updates operator's own password
+            r_good_pw = await op_cli.post(
+                "/account/password",
+                data={
+                    "csrf_token": op_csrf,
+                    "current_password": "OpOldPassword1!",
+                    "new_password": "OpNewPassword2!",
+                    "confirm_password": "OpNewPassword2!",
+                },
+            )
+            assert r_good_pw.status_code == 303 and "ok=" in r_good_pw.headers["location"]
+            # Refresh CSRF from the rotated session cookie issued on password change
+            op_csrf2 = _extract_csrf((await op_cli.get("/")).text)
+            # Logout bumps session_version so captured cookie is invalidated server-side!
+            saved_cookie = op_cli.cookies.get("lux_session")
+            assert saved_cookie
+            r_out = await op_cli.post("/logout", data={"csrf_token": op_csrf2})
+            assert r_out.status_code == 303
+            op_cli.cookies.set("lux_session", saved_cookie)
+            r_stale = await op_cli.get("/")
+            assert r_stale.status_code == 303 and r_stale.headers["location"] == "/login"
+            op_cli.cookies.clear()
+            # New password works for operator
+            assert (await _login(op_cli, "op1", "OpNewPassword2!")).status_code == 303
+
 
 
 
