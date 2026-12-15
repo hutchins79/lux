@@ -9,12 +9,13 @@ from urllib.parse import quote_plus
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
 from lux.db.models import (
     Artifact,
     Host,
+    HostRunResult,
     JobRun,
     JobTemplate,
     Network,
@@ -36,12 +37,42 @@ from lux.web.deps import (
 router = APIRouter()
 
 
+def _format_duration(started_at, finished_at) -> str:
+    if not started_at or not finished_at:
+        return "—"
+    s = started_at.replace(tzinfo=None)
+    e = finished_at.replace(tzinfo=None)
+    secs = max(0, int((e - s).total_seconds()))
+    if secs < 60:
+        return f"{secs}s"
+    mins, rem = divmod(secs, 60)
+    if mins < 60:
+        return f"{mins}m {rem}s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}h {mins}m"
+
+
 @router.get("/jobs")
-async def jobs_page(request: Request):
+async def jobs_page(
+    request: Request,
+    tab: str = "",
+    run_host: str = "",
+    run_status: str = "",
+    run_type: str = "",
+    run_q: str = "",
+):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
     rt = get_runtime(request)
+
+    clean_tab = tab.strip()
+    clean_host = run_host.strip()
+    clean_status = run_status.strip()
+    clean_type = run_type.strip()
+    clean_q = run_q.strip()
+    runs_filtered = bool(clean_host or clean_status or clean_type or clean_q)
+    active_jobs_tab = "jobs-runs" if (clean_tab == "runs" or runs_filtered) else "jobs-templates"
 
     async with rt.session_factory() as session:
         templates_list = (await session.execute(select(JobTemplate).order_by(JobTemplate.name))).scalars().all()
@@ -61,8 +92,28 @@ async def jobs_page(request: Request):
                 .order_by(Host.hostname)
             )
         ).scalars().all()
+        filter_hosts = (await session.execute(select(Host).order_by(Host.hostname))).scalars().all()
         networks = (await session.execute(select(Network).order_by(Network.name))).scalars().all()
-        runs = (await session.execute(select(JobRun).order_by(JobRun.started_at.desc()).limit(25))).scalars().all()
+
+        run_stmt = select(JobRun).options(selectinload(JobRun.results))
+        if clean_status:
+            run_stmt = run_stmt.where(JobRun.status == clean_status)
+        if clean_type:
+            run_stmt = run_stmt.where(JobRun.job_type == clean_type)
+        if clean_host:
+            run_stmt = run_stmt.where(JobRun.results.any(HostRunResult.host_id == clean_host))
+        if clean_q:
+            like = f"%{clean_q}%"
+            run_stmt = run_stmt.where(
+                or_(
+                    JobRun.job_name.ilike(like),
+                    JobRun.id.ilike(like),
+                    JobRun.triggered_by.ilike(like),
+                    JobRun.results.any(HostRunResult.hostname.ilike(like)),
+                )
+            )
+        runs = (await session.execute(run_stmt.order_by(JobRun.started_at.desc()).limit(100))).scalars().all()
+        run_durations = {r.id: _format_duration(r.started_at, r.finished_at) for r in runs}
 
         return await render_page(
             request,
@@ -73,8 +124,16 @@ async def jobs_page(request: Request):
                 "artifacts": artifacts,
                 "chains": chains,
                 "hosts": hosts,
+                "filter_hosts": filter_hosts,
                 "networks": networks,
                 "runs": runs,
+                "run_durations": run_durations,
+                "run_host": clean_host,
+                "run_status": clean_status,
+                "run_type": clean_type,
+                "run_q": clean_q,
+                "runs_filtered": runs_filtered,
+                "active_jobs_tab": active_jobs_tab,
             },
             active_nav="jobs",
             username=auth,

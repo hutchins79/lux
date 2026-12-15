@@ -10,14 +10,15 @@
 
 {% block content %}
 <div class="tabs" role="tablist">
-  <button type="button" class="tab active" role="tab" data-tab-group="jobs" data-tab-target="jobs-templates" onclick="luxSelectTab('jobs','jobs-templates')">Templates &amp; Runs</button>
-  <button type="button" class="tab" role="tab" data-tab-group="jobs" data-tab-target="jobs-vault" onclick="luxSelectTab('jobs','jobs-vault')">Artifact Vault ({{ artifacts|length }})</button>
-  <button type="button" class="tab" role="tab" data-tab-group="jobs" data-tab-target="jobs-chains" onclick="luxSelectTab('jobs','jobs-chains')">Patch Chains ({{ chains|length }})</button>
-  <button type="button" class="tab" role="tab" data-tab-group="jobs" data-tab-target="jobs-adhoc" onclick="luxSelectTab('jobs','jobs-adhoc')">Quick Ad-Hoc</button>
+  <button type="button" class="tab {% if active_jobs_tab == 'jobs-templates' %}active{% endif %}" role="tab" data-tab-group="jobs" data-tab-target="jobs-templates" onclick="luxSelectTab('jobs','jobs-templates')">Templates ({{ job_templates|length }})</button>
+  <button type="button" class="tab {% if active_jobs_tab == 'jobs-runs' %}active{% endif %}" role="tab" data-tab-group="jobs" data-tab-target="jobs-runs" onclick="luxSelectTab('jobs','jobs-runs')">Runs ({{ runs|length }}{% if runs_filtered %} filtered{% endif %})</button>
+  <button type="button" class="tab {% if active_jobs_tab == 'jobs-vault' %}active{% endif %}" role="tab" data-tab-group="jobs" data-tab-target="jobs-vault" onclick="luxSelectTab('jobs','jobs-vault')">Artifact Vault ({{ artifacts|length }})</button>
+  <button type="button" class="tab {% if active_jobs_tab == 'jobs-chains' %}active{% endif %}" role="tab" data-tab-group="jobs" data-tab-target="jobs-chains" onclick="luxSelectTab('jobs','jobs-chains')">Patch Chains ({{ chains|length }})</button>
+  <button type="button" class="tab {% if active_jobs_tab == 'jobs-adhoc' %}active{% endif %}" role="tab" data-tab-group="jobs" data-tab-target="jobs-adhoc" onclick="luxSelectTab('jobs','jobs-adhoc')">Quick Ad-Hoc</button>
 </div>
 
-<!-- TAB 1: TEMPLATES & RECENT RUNS -->
-<section id="jobs-templates" class="tab-panel active" data-panel-group="jobs">
+<!-- TAB 1: TEMPLATES -->
+<section id="jobs-templates" class="tab-panel {% if active_jobs_tab == 'jobs-templates' %}active{% endif %}" data-panel-group="jobs">
   <div class="card">
     <div class="card-header">
       <div>
@@ -87,19 +88,91 @@
       </div>
     {% endif %}
   </div>
+</section>
 
+<!-- TAB 2: RUN HISTORY -->
+<section id="jobs-runs" class="tab-panel {% if active_jobs_tab == 'jobs-runs' %}active{% endif %}" data-panel-group="jobs">
   <div class="card">
-    <div class="card-header"><h3 class="card-title">Recent Runs</h3></div>
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Recent Run History</h3>
+        <div class="card-subtitle">Filter runs by client, status, job type, or keyword. Showing up to 100 matching runs.</div>
+      </div>
+    </div>
+    <div class="card-body" style="padding-bottom:12px;border-bottom:1px solid var(--border-subtle);">
+      <form method="get" action="/jobs#jobs-runs" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <input type="hidden" name="tab" value="runs" />
+        <input type="text" name="run_q" value="{{ run_q }}" placeholder="Search job name, run ID, client, user..." style="flex:1;min-width:200px;" />
+        <select name="run_host" style="width:170px;">
+          <option value="">All Clients</option>
+          {% for h in filter_hosts %}
+          <option value="{{ h.id }}" {% if run_host == h.id %}selected{% endif %}>{{ h.hostname }}</option>
+          {% endfor %}
+        </select>
+        <select name="run_status" style="width:145px;">
+          <option value="">All Statuses</option>
+          {% for st in ('succeeded', 'failed', 'partial', 'running', 'queued', 'paused_canary', 'cancelled') %}
+          <option value="{{ st }}" {% if run_status == st %}selected{% endif %}>{{ st }}</option>
+          {% endfor %}
+        </select>
+        <select name="run_type" style="width:145px;">
+          <option value="">All Types</option>
+          {% for jt in ('inventory', 'os_update', 'reboot', 'package', 'patch_chain', 'script', 'self_update') %}
+          <option value="{{ jt }}" {% if run_type == jt %}selected{% endif %}>{{ jt }}</option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+        {% if runs_filtered %}
+        <a href="/jobs?tab=runs#jobs-runs" class="btn btn-sm">Reset</a>
+        {% endif %}
+      </form>
+    </div>
     {% if runs %}
     <div class="table-wrap">
       <table class="responsive-table">
-        <thead><tr><th>Job</th><th>Status</th><th>Summary</th><th>Triggered By</th></tr></thead>
+        <thead>
+          <tr>
+            <th>Job &amp; Run ID</th>
+            <th>Clients</th>
+            <th>Type</th>
+            <th>Status</th>
+            <th>Summary</th>
+            <th>Started &amp; Duration</th>
+            <th>By</th>
+          </tr>
+        </thead>
         <tbody>
           {% for r in runs %}
           <tr>
-            <td class="cell-primary"><a href="/runs/{{ r.id }}" class="host-link">{{ r.job_name }}</a><div class="subtext mono">{{ r.id[:8] }}</div></td>
+            <td class="cell-primary">
+              <a href="/runs/{{ r.id }}" class="host-link">{{ r.job_name }}</a>
+              <div class="subtext mono">{{ r.id[:8] }} &middot; {{ r.rollout_strategy }}</div>
+            </td>
+            <td data-label="Clients">
+              {% if r.results %}
+              <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                {% for res in r.results[:3] %}
+                  {% if res.host_id %}
+                  <a href="/hosts/{{ res.host_id }}" class="badge {% if res.status == 'succeeded' %}badge-ok{% elif res.status == 'failed' %}badge-danger{% else %}badge-muted{% endif %}" style="text-decoration:none;">{{ res.hostname }}</a>
+                  {% else %}
+                  <span class="badge badge-muted">{{ res.hostname }}</span>
+                  {% endif %}
+                {% endfor %}
+                {% if r.results|length > 3 %}
+                <span class="subtext">+{{ r.results|length - 3 }} more</span>
+                {% endif %}
+              </div>
+              {% else %}
+              <span class="subtext">—</span>
+              {% endif %}
+            </td>
+            <td data-label="Type"><span class="badge badge-muted">{{ r.job_type }}</span></td>
             <td data-label="Status"><span class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'paused_canary' %}badge-info{% else %}badge-warn{% endif %}">{{ r.status }}</span></td>
-            <td data-label="Summary" class="subtext mono">{{ r.summary.get('succeeded', 0) }}/{{ r.summary.get('total', 0) }} OK</td>
+            <td data-label="Summary" class="subtext mono">{{ r.summary.get('succeeded', 0) }}/{{ r.summary.get('total', r.results|length) }} OK</td>
+            <td data-label="Started" class="subtext mono">
+              <div>{{ r.started_at.strftime('%Y-%m-%d %H:%M') if r.started_at else '—' }}</div>
+              <div style="font-size:11px;opacity:0.8;">{{ run_durations.get(r.id, '—') }}</div>
+            </td>
             <td data-label="By" class="subtext">{{ r.triggered_by }}</td>
           </tr>
           {% endfor %}
@@ -107,7 +180,14 @@
       </table>
     </div>
     {% else %}
-      <div class="card-body subtext">No job runs recorded yet.</div>
+      <div class="empty-state">
+        {% if runs_filtered %}
+        <p style="margin-bottom:10px;">No runs match the current filters.</p>
+        <a href="/jobs?tab=runs#jobs-runs" class="btn btn-sm">Clear Filters</a>
+        {% else %}
+        <p>No job runs recorded yet.</p>
+        {% endif %}
+      </div>
     {% endif %}
   </div>
 </section>

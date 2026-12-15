@@ -724,11 +724,57 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
         )
 
 
+@router.get("/hosts/{host_id}/runs/{result_id}")
+async def host_run_result_json(request: Request, host_id: str, result_id: str):
+    """Return a single host run result & logs as JSON for the in-page Host Detail modal."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return JSONResponse({"error": "Not authenticated"}, status_code=401)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        res = (
+            await session.execute(
+                select(HostRunResult)
+                .options(selectinload(HostRunResult.job_run))
+                .where(HostRunResult.id == result_id, HostRunResult.host_id == host_id)
+            )
+        ).scalar_one_or_none()
+        if not res:
+            return JSONResponse({"error": "Run result not found."}, status_code=404)
+        run = res.job_run
+        dur_sec: int | None = None
+        if res.started_at and res.finished_at:
+            dur_sec = max(0, int((res.finished_at - res.started_at).total_seconds()))
+        return JSONResponse(
+            {
+                "id": res.id,
+                "run_id": res.job_run_id,
+                "job_name": run.job_name if run else res.job_run_id[:8],
+                "job_type": run.job_type if run else "",
+                "rollout_strategy": run.rollout_strategy if run else "",
+                "triggered_by": run.triggered_by if run else "",
+                "hostname": res.hostname,
+                "status": res.status,
+                "exit_code": res.exit_code,
+                "transport_used": res.transport_used,
+                "credential_used": res.credential_used or "",
+                "snapshot_name": res.snapshot_name or "",
+                "rebooted": bool(res.rebooted),
+                "started_at": res.started_at.strftime("%Y-%m-%d %H:%M:%S UTC") if res.started_at else "",
+                "finished_at": res.finished_at.strftime("%Y-%m-%d %H:%M:%S UTC") if res.finished_at else "",
+                "duration_sec": dur_sec,
+                "stdout_log": res.stdout_log or "",
+                "stderr_log": res.stderr_log or "",
+            }
+        )
+
+
 @router.post("/hosts/{host_id}/edit")
 async def edit_host(
     request: Request,
     host_id: str,
     csrf_token: str = Form(...),
+    hostname: str = Form(""),
     address: str = Form(...),
     ssh_port: int = Form(22),
     os_family: str = Form("windows"),
@@ -747,6 +793,7 @@ async def edit_host(
     maintenance_mode: str = Form(""),
     tags: str = Form(""),
     notes: str = Form(""),
+    next_url: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -755,17 +802,37 @@ async def edit_host(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
+    dest_base = next_url.strip() if next_url.strip().startswith("/") and not next_url.strip().startswith("//") else f"/hosts/{host_id}"
+    sep = "&" if "?" in dest_base else "?"
+
     clean_pve_node: str | None = None
     if proxmox_node.strip():
         try:
             clean_pve_node = validate_proxmox_node(proxmox_node)
         except ValueError as exc:
-            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
+            return RedirectResponse(url=f"{dest_base}{sep}err={quote_plus(str(exc))}", status_code=303)
 
     async with rt.session_factory() as session:
         host = await session.get(Host, host_id)
         if not host:
             raise HTTPException(status_code=404, detail="Host not found.")
+        clean_hostname = hostname.strip()[:255]
+        if clean_hostname and clean_hostname != host.hostname:
+            dup = (
+                await session.execute(
+                    select(Host.id).where(
+                        Host.remote_instance_id.is_(None),
+                        Host.hostname == clean_hostname,
+                        Host.id != host.id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if dup:
+                return RedirectResponse(
+                    url=f"{dest_base}{sep}err={quote_plus(f'A host named {clean_hostname} already exists.')}",
+                    status_code=303,
+                )
+            host.hostname = clean_hostname
         host.address = address.strip()
         host.ssh_port = ssh_port or 22
         host.os_family = os_family if os_family in ("windows", "linux") else host.os_family
@@ -784,9 +851,13 @@ async def edit_host(
         host.maintenance_mode = maintenance_mode == "1"
         host.tags = [t.strip() for t in tags.split(",") if t.strip()]
         host.notes = notes.strip()
-        await session.commit()
+        try:
+            await session.commit()
+        except Exception as exc:
+            await session.rollback()
+            return RedirectResponse(url=f"{dest_base}{sep}err={quote_plus(f'Could not update host: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="host_updated", target=host.hostname)
-    return RedirectResponse(url=f"/hosts/{host_id}?ok={quote_plus('Host settings saved.')}", status_code=303)
+    return RedirectResponse(url=f"{dest_base}{sep}ok={quote_plus(f'Host {host.hostname} saved.')}", status_code=303)
 
 
 @router.post("/hosts/{host_id}/test-connection")

@@ -416,3 +416,186 @@ async def test_v022_reboot_detection_reboot_action_and_desktop_drawer_css(tmp_pa
         assert "Reboot Now" in detail.text
         assert "Reboot Host" in detail.text
 
+
+@pytest.mark.asyncio
+async def test_v023_host_edit_job_modal_and_filtered_runs(tmp_path: Path) -> None:
+    """#54, #55, #56: Editable host name & quick edit, in-page host job modal, separated Templates/Runs tabs & filters."""
+    from datetime import UTC, datetime, timedelta
+
+    from lux.db.models import HostRunResult, JobRun
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        dash = await client.get("/")
+        assert dash.status_code == 200
+        assert 'id="edit-host-modal"' in dash.text
+        csrf = _extract_csrf(dash.text)
+
+        # Create two local hosts
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "alpha-node", "address": "192.0.2.10", "os_family": "linux"},
+        )
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "beta-node", "address": "192.0.2.20", "os_family": "windows"},
+        )
+
+        async with app.state.runtime.session_factory() as session:
+            h1 = (await session.execute(select(Host).where(Host.hostname == "alpha-node"))).scalar_one()
+            h2 = (await session.execute(select(Host).where(Host.hostname == "beta-node"))).scalar_one()
+            h1_id, h2_id = h1.id, h2.id
+
+        # #54: Edit hostname, address, tags from Host Detail
+        r_edit = await client.post(
+            f"/hosts/{h1_id}/edit",
+            data={
+                "csrf_token": csrf,
+                "hostname": "alpha-renamed",
+                "address": "192.0.2.11",
+                "os_family": "linux",
+                "tags": "prod, web",
+                "owner": "NetOps",
+                "asset_tag": "AST-100",
+            },
+        )
+        assert r_edit.status_code == 303
+        assert r_edit.headers["location"].startswith(f"/hosts/{h1_id}?ok=")
+
+        # Duplicate hostname rejected cleanly
+        r_dup = await client.post(
+            f"/hosts/{h1_id}/edit",
+            data={
+                "csrf_token": csrf,
+                "hostname": "beta-node",
+                "address": "192.0.2.11",
+                "os_family": "linux",
+            },
+        )
+        assert r_dup.status_code == 303 and "err=" in r_dup.headers["location"]
+
+        # Quick edit with next_url="/" redirects to Asset Inventory, while external URL is rejected
+        r_quick = await client.post(
+            f"/hosts/{h1_id}/edit",
+            data={
+                "csrf_token": csrf,
+                "next_url": "/",
+                "hostname": "alpha-renamed",
+                "address": "192.0.2.12",
+                "os_family": "linux",
+                "tags": "prod, edge",
+            },
+        )
+        assert r_quick.status_code == 303 and r_quick.headers["location"].startswith("/?ok=")
+
+        r_open_redir = await client.post(
+            f"/hosts/{h1_id}/edit",
+            data={
+                "csrf_token": csrf,
+                "next_url": "https://evil.example/phish",
+                "hostname": "alpha-renamed",
+                "address": "192.0.2.12",
+                "os_family": "linux",
+                "tags": "prod, edge",
+            },
+        )
+        assert r_open_redir.status_code == 303 and r_open_redir.headers["location"].startswith(f"/hosts/{h1_id}?ok=")
+
+        async with app.state.runtime.session_factory() as session:
+            refreshed = await session.get(Host, h1_id)
+            assert refreshed is not None
+            assert refreshed.hostname == "alpha-renamed"
+            assert refreshed.address == "192.0.2.12"
+            assert refreshed.tags == ["prod", "edge"]
+
+            # Seed two JobRuns with HostRunResults for #55 and #56
+            now = datetime.now(UTC)
+            run_fail = JobRun(
+                job_name="Alpha Inventory Failure",
+                job_type="inventory",
+                triggered_by="admin",
+                rollout_strategy="parallel",
+                status="failed",
+                summary={"total": 1, "succeeded": 0, "failed": 1},
+                started_at=now - timedelta(seconds=45),
+                finished_at=now - timedelta(seconds=10),
+            )
+            run_ok = JobRun(
+                job_name="Beta Patch Success",
+                job_type="os_update",
+                triggered_by="scheduler",
+                rollout_strategy="serial",
+                status="succeeded",
+                summary={"total": 1, "succeeded": 1, "failed": 0},
+                started_at=now - timedelta(seconds=90),
+                finished_at=now - timedelta(seconds=30),
+            )
+            session.add_all([run_fail, run_ok])
+            await session.flush()
+
+            res_fail = HostRunResult(
+                job_run_id=run_fail.id,
+                host_id=h1_id,
+                hostname="alpha-renamed",
+                transport_used="ssh",
+                status="failed",
+                exit_code=1,
+                stdout_log="Connecting to alpha-renamed...",
+                stderr_log="Permission denied",
+                started_at=now - timedelta(seconds=45),
+                finished_at=now - timedelta(seconds=10),
+            )
+            res_ok = HostRunResult(
+                job_run_id=run_ok.id,
+                host_id=h2_id,
+                hostname="beta-node",
+                transport_used="agent",
+                status="succeeded",
+                exit_code=0,
+                stdout_log="All updates installed.",
+                stderr_log="",
+                started_at=now - timedelta(seconds=90),
+                finished_at=now - timedelta(seconds=30),
+            )
+            session.add_all([res_fail, res_ok])
+            await session.commit()
+            res_fail_id = res_fail.id
+
+        # #55: Host Detail renders in-page modal & JSON endpoint returns stdout/stderr
+        detail = await client.get(f"/hosts/{h1_id}")
+        assert detail.status_code == 200
+        assert 'id="host-edit-hostname"' in detail.text
+        assert 'id="host-run-modal"' in detail.text
+        assert f"luxOpenHostRunModal('{h1_id}', '{res_fail_id}')" in detail.text
+
+        modal_resp = await client.get(f"/hosts/{h1_id}/runs/{res_fail_id}")
+        assert modal_resp.status_code == 200
+        payload = modal_resp.json()
+        assert payload["job_name"] == "Alpha Inventory Failure"
+        assert payload["status"] == "failed"
+        assert payload["exit_code"] == 1
+        assert "Connecting to alpha-renamed" in payload["stdout_log"]
+        assert "Permission denied" in payload["stderr_log"]
+
+        # Cross-host lookup must return 404
+        assert (await client.get(f"/hosts/{h2_id}/runs/{res_fail_id}")).status_code == 404
+
+        # #56: Jobs & Vault separates Templates and Runs tabs and supports multi-criteria run filters
+        jobs_default = await client.get("/jobs")
+        assert jobs_default.status_code == 200
+        assert 'data-tab-target="jobs-templates"' in jobs_default.text
+        assert 'data-tab-target="jobs-runs"' in jobs_default.text
+        assert 'id="jobs-templates" class="tab-panel active"' in jobs_default.text
+        assert 'id="jobs-runs" class="tab-panel "' in jobs_default.text
+        assert "Alpha Inventory Failure" in jobs_default.text
+        assert "Beta Patch Success" in jobs_default.text
+
+        jobs_filtered = await client.get(
+            f"/jobs?run_host={h1_id}&run_status=failed&run_type=inventory&run_q=Alpha"
+        )
+        assert jobs_filtered.status_code == 200
+        assert 'id="jobs-runs" class="tab-panel active"' in jobs_filtered.text
+        assert "Alpha Inventory Failure" in jobs_filtered.text
+        assert "Beta Patch Success" not in jobs_filtered.text
+
+

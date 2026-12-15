@@ -158,7 +158,8 @@
       const btns = Array.from(document.querySelectorAll('[data-tab-group="' + group + '"]'));
       if (!btns.length) return;
       const match = hash && btns.find((b) => b.getAttribute("data-tab-target") === hash);
-      const initial = match ? hash : btns[0].getAttribute("data-tab-target");
+      const serverActive = btns.find((b) => b.classList.contains("active"));
+      const initial = match ? hash : (serverActive || btns[0]).getAttribute("data-tab-target");
       window.luxSelectTab(group, initial, false);
     });
   }

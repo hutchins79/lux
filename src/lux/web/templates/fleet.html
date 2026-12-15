@@ -261,6 +261,36 @@
           </td>
           <td class="cell-actions" style="text-align:right;white-space:nowrap;">
             {% if user_role in ('admin', 'operator') %}
+            {% if not h.remote_instance_id %}
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              title="Edit {{ h.hostname }}"
+              data-host='{{ {
+                "id": h.id,
+                "hostname": h.hostname,
+                "address": h.address,
+                "ssh_port": h.ssh_port,
+                "os_family": h.os_family,
+                "transport_mode": h.transport_mode,
+                "network_id": h.network_id or "",
+                "credential_id": h.credential_id or "",
+                "proxmox_server_id": h.proxmox_server_id or "",
+                "proxmox_node": h.proxmox_node or "",
+                "proxmox_vmid": h.proxmox_vmid or "",
+                "mac_address": h.mac_address or "",
+                "asset_tag": h.asset_tag or "",
+                "owner": h.owner or "",
+                "location": h.location or "",
+                "purchase_date": h.purchase_date or "",
+                "warranty_expires": h.warranty_expires or "",
+                "maintenance_mode": h.maintenance_mode,
+                "tags": (h.tags or []) | join(", "),
+                "notes": h.notes or ""
+              } | tojson }}'
+              onclick="luxOpenQuickEditHost(JSON.parse(this.dataset.host))"
+            >Edit</button>
+            {% endif %}
             <form method="post" action="/hosts/{{ h.id }}/scan" style="display:inline;">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
               <button type="submit" class="btn btn-sm">Scan</button>
@@ -377,4 +407,104 @@
     </div>
   </form>
 </dialog>
+
+<!-- Quick Edit Host Modal -->
+<dialog id="edit-host-modal" class="modal" style="max-width:640px;">
+  <div class="card-header">
+    <h3 class="card-title" id="eh-title">Edit Host</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+  </div>
+  <form id="edit-host-form" method="post" action="" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <input type="hidden" name="next_url" value="/" />
+    <input type="hidden" id="eh-pve-srv" name="proxmox_server_id" value="" />
+    <input type="hidden" id="eh-pve-node" name="proxmox_node" value="" />
+    <input type="hidden" id="eh-pve-vmid" name="proxmox_vmid" value="" />
+    <input type="hidden" id="eh-mac" name="mac_address" value="" />
+    <input type="hidden" id="eh-purchase" name="purchase_date" value="" />
+    <input type="hidden" id="eh-warranty" name="warranty_expires" value="" />
+    <div class="form-row">
+      <div class="field"><label class="field-label">Host Name</label><input type="text" id="eh-hostname" name="hostname" required /></div>
+      <div class="field"><label class="field-label">IP Address or FQDN</label><input type="text" id="eh-address" name="address" required /></div>
+      <div class="field"><label class="field-label">SSH Port</label><input type="number" id="eh-port" name="ssh_port" value="22" /></div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">OS Family</label>
+        <select id="eh-os" name="os_family">
+          <option value="windows">Windows</option>
+          <option value="linux">Linux</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">Transport</label>
+        <select id="eh-transport" name="transport_mode">
+          <option value="ssh">Agentless OpenSSH</option>
+          <option value="hybrid">Hybrid (Agent + SSH)</option>
+          <option value="agent">Compiled Agent Only</option>
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field">
+        <label class="field-label">Network / Zone</label>
+        <select id="eh-net" name="network_id">
+          <option value="">— None (Global Default) —</option>
+          {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label">Credential Override</label>
+        <select id="eh-cred" name="credential_id">
+          <option value="">— Inherit Network / Global —</option>
+          {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }} ({{ c.kind }})</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="form-row">
+      <div class="field"><label class="field-label">Asset Tag</label><input type="text" id="eh-asset-tag" name="asset_tag" placeholder="AT-1042" /></div>
+      <div class="field"><label class="field-label">Owner</label><input type="text" id="eh-owner" name="owner" placeholder="Operations" /></div>
+      <div class="field"><label class="field-label">Location</label><input type="text" id="eh-location" name="location" placeholder="Rack A / Office" /></div>
+    </div>
+    <div class="field"><label class="field-label">Tags (comma-separated)</label><input type="text" id="eh-tags" name="tags" placeholder="prod, vms, canary" /></div>
+    <div class="field"><label class="field-label">Notes</label><textarea id="eh-notes" name="notes" rows="2"></textarea></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-top:8px;">
+      <label class="check-label"><input type="checkbox" id="eh-maint" name="maintenance_mode" value="1" /> Maintenance Mode</label>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<script>
+function luxOpenQuickEditHost(h) {
+  const dlg = document.getElementById("edit-host-modal");
+  const form = document.getElementById("edit-host-form");
+  if (!dlg || !form) return;
+  form.action = "/hosts/" + h.id + "/edit";
+  document.getElementById("eh-title").textContent = "Edit Host: " + (h.hostname || "");
+  document.getElementById("eh-hostname").value = h.hostname || "";
+  document.getElementById("eh-address").value = h.address || "";
+  document.getElementById("eh-port").value = h.ssh_port || 22;
+  document.getElementById("eh-os").value = h.os_family === "linux" ? "linux" : "windows";
+  document.getElementById("eh-transport").value = h.transport_mode || "ssh";
+  document.getElementById("eh-net").value = h.network_id || "";
+  document.getElementById("eh-cred").value = h.credential_id || "";
+  document.getElementById("eh-pve-srv").value = h.proxmox_server_id || "";
+  document.getElementById("eh-pve-node").value = h.proxmox_node || "";
+  document.getElementById("eh-pve-vmid").value = h.proxmox_vmid || "";
+  document.getElementById("eh-mac").value = h.mac_address || "";
+  document.getElementById("eh-purchase").value = h.purchase_date || "";
+  document.getElementById("eh-warranty").value = h.warranty_expires || "";
+  document.getElementById("eh-asset-tag").value = h.asset_tag || "";
+  document.getElementById("eh-owner").value = h.owner || "";
+  document.getElementById("eh-location").value = h.location || "";
+  document.getElementById("eh-tags").value = h.tags || "";
+  document.getElementById("eh-notes").value = h.notes || "";
+  document.getElementById("eh-maint").checked = !!h.maintenance_mode;
+  dlg.showModal();
+}
+</script>
 {% endblock %}
