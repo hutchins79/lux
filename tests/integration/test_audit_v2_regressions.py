@@ -1205,6 +1205,70 @@ async def test_v028_sudo_install_cmd_credentials_agents_and_self_reboot_guard(tm
             assert r_scan.status_code == 303 and set(started[-1]["host_ids"]) == {h_ip_id, h_dk_id, h_wk_id}
 
 
+@pytest.mark.asyncio
+async def test_v029_posix_linux_fallback_and_in_page_host_actions(tmp_path: Path) -> None:
+    """#72, #73: Full POSIX sh fallback when python3 is absent, and in-page JSON/SSE modal for all Host Detail actions."""
+    from lux.collectors.linux import LINUX_INVENTORY_SH
+
+    # #72: LINUX_INVENTORY_SH checks for python3 first, then falls back to full POSIX sh collector with Docker/PVE/ZFS
+    assert "if command -v python3 >/dev/null 2>&1; then" in LINUX_INVENTORY_SH
+    fallback_part = LINUX_INVENTORY_SH.split("\nelse\n", 1)[1]
+    assert "com.docker.compose.project" in fallback_part
+    assert "sudo -n docker ps -a" in fallback_part
+    assert "pveversion" in fallback_part
+    assert "zpool list" in fallback_part
+    assert "dpkg-query" in fallback_part
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        assets = await client.get("/assets")
+        csrf = _extract_csrf(assets.text)
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "staxx-01", "address": "192.0.2.81", "os_family": "linux", "server_type": "docker"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            h = (await session.execute(select(Host).where(Host.hostname == "staxx-01"))).scalar_one()
+            hid = h.id
+
+        # #73: Host Detail renders data-host-action on actions and live streaming modal JS
+        detail = await client.get(f"/hosts/{hid}")
+        assert detail.status_code == 200
+        assert 'data-host-action="1"' in detail.text
+        assert "window.luxHandleHostActionSubmit" in detail.text
+        assert "EventSource(" in detail.text
+
+        # #73: AJAX / Accept: application/json requests return JSON run metadata instead of 303 redirect
+        async def _fake_start(**kwargs):
+            return "live-modal-run-1"
+
+        with patch.object(app.state.runtime.orchestrator, "create_and_start_run", side_effect=_fake_start):
+            hdrs = {"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+            for url, payload in (
+                (f"/hosts/{hid}/scan", {"csrf_token": csrf}),
+                (f"/hosts/{hid}/update", {"csrf_token": csrf}),
+                (f"/hosts/{hid}/reboot", {"csrf_token": csrf}),
+                (f"/hosts/{hid}/exec", {"csrf_token": csrf, "script": "uptime", "label": "Check Uptime"}),
+                (f"/hosts/{hid}/docker/action", {"csrf_token": csrf, "container_name": "dockge", "docker_action": "restart"}),
+                (f"/hosts/{hid}/proxmox/guest-action", {"csrf_token": csrf, "vmid": "100", "guest_type": "qemu", "guest_action": "reboot"}),
+                (f"/hosts/{hid}/service/restart", {"csrf_token": csrf, "service_name": "docker"}),
+                (f"/hosts/{hid}/self-update", {"csrf_token": csrf}),
+            ):
+                resp = await client.post(url, data=payload, headers=hdrs)
+                assert resp.status_code == 200, f"{url} returned {resp.status_code}: {resp.text}"
+                j = resp.json()
+                assert j["ok"] is True and j["run_id"] == "live-modal-run-1" and j["host_id"] == hid
+
+            # Validation error over AJAX returns 400 JSON instead of redirect
+            bad = await client.post(
+                f"/hosts/{hid}/docker/action",
+                data={"csrf_token": csrf, "container_name": "bad;id", "docker_action": "restart"},
+                headers=hdrs,
+            )
+            assert bad.status_code == 400 and bad.json()["ok"] is False
+
+
+
 
 
 

@@ -217,14 +217,19 @@
       });
     });
 
-    // Safe delegated confirmation handler
+    // Safe delegated confirmation + in-page host action handler
     document.addEventListener("submit", (e) => {
       const form = e.target;
-      if (form && form.matches && form.matches("form[data-confirm]")) {
+      if (!form || !form.matches) return;
+      if (form.matches("form[data-confirm]")) {
         const msg = form.getAttribute("data-confirm") || "Are you sure?";
         if (!window.confirm(msg)) {
           e.preventDefault();
+          return;
         }
+      }
+      if (form.matches("form[data-host-action]") && typeof window.luxHandleHostActionSubmit === "function") {
+        window.luxHandleHostActionSubmit(e, form);
       }
     });
 

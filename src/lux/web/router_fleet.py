@@ -230,6 +230,39 @@ async def download_compiled_agent(filename: str, request: Request):
     return FileResponse(target, filename=safe_name)
 
 
+def _wants_json(request: Request) -> bool:
+    accept = (request.headers.get("accept") or "").lower()
+    xrw = (request.headers.get("x-requested-with") or "").lower()
+    return "application/json" in accept or xrw == "xmlhttprequest"
+
+
+async def _host_run_response(request: Request, rt, run_id: str, host_id: str, job_name: str):
+    if _wants_json(request):
+        result_id = ""
+        async with rt.session_factory() as session:
+            res = (
+                await session.execute(
+                    select(HostRunResult.id).where(
+                        HostRunResult.job_run_id == run_id,
+                        HostRunResult.host_id == host_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if res:
+                result_id = res
+        return JSONResponse(
+            {"ok": True, "run_id": run_id, "result_id": result_id, "host_id": host_id, "job_name": job_name}
+        )
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
+def _host_err_response(request: Request, redirect_url: str, message: str, status_code: int = 400):
+    if _wants_json(request):
+        return JSONResponse({"ok": False, "error": message}, status_code=status_code)
+    sep = "&" if "?" in redirect_url else "?"
+    return RedirectResponse(url=f"{redirect_url}{sep}err={quote_plus(message)}", status_code=303)
+
+
 def _format_duration(started_at, finished_at) -> str:
     if not started_at or not finished_at:
         return "—"
@@ -1231,8 +1264,8 @@ async def trigger_agent_self_update(request: Request, host_id: str, csrf_token: 
             host_ids=[host_id], job_type="self_update", job_name="Agent Self-Update", triggered_by=auth
         )
     except ValueError as exc:
-        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+        return _host_err_response(request, f"/hosts/{host_id}", str(exc))
+    return await _host_run_response(request, rt, run_id, host_id, "Agent Self-Update")
 
 
 @router.post("/hosts/{host_id}/wol")
@@ -1352,13 +1385,13 @@ async def proxmox_ssh_guest_action(
     gtype = guest_type.strip().lower()
     gact = guest_action.strip().lower()
     if not clean_vmid.isdigit() or gtype not in ("qemu", "lxc") or gact not in ("start", "reboot", "shutdown", "stop"):
-        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Invalid Proxmox guest or action.')}", status_code=303)
+        return _host_err_response(request, f"/hosts/{host_id}", "Invalid Proxmox guest or action.")
     cmd_bin = "/usr/sbin/qm" if gtype == "qemu" else "/usr/sbin/pct"
     rt = get_runtime(request)
     async with rt.session_factory() as session:
         host = await session.get(Host, host_id)
         if not host or host.remote_instance_id is not None:
-            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Host not found or remote.')}", status_code=303)
+            return _host_err_response(request, f"/hosts/{host_id}", "Host not found or remote.")
         script = (
             f'if [ "$(id -u)" -eq 0 ]; then {cmd_bin} {gact} {clean_vmid}; '
             f'else sudo -n {cmd_bin} {gact} {clean_vmid}; fi'
@@ -1372,7 +1405,7 @@ async def proxmox_ssh_guest_action(
             triggered_by=auth,
         )
         await record_audit(session, actor=auth, action=f"pve_guest_{gact}", target=host.hostname, summary=f"{gtype}/{clean_vmid}")
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    return await _host_run_response(request, rt, run_id, host_id, label)
 
 
 @router.post("/hosts/{host_id}/docker/action")
@@ -1391,12 +1424,13 @@ async def docker_container_action(
     cname = container_name.strip()
     act = docker_action.strip().lower()
     if act not in ("restart", "start", "stop") or not _SAFE_CONTAINER_RE.match(cname):
-        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Invalid Docker container or action.')}", status_code=303)
+        return _host_err_response(request, f"/hosts/{host_id}", "Invalid Docker container or action.")
     rt = get_runtime(request)
+    label = f"Docker {act.title()}: {cname}"
     async with rt.session_factory() as session:
         host = await session.get(Host, host_id)
         if not host or host.remote_instance_id is not None:
-            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Host not found or remote.')}", status_code=303)
+            return _host_err_response(request, f"/hosts/{host_id}", "Host not found or remote.")
         script = (
             f"if docker ps -q >/dev/null 2>&1; then docker {act} '{cname}'; "
             f"else sudo -n docker {act} '{cname}'; fi"
@@ -1404,12 +1438,12 @@ async def docker_container_action(
         run_id = await rt.orchestrator.create_and_start_run(
             host_ids=[host_id],
             job_type="script",
-            job_name=f"Docker {act.title()}: {cname}",
+            job_name=label,
             config={"script": script},
             triggered_by=auth,
         )
         await record_audit(session, actor=auth, action=f"docker_{act}", target=host.hostname, summary=cname)
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    return await _host_run_response(request, rt, run_id, host_id, label)
 
 
 @router.post("/hosts/{host_id}/exec")
@@ -1427,13 +1461,13 @@ async def exec_host_command(
     require_csrf(request, csrf_token, auth)
     cmd = script.strip()
     if not cmd:
-        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Enter a command to execute.')}", status_code=303)
+        return _host_err_response(request, f"/hosts/{host_id}", "Enter a command to execute.")
     rt = get_runtime(request)
     job_label = label.strip()[:100] or "Quick Command"
     async with rt.session_factory() as session:
         host = await session.get(Host, host_id)
         if not host:
-            return RedirectResponse(url=f"/assets?err={quote_plus('Host not found.')}", status_code=303)
+            return _host_err_response(request, "/assets", "Host not found.", status_code=404)
         try:
             run_id = await rt.orchestrator.create_and_start_run(
                 host_ids=[host_id],
@@ -1443,9 +1477,9 @@ async def exec_host_command(
                 triggered_by=auth,
             )
         except ValueError as exc:
-            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
+            return _host_err_response(request, f"/hosts/{host_id}", str(exc))
         await record_audit(session, actor=auth, action="host_quick_exec", target=host.hostname, summary=job_label)
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    return await _host_run_response(request, rt, run_id, host_id, job_label)
 
 
 @router.post("/hosts/{host_id}/service/restart")
@@ -1462,7 +1496,7 @@ async def restart_host_service(
     require_csrf(request, csrf_token, auth)
     svc = service_name.strip()
     if not _SAFE_SERVICE_RE.match(svc):
-        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Invalid service name.')}", status_code=303)
+        return _host_err_response(request, f"/hosts/{host_id}", "Invalid service name.")
     rt = get_runtime(request)
     async with rt.session_factory() as session:
         host = await session.get(Host, host_id)
@@ -1473,14 +1507,15 @@ async def restart_host_service(
             if host.os_family == "windows"
             else f'if [ "$(id -u)" -eq 0 ]; then systemctl restart -- \'{svc}\'; else sudo -n systemctl restart -- \'{svc}\'; fi && systemctl is-active -- \'{svc}\''
         )
+    label = f"Restart Service: {svc}"
     run_id = await rt.orchestrator.create_and_start_run(
         host_ids=[host_id],
         job_type="script",
-        job_name=f"Restart Service: {svc}",
+        job_name=label,
         config={"script": script},
         triggered_by=auth,
     )
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+    return await _host_run_response(request, rt, run_id, host_id, label)
 
 
 @router.post("/hosts/{host_id}/repin-key")
@@ -1517,8 +1552,8 @@ async def trigger_host_scan(request: Request, host_id: str, csrf_token: str = Fo
             host_ids=[host_id], job_type="inventory", job_name="Inventory Scan", triggered_by=auth
         )
     except ValueError as exc:
-        return RedirectResponse(url=f"/assets?err={quote_plus(str(exc))}", status_code=303)
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+        return _host_err_response(request, "/assets", str(exc))
+    return await _host_run_response(request, rt, run_id, host_id, "Inventory Scan")
 
 
 @router.post("/hosts/{host_id}/update")
@@ -1545,8 +1580,8 @@ async def trigger_host_update(
             snapshot_before_run=snapshot_before_run == "1",
         )
     except ValueError as exc:
-        return RedirectResponse(url=f"/assets?err={quote_plus(str(exc))}", status_code=303)
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+        return _host_err_response(request, "/assets", str(exc))
+    return await _host_run_response(request, rt, run_id, host_id, "OS Patch Update")
 
 
 @router.post("/hosts/{host_id}/reboot")
@@ -1566,8 +1601,8 @@ async def trigger_host_reboot(request: Request, host_id: str, csrf_token: str = 
             triggered_by=auth,
         )
     except ValueError as exc:
-        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
-    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+        return _host_err_response(request, f"/hosts/{host_id}", str(exc))
+    return await _host_run_response(request, rt, run_id, host_id, "Host Reboot")
 
 
 @router.post("/hosts/{host_id}/breakglass")

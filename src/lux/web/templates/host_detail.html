@@ -4,11 +4,11 @@
 
 {% block topbar_actions %}
   {% if user_role in ('admin', 'operator') %}
-  <form method="post" action="/hosts/{{ host.id }}/scan" style="display:inline;">
+  <form method="post" action="/hosts/{{ host.id }}/scan" data-host-action="1" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn btn-sm">Scan</button>
   </form>
-  <form method="post" action="/hosts/{{ host.id }}/update" style="display:inline;">
+  <form method="post" action="/hosts/{{ host.id }}/update" data-host-action="1" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     {% if host.proxmox_server_id %}<input type="hidden" name="snapshot_before_run" value="1" />{% endif %}
     <button type="submit" class="btn btn-primary btn-sm">
@@ -16,7 +16,7 @@
     </button>
   </form>
   {% if host.reboot_required %}
-  <form method="post" action="/hosts/{{ host.id }}/reboot" style="display:inline;" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
+  <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" style="display:inline;" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn btn-danger btn-sm">Reboot Now</button>
   </form>
@@ -25,7 +25,7 @@
     <summary class="btn btn-sm btn-icon" aria-label="More host actions" title="More actions">&#8943;</summary>
     <div class="action-menu-list">
       <button type="button" class="action-menu-item" onclick="this.closest('details').removeAttribute('open'); document.getElementById('host-cmd-modal').showModal();">Run Command...</button>
-      <form method="post" action="/hosts/{{ host.id }}/reboot" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
+      <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Reboot Host</button>
       </form>
@@ -40,7 +40,7 @@
       </form>
       {% endif %}
       {% if host.transport_mode in ('agent', 'hybrid') and not host.remote_instance_id %}
-      <form method="post" action="/hosts/{{ host.id }}/self-update">
+      <form method="post" action="/hosts/{{ host.id }}/self-update" data-host-action="1">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Update Compiled Agent</button>
       </form>
@@ -234,20 +234,20 @@
                     {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
                     <td class="cell-actions" style="text-align:right;white-space:nowrap;">
                       {% if c.state == 'running' %}
-                      <form method="post" action="/hosts/{{ host.id }}/docker/action" style="display:inline;" data-confirm="Restart container {{ c.name }}?">
+                      <form method="post" action="/hosts/{{ host.id }}/docker/action" data-host-action="1" style="display:inline;" data-confirm="Restart container {{ c.name }}?">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                         <input type="hidden" name="container_name" value="{{ c.name }}" />
                         <input type="hidden" name="docker_action" value="restart" />
                         <button type="submit" class="btn btn-sm">Restart</button>
                       </form>
-                      <form method="post" action="/hosts/{{ host.id }}/docker/action" style="display:inline;" data-confirm="Stop container {{ c.name }}?">
+                      <form method="post" action="/hosts/{{ host.id }}/docker/action" data-host-action="1" style="display:inline;" data-confirm="Stop container {{ c.name }}?">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                         <input type="hidden" name="container_name" value="{{ c.name }}" />
                         <input type="hidden" name="docker_action" value="stop" />
                         <button type="submit" class="btn btn-ghost btn-sm">Stop</button>
                       </form>
                       {% else %}
-                      <form method="post" action="/hosts/{{ host.id }}/docker/action" style="display:inline;">
+                      <form method="post" action="/hosts/{{ host.id }}/docker/action" data-host-action="1" style="display:inline;">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                         <input type="hidden" name="container_name" value="{{ c.name }}" />
                         <input type="hidden" name="docker_action" value="start" />
@@ -311,14 +311,14 @@
                     {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
                     <td class="cell-actions" style="text-align:right;white-space:nowrap;">
                       {% if g.status == 'running' %}
-                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" style="display:inline;" data-confirm="Reboot {{ g.name }} ({{ g.vmid }})?">
+                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" data-host-action="1" style="display:inline;" data-confirm="Reboot {{ g.name }} ({{ g.vmid }})?">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                         <input type="hidden" name="vmid" value="{{ g.vmid }}" />
                         <input type="hidden" name="guest_type" value="{{ g.type }}" />
                         <input type="hidden" name="guest_action" value="reboot" />
                         <button type="submit" class="btn btn-sm">Reboot</button>
                       </form>
-                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" style="display:inline;" data-confirm="Shut down {{ g.name }} ({{ g.vmid }})?">
+                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" data-host-action="1" style="display:inline;" data-confirm="Shut down {{ g.name }} ({{ g.vmid }})?">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                         <input type="hidden" name="vmid" value="{{ g.vmid }}" />
                         <input type="hidden" name="guest_type" value="{{ g.type }}" />
@@ -326,7 +326,7 @@
                         <button type="submit" class="btn btn-ghost btn-sm">Shutdown</button>
                       </form>
                       {% else %}
-                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" style="display:inline;">
+                      <form method="post" action="/hosts/{{ host.id }}/proxmox/guest-action" data-host-action="1" style="display:inline;">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                         <input type="hidden" name="vmid" value="{{ g.vmid }}" />
                         <input type="hidden" name="guest_type" value="{{ g.type }}" />
@@ -425,7 +425,7 @@
             <div class="field-label">Key Services{% if user_role in ('admin', 'operator') and not host.remote_instance_id %} (click &#8635; to restart){% endif %}</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               {% for svc in security_info.get('services') %}
-              <form method="post" action="/hosts/{{ host.id }}/service/restart" style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--radius-sm);background:var(--bg-elevated);" data-confirm="Restart service {{ svc.name }} on {{ host.hostname }}?">
+              <form method="post" action="/hosts/{{ host.id }}/service/restart" data-host-action="1" style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--radius-sm);background:var(--bg-elevated);" data-confirm="Restart service {{ svc.name }} on {{ host.hostname }}?">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <input type="hidden" name="service_name" value="{{ svc.name }}" />
                 <span class="mono" style="font-size:12.5px;">{{ svc.name }}</span>
@@ -701,7 +701,7 @@
     </div>
     <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
   </div>
-  <form method="post" action="/hosts/{{ host.id }}/exec" class="card-body">
+  <form method="post" action="/hosts/{{ host.id }}/exec" data-host-action="1" class="card-body">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <div class="field">
       <label class="field-label">Quick Snippets</label>
@@ -753,12 +753,157 @@
         <a id="hrm-transcript" href="#" class="btn btn-sm">Download Transcript</a>
         <a id="hrm-full-link" href="#" class="btn btn-ghost btn-sm">Open Full Run Console &#8599;</a>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('host-run-modal').close()">Close</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="hrm-refresh-btn" type="button" class="btn btn-sm" style="display:none;" onclick="window.location.reload()">Refresh Host Data</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('host-run-modal').close()">Close</button>
+      </div>
     </div>
   </div>
 </dialog>
 
 <script>
+let _luxRunES = null;
+let _luxModalNeedsReload = false;
+
+function _luxCloseRunStream() {
+  if (_luxRunES) {
+    try { _luxRunES.close(); } catch (_) {}
+    _luxRunES = null;
+  }
+}
+
+function _luxEnsureRunModalBound(dlg) {
+  if (!dlg || dlg.dataset.modalBound) return;
+  dlg.dataset.modalBound = "1";
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.addEventListener("close", () => {
+    _luxCloseRunStream();
+    if (_luxModalNeedsReload) {
+      _luxModalNeedsReload = false;
+      window.location.reload();
+    }
+  });
+}
+
+function _luxAttachRunStream(runId, resultId) {
+  _luxCloseRunStream();
+  const statusEl = document.getElementById("hrm-status");
+  const termEl = document.getElementById("hrm-term");
+  const refreshBtn = document.getElementById("hrm-refresh-btn");
+  let firstChunk = !termEl.textContent || termEl.textContent.indexOf("Starting ") === 0 || termEl.textContent.indexOf("Waiting for output") === 0;
+
+  const es = new EventSource("/runs/" + encodeURIComponent(runId) + "/stream");
+  _luxRunES = es;
+
+  es.addEventListener("log", (ev) => {
+    const d = JSON.parse(ev.data);
+    if (resultId && d.result_id && d.result_id !== resultId) return;
+    if (firstChunk) {
+      termEl.textContent = "";
+      firstChunk = false;
+    }
+    if (d.stream === "stderr") {
+      const span = document.createElement("span");
+      span.className = "err";
+      span.textContent = d.line;
+      termEl.appendChild(span);
+    } else {
+      termEl.appendChild(document.createTextNode(d.line));
+    }
+    termEl.scrollTop = termEl.scrollHeight;
+  });
+
+  es.addEventListener("host_started", (ev) => {
+    const d = JSON.parse(ev.data);
+    if (resultId && d.result_id && d.result_id !== resultId) return;
+    statusEl.textContent = "running";
+    statusEl.className = "badge badge-warn";
+  });
+
+  es.addEventListener("host_finished", (ev) => {
+    const d = JSON.parse(ev.data);
+    if (resultId && d.result_id && d.result_id !== resultId) return;
+    const hasCode = d.exit_code !== undefined && d.exit_code !== null;
+    statusEl.textContent = d.status + (hasCode ? " (exit " + d.exit_code + ")" : "");
+    const cls = d.status === "succeeded" ? "badge-ok" : (d.status === "skipped" ? "badge-muted" : "badge-danger");
+    statusEl.className = "badge " + cls;
+    if (firstChunk) {
+      termEl.textContent = "(Completed with no console output.)";
+      firstChunk = false;
+    }
+  });
+
+  es.addEventListener("run_finished", (ev) => {
+    const d = JSON.parse(ev.data);
+    if (statusEl.textContent === "running" || statusEl.textContent === "queued") {
+      statusEl.textContent = d.status;
+      statusEl.className = "badge " + (d.status === "succeeded" ? "badge-ok" : (d.status === "failed" ? "badge-danger" : "badge-warn"));
+    }
+    _luxModalNeedsReload = true;
+    if (refreshBtn) refreshBtn.style.display = "inline-flex";
+    _luxCloseRunStream();
+  });
+}
+
+window.luxHandleHostActionSubmit = async function (e, form) {
+  e.preventDefault();
+  const cmdDlg = document.getElementById("host-cmd-modal");
+  if (cmdDlg && cmdDlg.open) cmdDlg.close();
+  document.querySelectorAll("details.action-menu[open]").forEach((m) => m.removeAttribute("open"));
+
+  const dlg = document.getElementById("host-run-modal");
+  const titleEl = document.getElementById("hrm-title");
+  const statusEl = document.getElementById("hrm-status");
+  const metaEl = document.getElementById("hrm-meta");
+  const termEl = document.getElementById("hrm-term");
+  const fullLink = document.getElementById("hrm-full-link");
+  const txLink = document.getElementById("hrm-transcript");
+  const refreshBtn = document.getElementById("hrm-refresh-btn");
+  if (!dlg) { form.submit(); return; }
+
+  _luxCloseRunStream();
+  _luxModalNeedsReload = false;
+  _luxEnsureRunModalBound(dlg);
+  if (refreshBtn) refreshBtn.style.display = "none";
+  titleEl.textContent = "Launching Action...";
+  statusEl.textContent = "starting";
+  statusEl.className = "badge badge-warn";
+  metaEl.textContent = "{{ host.hostname }} · Live output";
+  termEl.textContent = "Starting job on {{ host.hostname }}...";
+  fullLink.href = "#";
+  txLink.href = "#";
+  if (!dlg.open) dlg.showModal();
+
+  try {
+    const resp = await fetch(form.action, {
+      method: "POST",
+      body: new FormData(form),
+      headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" },
+    });
+    const d = await resp.json();
+    if (!resp.ok || !d.ok) {
+      titleEl.textContent = "Action Failed";
+      statusEl.textContent = "error";
+      statusEl.className = "badge badge-danger";
+      termEl.textContent = (d && d.error) ? d.error : ("Request failed (HTTP " + resp.status + ")");
+      return;
+    }
+    titleEl.textContent = d.job_name || "Host Action";
+    statusEl.textContent = "queued";
+    statusEl.className = "badge badge-warn";
+    metaEl.textContent = "Run " + d.run_id.slice(0, 8) + " · {{ host.hostname }} · Live stream (host data refreshes on close)";
+    fullLink.href = "/runs/" + d.run_id;
+    txLink.href = "/runs/" + d.run_id + "/transcript.txt";
+    termEl.textContent = "Waiting for output...\n";
+    _luxAttachRunStream(d.run_id, d.result_id || "");
+  } catch (err) {
+    titleEl.textContent = "Action Error";
+    statusEl.textContent = "error";
+    statusEl.className = "badge badge-danger";
+    termEl.textContent = String(err);
+  }
+};
+
 async function luxOpenHostRunModal(hostId, resultId) {
   const dlg = document.getElementById("host-run-modal");
   const titleEl = document.getElementById("hrm-title");
@@ -767,18 +912,20 @@ async function luxOpenHostRunModal(hostId, resultId) {
   const termEl = document.getElementById("hrm-term");
   const fullLink = document.getElementById("hrm-full-link");
   const txLink = document.getElementById("hrm-transcript");
+  const refreshBtn = document.getElementById("hrm-refresh-btn");
   if (!dlg) return;
+
+  _luxCloseRunStream();
+  _luxModalNeedsReload = false;
+  _luxEnsureRunModalBound(dlg);
+  if (refreshBtn) refreshBtn.style.display = "none";
 
   titleEl.textContent = "Loading run...";
   statusEl.textContent = "...";
   statusEl.className = "badge badge-muted";
   metaEl.textContent = "";
   termEl.textContent = "Loading run output...";
-  if (!dlg.dataset.backdropBound) {
-    dlg.dataset.backdropBound = "1";
-    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
-  }
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
 
   try {
     const resp = await fetch("/hosts/" + encodeURIComponent(hostId) + "/runs/" + encodeURIComponent(resultId));
@@ -816,10 +963,13 @@ async function luxOpenHostRunModal(hostId, resultId) {
       termEl.appendChild(errSpan);
     }
     if (!d.stdout_log && !d.stderr_log) {
-      termEl.textContent = "(No console output recorded for this run.)";
+      termEl.textContent = (d.status === "running" || d.status === "pending") ? "Waiting for output...\n" : "(No console output recorded for this run.)";
     }
     fullLink.href = "/runs/" + d.run_id;
     txLink.href = "/runs/" + d.run_id + "/transcript.txt";
+    if (d.status === "running" || d.status === "pending") {
+      _luxAttachRunStream(d.run_id, resultId);
+    }
   } catch (err) {
     titleEl.textContent = "Error loading run";
     statusEl.textContent = "error";
