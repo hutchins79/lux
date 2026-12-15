@@ -446,7 +446,9 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 	})
 	shipper.Close()
 	c.postComplete(resultID, exitCode, rebooted)
-	_ = c.PushCheckin(ctx, true)
+	if jobType != "offboard" && jobType != "reboot" && !rebooted {
+		_ = c.PushCheckin(ctx, true)
+	}
 }
 
 func (c *Client) handlePatchChain(ctx context.Context, resultID string, job map[string]any) {
@@ -685,6 +687,30 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 }
 
 // RunLoop maintains scheduled push check-ins and an outbound HTTPS SSE pull stream.
+func (c *Client) pollNextJob(ctx context.Context) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.cfg.ServerURL+"/api/v1/agent/jobs/next", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", c.authHeader())
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return
+	}
+	var payload struct {
+		Job map[string]any `json:"job"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&payload) == nil && payload.Job != nil {
+		c.wg.Add(1)
+		go c.handleJob(ctx, payload.Job)
+	}
+}
+
 func (c *Client) RunLoop(parentCtx context.Context) {
 	pruneStaleBackups()
 
@@ -740,6 +766,7 @@ func (c *Client) RunLoop(parentCtx context.Context) {
 				drainAndClose(resp)
 			}
 			log.Printf("SSE stream disconnected (status=%d err=%v, retrying in %v)", status, err, backoff)
+			c.pollNextJob(ctx)
 			if !sleepWithContext(ctx, backoff) {
 				break
 			}

@@ -466,7 +466,7 @@
 </dialog>
 
 <!-- Quick Edit Host Modal -->
-<dialog id="edit-host-modal" class="modal" style="max-width:640px;">
+<dialog id="edit-host-modal" class="modal modal-md">
   <div class="card-header">
     <h3 class="card-title" id="eh-title">Edit Host</h3>
     <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
@@ -544,7 +544,7 @@
 </dialog>
 
 <!-- Customize Columns Modal -->
-<dialog id="columns-modal" class="modal" style="max-width:680px;width:94vw;">
+<dialog id="columns-modal" class="modal modal-lg">
   <div class="card-header">
     <div>
       <h3 class="card-title">Customize Asset Inventory Columns</h3>
@@ -566,7 +566,7 @@
     </div>
 
     <div class="field" style="margin-bottom:10px;">
-      <input type="text" id="col-filter-input" placeholder="Search available fields..." oninput="luxFilterColumnPicker(this.value)" />
+      <input type="text" id="col-filter-input" placeholder="Search available fields..." onkeydown="if(event.key==='Enter')event.preventDefault();" oninput="luxFilterColumnPicker(this.value)" />
     </div>
 
     <div class="field">
@@ -608,7 +608,8 @@ const _LUX_COL_LABELS = {
   {% for col in asset_columns_catalog %}"{{ col.key }}": {{ col.label | tojson }}{% if not loop.last %},{% endif %}{% endfor %}
 };
 const _LUX_DEFAULT_COLS = {{ default_asset_columns | tojson }};
-let _luxSelectedCols = {{ active_columns | map(attribute='key') | list | tojson }};
+const _LUX_SAVED_COLS = {{ active_columns | map(attribute='key') | list | tojson }};
+let _luxSelectedCols = _LUX_SAVED_COLS.slice();
 let _luxDragKey = null;
 
 function _luxRenderColumnModal() {
@@ -705,6 +706,7 @@ function _luxRenderColumnModal() {
 function luxOpenColumnsModal() {
   const dlg = document.getElementById("columns-modal");
   if (!dlg) return;
+  _luxSelectedCols = _LUX_SAVED_COLS.slice();
   const nextEl = document.getElementById("col-next-url");
   if (nextEl) nextEl.value = window.location.pathname + window.location.search;
   const filterEl = document.getElementById("col-filter-input");

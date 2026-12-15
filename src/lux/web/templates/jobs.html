@@ -295,8 +295,11 @@
                 <div class="field"><label class="field-label">Name</label><input type="text" name="name" value="{{ c.name }}" required /></div>
                 <div class="field"><label class="field-label">Probe Slug</label><input type="text" name="probe_slug" value="{{ c.probe_slug }}" /></div>
               </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <label class="check-label"><input type="checkbox" name="stop_services" value="1" {% if (c.pre_hooks or {}).get('stop_services', True) %}checked{% endif %} /> Stop/Restart QBD services</label>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;gap:12px;flex-wrap:wrap;">
+                  <label class="check-label"><input type="checkbox" name="stop_services" value="1" {% if (c.pre_hooks or {}).get('stop_services', True) %}checked{% endif %} /> Stop/Restart QBD services</label>
+                  <label class="check-label"><input type="checkbox" name="check_active_users" value="1" {% if (c.pre_hooks or {}).get('check_active_users', True) %}checked{% endif %} /> Abort if active QBD users</label>
+                </div>
                 <button type="submit" class="btn btn-sm btn-primary">Save Chain</button>
               </div>
             </form>
@@ -330,7 +333,10 @@
           <div class="field"><label class="field-label">Version Probe Slug</label><input type="text" name="probe_slug" value="qbd" /></div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <label class="check-label"><input type="checkbox" name="stop_services" value="1" checked /> Stop/Restart QBD services</label>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;">
+            <label class="check-label"><input type="checkbox" name="stop_services" value="1" checked /> Stop/Restart QBD services</label>
+            <label class="check-label"><input type="checkbox" name="check_active_users" value="1" checked /> Abort if active QBD users</label>
+          </div>
           <button type="submit" class="btn btn-primary btn-sm">Create Chain</button>
         </div>
       </form>
@@ -381,7 +387,7 @@
 </section>
 
 <!-- Create Job Template Modal -->
-<dialog id="new-tpl-modal" class="modal" style="max-width:640px;">
+<dialog id="new-tpl-modal" class="modal modal-md">
   <div class="card-header">
     <h3 class="card-title">Create Job Template</h3>
     <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
@@ -439,7 +445,7 @@
 </dialog>
 
 <!-- Dry-Run Preview Modal -->
-<dialog id="preview-modal" class="modal" style="max-width:720px;">
+<dialog id="preview-modal" class="modal modal-lg">
   <div class="card-header">
     <h3 class="card-title" id="preview-title">Pre-Flight Dry-Run Preview</h3>
     <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
@@ -448,7 +454,7 @@
 </dialog>
 
 <!-- Edit Job Template Modal -->
-<dialog id="edit-tpl-modal" class="modal" style="max-width:640px;">
+<dialog id="edit-tpl-modal" class="modal modal-md">
   <div class="card-header">
     <h3 class="card-title">Edit Job Template</h3>
     <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>

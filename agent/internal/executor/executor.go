@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 type LogCallback func(stream string, line string)
@@ -43,6 +44,7 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 		cmd = exec.CommandContext(ctx, "/bin/sh", "-c", script)
 	}
 
+	cmd.WaitDelay = 5 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cb("stderr", fmt.Sprintf("stdout pipe error: %v\n", err))
@@ -73,7 +75,7 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 				cb(name, line)
 			}
 			if readErr != nil {
-				if !errors.Is(readErr, io.EOF) {
+				if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, os.ErrClosed) {
 					cb("stderr", fmt.Sprintf("stream read error (%s): %v\n", name, readErr))
 				}
 				return
@@ -83,8 +85,28 @@ func RunScript(ctx context.Context, shell, script string, cb LogCallback) (int, 
 
 	go pump(stdout, "stdout")
 	go pump(stderr, "stderr")
-	<-done
-	<-done
+
+	// Wait for pipes to drain, bounding wait after ctx cancellation so orphaned grandchild FDs cannot hang shutdown.
+	drained := 0
+	for drained < 2 {
+		select {
+		case <-done:
+			drained++
+		case <-ctx.Done():
+			_ = stdout.Close()
+			_ = stderr.Close()
+			drainTimer := time.NewTimer(3 * time.Second)
+			for drained < 2 {
+				select {
+				case <-done:
+					drained++
+				case <-drainTimer.C:
+					drained = 2
+				}
+			}
+			drainTimer.Stop()
+		}
+	}
 
 	if err := cmd.Wait(); err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {

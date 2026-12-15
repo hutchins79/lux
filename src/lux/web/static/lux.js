@@ -109,9 +109,13 @@
     const text = (el.textContent || el.value || "").trim();
     const dlg = btn && btn.closest ? btn.closest("dialog") : null;
     const showFeedback = (label) => {
-      const orig = btn.textContent;
+      if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent;
+      if (btn.dataset.copyTimer) clearTimeout(Number(btn.dataset.copyTimer));
       btn.textContent = label;
-      setTimeout(() => { btn.textContent = orig; }, 1600);
+      btn.dataset.copyTimer = String(setTimeout(() => {
+        btn.textContent = btn.dataset.origLabel || "Copy";
+        delete btn.dataset.copyTimer;
+      }, 1600));
     };
 
     if (navigator.clipboard && window.isSecureContext) {

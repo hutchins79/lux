@@ -501,6 +501,11 @@
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                     <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
                   </form>
+                  {% else %}
+                  <form method="post" action="/agents/enrollments/{{ e.id }}/delete" style="display:inline;" data-confirm="Permanently remove revoked enrollment token {{ e.label }}?">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <button type="submit" class="btn btn-ghost btn-sm">Remove</button>
+                  </form>
                   {% endif %}
                 </td>
               </tr>
@@ -538,7 +543,7 @@
     </div>
 
     <!-- Reveal Compiled Agent Commands Modal -->
-    <dialog id="agent-cmd-modal" class="modal" style="max-width:720px;width:94vw;">
+    <dialog id="agent-cmd-modal" class="modal modal-lg">
       <div class="card-header">
         <div>
           <h3 class="card-title" id="acm-title">Compiled Agent Install Commands</h3>
@@ -1018,7 +1023,7 @@
       document.getElementById("alert-pushover-token").placeholder = hasSec ? keepPh : "";
       document.getElementById("alert-qh-start").value = (data && data.quiet_hours_start) || "";
       document.getElementById("alert-qh-end").value = (data && data.quiet_hours_end) || "";
-      document.getElementById("alert-qh-tz").value = (data && data.quiet_hours_tz) || "{{ default_tz }}";
+      document.getElementById("alert-qh-tz").value = (data && data.quiet_hours_tz) || {{ default_tz | tojson }};
       const evs = (data && data.events) ? data.events : ["job_failed", "host_key_changed", "approval_pending"];
       document.querySelectorAll(".alert-ev-cb").forEach((cb) => { cb.checked = evs.includes(cb.value); });
       title.textContent = data ? ("Edit Alert: " + data.name) : "Add Alert Channel";

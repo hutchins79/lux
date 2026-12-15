@@ -836,6 +836,9 @@ dialog.modal {
   overflow-y: auto;
   box-shadow: var(--shadow-lg);
 }
+dialog.modal.modal-md { width: min(640px, 94vw); }
+dialog.modal.modal-lg { width: min(720px, 94vw); }
+dialog.modal.modal-xl { width: min(780px, 94vw); }
 dialog.modal::backdrop { background: rgba(0, 0, 0, 0.56); backdrop-filter: blur(4px); }
 
 /* ---- Presets & Login ---- */
@@ -1014,7 +1017,11 @@ details.cred-accordion[open] .cred-chevron { transform: rotate(90deg); }
 :root[data-viewport="mobile"] .topbar {
   padding: 6px 12px;
   min-height: 52px;
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
+:root[data-viewport="mobile"] .topbar-left { min-width: 140px; flex: 1 1 auto; }
+:root[data-viewport="mobile"] .topbar-actions { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
 :root[data-viewport="mobile"] .topbar-title { font-size: 14.5px; }
 :root[data-viewport="mobile"] .palette-label,
 :root[data-viewport="mobile"] .kbd-chip { display: none; }

@@ -68,10 +68,18 @@ def _build_reboot_script(os_family: str, *, use_sudo: bool = True) -> str:
     sudo = "sudo -n " if use_sudo else ""
     return (
         "set -eu\n"
+        'export PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"\n'
         f'SUDO="{sudo}"\n'
         'if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi\n'
+        'if [ -n "$SUDO" ]; then sudo -n true || { echo "[lux] ERROR: passwordless sudo required to reboot." >&2; exit 1; }; fi\n'
+        'REBOOT_BIN=$(command -v reboot || true)\n'
+        'if [ -z "$REBOOT_BIN" ]; then echo "[lux] ERROR: reboot command not found." >&2; exit 1; fi\n'
         'echo "[lux] Initiating controlled Linux restart in 5 seconds..."\n'
-        'nohup sh -c "sleep 5; ${SUDO}reboot" >/dev/null 2>&1 &\n'
+        'if [ -n "$SUDO" ]; then\n'
+        '  nohup sh -c \'sleep 5; sudo -n "$1"\' _ "$REBOOT_BIN" </dev/null >/dev/null 2>&1 &\n'
+        'else\n'
+        '  nohup sh -c \'sleep 5; "$1"\' _ "$REBOOT_BIN" </dev/null >/dev/null 2>&1 &\n'
+        'fi\n'
         'echo "LUX_REBOOT_INITIATED=true"\n'
     )
 
@@ -113,6 +121,36 @@ class JobOrchestrator:
         self._subscribers.setdefault(run_id, []).append(q)
         try:
             yield f"event: ready\ndata: {json.dumps({'run_id': run_id})}\n\n"
+            # Catch-up check: if the run already finished (or paused at canary) before SSE connected,
+            # replay stored logs and terminal events immediately instead of hanging on keepalives.
+            async with self._session_factory() as session:
+                run = (
+                    await session.execute(
+                        select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id)
+                    )
+                ).scalar_one_or_none()
+                if run and run.status in ("succeeded", "failed", "partial", "cancelled"):
+                    for r in run.results:
+                        if r.stdout_log:
+                            ev = {"type": "log", "result_id": r.id, "stream": "stdout", "line": r.stdout_log}
+                            yield f"event: log\ndata: {json.dumps(ev)}\n\n"
+                        if r.stderr_log:
+                            ev = {"type": "log", "result_id": r.id, "stream": "stderr", "line": r.stderr_log}
+                            yield f"event: log\ndata: {json.dumps(ev)}\n\n"
+                        hf = {
+                            "type": "host_finished",
+                            "result_id": r.id,
+                            "hostname": r.hostname,
+                            "status": r.status,
+                            "exit_code": r.exit_code,
+                        }
+                        yield f"event: host_finished\ndata: {json.dumps(hf)}\n\n"
+                    rf = {"type": "run_finished", "status": run.status}
+                    yield f"event: run_finished\ndata: {json.dumps(rf)}\n\n"
+                    return
+                if run and run.status == "paused_canary":
+                    cp = {"type": "canary_paused", "message": "Canary succeeded. Approve to continue."}
+                    yield f"event: canary_paused\ndata: {json.dumps(cp)}\n\n"
             while True:
                 try:
                     ev = await asyncio.wait_for(q.get(), timeout=20.0)
@@ -526,12 +564,13 @@ class JobOrchestrator:
                 if not host or not res:
                     return False
 
+                host_name = host.hostname
                 res.status = "running"
                 res.started_at = datetime.now(UTC)
                 await session.commit()
                 await self.publish_event(
                     run_id,
-                    {"type": "host_started", "result_id": result_id, "hostname": host.hostname},
+                    {"type": "host_started", "result_id": result_id, "hostname": host_name},
                 )
 
                 stdout_buf: list[str] = []
@@ -599,17 +638,20 @@ class JobOrchestrator:
                         res.stderr_log = "".join(stderr_buf)
 
                     res.status = "succeeded" if exit_code == 0 else "failed"
-                    if (
-                        exit_code == 0
-                        and job_type == "offboard"
-                        and bool(config.get("delete_host_on_success", False))
-                    ):
-                        removed_name = host.hostname
-                        host.agent_token_hash = None
-                        await _append_out(f"\n[lux] Removed host '{removed_name}' from Lux inventory.\n")
-                        res.stdout_log = "".join(stdout_buf)
-                        res.host_id = None
-                        await session.delete(host)
+                    if exit_code == 0 and job_type == "offboard":
+                        if bool(config.get("revoke_agent_on_success", False)) or bool(
+                            config.get("delete_host_on_success", False)
+                        ):
+                            host.agent_token_hash = None
+                            host.agent_online = False
+                            if host.transport_mode != "ssh":
+                                host.transport_mode = "ssh"
+                            await self._agent_gateway.disconnect(host_id)
+                        if bool(config.get("delete_host_on_success", False)):
+                            await _append_out(f"\n[lux] Removed host '{host_name}' from Lux inventory.\n")
+                            res.stdout_log = "".join(stdout_buf)
+                            res.host_id = None
+                            await session.delete(host)
 
                     res.finished_at = datetime.now(UTC)
                     await session.commit()
@@ -618,7 +660,7 @@ class JobOrchestrator:
                         {
                             "type": "host_finished",
                             "result_id": result_id,
-                            "hostname": host.hostname,
+                            "hostname": host_name,
                             "status": res.status,
                             "exit_code": exit_code,
                         },
@@ -641,12 +683,12 @@ class JobOrchestrator:
                         self._vault,
                         branding,
                         event="host_key_changed",
-                        title=f"SSH Host Key Mismatch: {host.hostname}",
+                        title=f"SSH Host Key Mismatch: {host_name}",
                         body=str(exc),
                     )
                     await self.publish_event(
                         run_id,
-                        {"type": "host_finished", "result_id": result_id, "hostname": host.hostname, "status": "failed"},
+                        {"type": "host_finished", "result_id": result_id, "hostname": host_name, "status": "failed", "exit_code": 255},
                     )
                     return False
                 except Exception as exc:
@@ -664,8 +706,9 @@ class JobOrchestrator:
                         {
                             "type": "host_finished",
                             "result_id": result_id,
-                            "hostname": host.hostname,
+                            "hostname": host_name,
                             "status": "failed",
+                            "exit_code": 1,
                             "error": str(exc),
                         },
                     )
@@ -1350,30 +1393,31 @@ class JobOrchestrator:
         log_out,
     ) -> None:
         """Execute user-defined CustomProbe scripts matching the host's OS family and upsert HostFacts."""
+        host_id = host.id
+        host_os = host.os_family
         probes = (
             await session.execute(
                 select(CustomProbe).where(
                     CustomProbe.is_enabled.is_(True),
-                    CustomProbe.os_family.in_(("any", host.os_family)),
+                    CustomProbe.os_family.in_(("any", host_os)),
                 )
             )
         ).scalars().all()
+        probe_specs = [(p.slug, p.name, p.script) for p in probes if p.script.strip()]
         now = datetime.now(UTC)
-        for probe in probes:
-            if not probe.script.strip():
-                continue
+        for p_slug, p_name, p_script in probe_specs:
             try:
-                cmd = encode_powershell_command(probe.script) if host.os_family == "windows" else probe.script
+                cmd = encode_powershell_command(p_script) if host_os == "windows" else p_script
                 res = await self._ssh.run_command(
                     host, cred, cmd, timeout=45, jump_host=jump_host, jump_cred=jump_cred
                 )
-                badge = f"{probe.name}: exit {res.exit_code}"
+                badge = f"{p_name}: exit {res.exit_code}"
                 status = "ok" if res.exit_code == 0 else "error"
                 data: dict[str, Any] = {"exit_code": res.exit_code, "raw": res.stdout.strip()[:2000]}
                 try:
                     parsed = parse_collector_json(res.stdout)
                     if isinstance(parsed, dict):
-                        badge = str(parsed.get("summary_badge") or parsed.get("badge") or probe.name)[:128]
+                        badge = str(parsed.get("summary_badge") or parsed.get("badge") or p_name)[:128]
                         status = str(parsed.get("status") or ("ok" if res.exit_code == 0 else "warning"))[:32]
                         data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
                 except Exception:
@@ -1381,32 +1425,32 @@ class JobOrchestrator:
                     if first_line and res.exit_code == 0:
                         badge = first_line[:128]
 
-                existing = (
-                    await session.execute(
-                        select(HostFact).where(HostFact.host_id == host.id, HostFact.probe_slug == probe.slug)
-                    )
-                ).scalar_one_or_none()
-                if existing:
-                    existing.summary_badge = badge
-                    existing.status = status
-                    existing.data = data
-                    existing.updated_at = now
-                else:
-                    session.add(
-                        HostFact(
-                            host_id=host.id,
-                            probe_slug=probe.slug,
-                            summary_badge=badge,
-                            status=status,
-                            data=data,
-                            updated_at=now,
+                async with self._session_factory() as p_session:
+                    existing = (
+                        await p_session.execute(
+                            select(HostFact).where(HostFact.host_id == host_id, HostFact.probe_slug == p_slug)
                         )
-                    )
-                await session.commit()
-                await log_out(f"[probe:{probe.slug}] {badge} ({status})\n")
+                    ).scalar_one_or_none()
+                    if existing:
+                        existing.summary_badge = badge
+                        existing.status = status
+                        existing.data = data
+                        existing.updated_at = now
+                    else:
+                        p_session.add(
+                            HostFact(
+                                host_id=host_id,
+                                probe_slug=p_slug,
+                                summary_badge=badge,
+                                status=status,
+                                data=data,
+                                updated_at=now,
+                            )
+                        )
+                    await p_session.commit()
+                await log_out(f"[probe:{p_slug}] {badge} ({status})\n")
             except Exception as exc:
-                await session.rollback()
-                await log_out(f"[probe:{probe.slug}] warning: {exc}\n")
+                await log_out(f"[probe:{p_slug}] warning: {exc}\n")
 
     async def _finalize_run(self, run_id: str) -> None:
         async with self._session_factory() as session:

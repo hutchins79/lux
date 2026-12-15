@@ -447,7 +447,7 @@ else
   export PATH
 
   jesc() {
-    printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,""); if(NR>1) printf "\\n"; printf "%s",$0}'
+    printf '%s' "$1" | awk 'BEGIN{ORS=""} {gsub(/\\/,"&&"); gsub(/"/,"\\\""); gsub(/\t/,"\\t"); gsub(/\r/,""); if(NR>1) printf "\\n"; printf "%s",$0}'
   }
 
   HOST=$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'linux')
@@ -492,7 +492,7 @@ else
   BIOS=$(cat /sys/class/dmi/id/bios_version 2>/dev/null | head -n 1 | tr -d '\r')
 
   MAC_ADDR=$(ip -o link show 2>/dev/null | awk '!/LOOPBACK/ && /link\/ether/{for(i=1;i<=NF;i++) if($i=="link/ether"){print toupper($(i+1)); exit}}')
-  IP_JSON=$(ip -o -4 addr show scope global 2>/dev/null | awk 'BEGIN{printf "["} {split($4,a,"/"); if(n++) printf ","; gsub(/\\/,"\\\\",a[1]); gsub(/"/,"\\\"",a[1]); printf "\"%s\"", a[1]} END{printf "]"}')
+  IP_JSON=$(ip -o -4 addr show scope global 2>/dev/null | awk 'BEGIN{printf "["} {split($4,a,"/"); if(n++) printf ","; gsub(/\\/,"&&",a[1]); gsub(/"/,"\\\"",a[1]); printf "\"%s\"", a[1]} END{printf "]"}')
   [ -n "$IP_JSON" ] || IP_JSON="[]"
 
   LAST_USER=$(who 2>/dev/null | awk 'NR==1{print $1}')
@@ -506,8 +506,8 @@ else
       pct=$6; sub(/%$/,"",pct)
       if (pct ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $5 ~ /^[0-9]+$/) {
         mnt=$7; lbl=$2
-        gsub(/\\/,"\\\\",mnt); gsub(/"/,"\\\"",mnt)
-        gsub(/\\/,"\\\\",lbl); gsub(/"/,"\\\"",lbl)
+        gsub(/\\/,"&&",mnt); gsub(/"/,"\\\"",mnt)
+        gsub(/\\/,"&&",lbl); gsub(/"/,"\\\"",lbl)
         if(n++) printf ","
         printf "{\"mount\":\"%s\",\"label\":\"%s\",\"total_gb\":%s,\"free_gb\":%s,\"used_pct\":%s}", mnt, lbl, $3, $5, pct
       }
@@ -530,8 +530,8 @@ else
       /\// {
         split($0,a,"/"); id=a[1]; title=$0
         gsub(/^[ \t]+|[ \t]+$/,"",id); gsub(/^[ \t]+|[ \t]+$/,"",title)
-        gsub(/\\/,"\\\\",id); gsub(/"/,"\\\"",id)
-        gsub(/\\/,"\\\\",title); gsub(/"/,"\\\"",title)
+        gsub(/\\/,"&&",id); gsub(/"/,"\\\"",id)
+        gsub(/\\/,"&&",title); gsub(/"/,"\\\"",title)
         if(n++) printf ","
         printf "{\"id\":\"%s\",\"title\":\"%s\",\"severity\":\"Normal\",\"reboot_required\":false}", id, title
       }
@@ -541,8 +541,8 @@ else
       BEGIN{printf "["}
       NF>=2 && $1 ~ /\./ && $0 !~ /^Last metadata/ {
         id=$1; title=$1 " " $2
-        gsub(/\\/,"\\\\",id); gsub(/"/,"\\\"",id)
-        gsub(/\\/,"\\\\",title); gsub(/"/,"\\\"",title)
+        gsub(/\\/,"&&",id); gsub(/"/,"\\\"",id)
+        gsub(/\\/,"&&",title); gsub(/"/,"\\\"",title)
         if(n++) printf ","
         printf "{\"id\":\"%s\",\"title\":\"%s\",\"severity\":\"Normal\",\"reboot_required\":false}", id, title
       }
@@ -552,8 +552,8 @@ else
       BEGIN{printf "["}
       NF>=1 {
         id=$1; title=$0
-        gsub(/\\/,"\\\\",id); gsub(/"/,"\\\"",id)
-        gsub(/\\/,"\\\\",title); gsub(/"/,"\\\"",title)
+        gsub(/\\/,"&&",id); gsub(/"/,"\\\"",id)
+        gsub(/\\/,"&&",title); gsub(/"/,"\\\"",title)
         if(n++) printf ","
         printf "{\"id\":\"%s\",\"title\":\"%s\",\"severity\":\"Normal\",\"reboot_required\":false}", id, title
       }
@@ -567,9 +567,9 @@ else
       BEGIN{printf "["}
       NF>=2 && $1!="" {
         nm=$1; vr=$2; pb=(NF>=3?$3:"")
-        gsub(/\\/,"\\\\",nm); gsub(/"/,"\\\"",nm); gsub(/\r/,"",nm)
-        gsub(/\\/,"\\\\",vr); gsub(/"/,"\\\"",vr); gsub(/\r/,"",vr)
-        gsub(/\\/,"\\\\",pb); gsub(/"/,"\\\"",pb); gsub(/\r/,"",pb)
+        gsub(/\\/,"&&",nm); gsub(/"/,"\\\"",nm); gsub(/\r/,"",nm)
+        gsub(/\\/,"&&",vr); gsub(/"/,"\\\"",vr); gsub(/\r/,"",vr)
+        gsub(/\\/,"&&",pb); gsub(/"/,"\\\"",pb); gsub(/\r/,"",pb)
         if(n++) printf ","
         printf "{\"name\":\"%s\",\"version\":\"%s\",\"publisher\":\"%s\",\"install_date\":\"\"}", nm, vr, pb
       }
@@ -579,9 +579,9 @@ else
       BEGIN{printf "["}
       NF>=2 && $1!="" {
         nm=$1; vr=$2; pb=(NF>=3?$3:"")
-        gsub(/\\/,"\\\\",nm); gsub(/"/,"\\\"",nm); gsub(/\r/,"",nm)
-        gsub(/\\/,"\\\\",vr); gsub(/"/,"\\\"",vr); gsub(/\r/,"",vr)
-        gsub(/\\/,"\\\\",pb); gsub(/"/,"\\\"",pb); gsub(/\r/,"",pb)
+        gsub(/\\/,"&&",nm); gsub(/"/,"\\\"",nm); gsub(/\r/,"",nm)
+        gsub(/\\/,"&&",vr); gsub(/"/,"\\\"",vr); gsub(/\r/,"",vr)
+        gsub(/\\/,"&&",pb); gsub(/"/,"\\\"",pb); gsub(/\r/,"",pb)
         if(n++) printf ","
         printf "{\"name\":\"%s\",\"version\":\"%s\",\"publisher\":\"%s\",\"install_date\":\"\"}", nm, vr, pb
       }
@@ -667,9 +667,9 @@ else
     else
       DOCKGE_DIR=0
       if [ -d /opt/dockge ] || [ -d /docker/dockge ]; then DOCKGE_DIR=1; fi
-      _dfact=$(printf '%s\n' "$DPS" | awk -F'\t' -v dver="$(jesc "$DVER")" -v ddir="$DOCKGE_DIR" '
-        function esc(s){gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); gsub(/\r/,"",s); gsub(/\t/,"\\t",s); return s}
-        BEGIN{run=0; stop=0; dockge=ddir+0; cjson=""; ccnt=0; scnt=0}
+      _dfact=$(DVER_ENV="$DVER" printf '%s\n' "$DPS" | DVER_ENV="$DVER" awk -F'\t' -v ddir="$DOCKGE_DIR" '
+        function esc(s){gsub(/\\/,"&&",s); gsub(/"/,"\\\"",s); gsub(/\r/,"",s); gsub(/\t/,"\\t",s); return s}
+        BEGIN{run=0; stop=0; dockge=ddir+0; cjson=""; ccnt=0; scnt=0; dver=esc(ENVIRON["DVER_ENV"])}
         $1!="" {
           nm=$1; img=$2; st=tolower($3); stat=$4; stk=$5
           isup=(st=="running" || tolower(stat) ~ /^up/)
@@ -730,9 +730,9 @@ else
       _pfact=$({
         [ "$QM_RC" -eq 0 ] && printf '%s\n' "$QM_OUT" | tail -n +2 | awk 'NF>=3 && $1~/^[0-9]+$/{print "qemu\t"$1"\t"$2"\t"tolower($3)"\t"(NF>3?$4:0)"\t"(NF>4?$5:"")}'
         [ "$PCT_RC" -eq 0 ] && printf '%s\n' "$PCT_OUT" | tail -n +2 | awk 'NF>=3 && $1~/^[0-9]+$/{print "lxc\t"$1"\t"$NF"\t"tolower($2)"\t0\t"}'
-      } | awk -F'\t' -v pver="$(jesc "$PVER")" '
-        function esc(s){gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); return s}
-        BEGIN{vu=0;vt=0;lu=0;lt=0;gjson="";gc=0}
+      } | PVER_ENV="$PVER" awk -F'\t' '
+        function esc(s){gsub(/\\/,"&&",s); gsub(/"/,"\\\"",s); return s}
+        BEGIN{vu=0;vt=0;lu=0;lt=0;gjson="";gc=0;pver=esc(ENVIRON["PVER_ENV"])}
         NF>=4 {
           tp=$1; id=$2; nm=$3; st=$4; mem=($5~/^[0-9]+$/?$5:0); dsk=$6
           if(tp=="qemu"){vt++; if(st=="running") vu++} else {lt++; if(st=="running") lu++}
@@ -760,7 +760,7 @@ else
     fi
     if [ "$ZP_RC" -eq 0 ] && [ -n "$ZP_OUT" ]; then
       _zfact=$(printf '%s\n' "$ZP_OUT" | awk -F'\t' '
-        function esc(s){gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); return s}
+        function esc(s){gsub(/\\/,"&&",s); gsub(/"/,"\\\"",s); return s}
         BEGIN{n=0; deg=0; pjson=""}
         NF>=6 {
           if(toupper($6)!="ONLINE") deg=1

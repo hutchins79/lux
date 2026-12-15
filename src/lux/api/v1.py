@@ -28,6 +28,21 @@ from lux.web.deps import get_runtime, record_audit
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 
+ALLOWED_API_JOB_TYPES = frozenset(
+    {
+        "inventory",
+        "os_update",
+        "package",
+        "patch_chain",
+        "script",
+        "docker_update",
+        "system_cleanup",
+        "reboot",
+        "self_update",
+    }
+)
+_STRIPPED_INTERNAL_CONFIG_KEYS = frozenset({"delete_host_on_success", "revoke_agent_on_success"})
+
 
 class ApiRunJobRequest(BaseModel):
     template_name: str | None = None
@@ -200,16 +215,24 @@ async def api_trigger_job(
     token: ApiToken = Depends(authenticate_api_token),
     session: AsyncSession = Depends(_get_session),
 ) -> dict[str, Any]:
+    if not body.template_name and body.job_type not in ALLOWED_API_JOB_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported or disallowed API job_type '{body.job_type}'.",
+        )
+    safe_config = {k: v for k, v in (body.config or {}).items() if k not in _STRIPPED_INTERNAL_CONFIG_KEYS}
     required_scope = "fleet:scan" if body.job_type == "inventory" and not body.template_name else "fleet:run"
     _require_scope(token, required_scope)
     rt = get_runtime(request)
 
     if required_scope in (token.approval_scopes or []):
+        payload_dict = body.model_dump()
+        payload_dict["config"] = safe_config
         approval = PendingApproval(
             token_name=token.name,
             action="run_job",
             required_scope=required_scope,
-            payload=body.model_dump(),
+            payload=payload_dict,
             status="pending",
         )
         session.add(approval)
@@ -248,7 +271,7 @@ async def api_trigger_job(
                 host_ids=body.host_ids,
                 job_type=body.job_type,
                 job_name=f"API {body.job_type}",
-                config=body.config,
+                config=safe_config,
                 triggered_by=f"api:{token.name}",
             )
     except ValueError as exc:

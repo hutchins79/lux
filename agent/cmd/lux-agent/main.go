@@ -146,6 +146,7 @@ Type=simple
 ExecStart="%s" run --service-name "%s"
 Restart=always
 RestartSec=5
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

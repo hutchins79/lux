@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"runtime"
@@ -290,6 +291,83 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 
 	_, err := os.Stat("/var/run/reboot-required")
 	rebootReq := err == nil
+	if !rebootReq {
+		if _, lpErr := exec.LookPath("needs-restarting"); lpErr == nil {
+			if nrErr := exec.CommandContext(tctx, "needs-restarting", "-r").Run(); nrErr != nil {
+				if exitErr, ok := nrErr.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+					rebootReq = true
+				}
+			}
+		}
+	}
+
+	ramTotalMB := 0
+	ramFreeMB := 0
+	if rawMem, err := os.ReadFile("/proc/meminfo"); err == nil {
+		var availKB, freeKB int
+		for _, line := range strings.Split(string(rawMem), "\n") {
+			f := strings.Fields(line)
+			if len(f) < 2 {
+				continue
+			}
+			kb, _ := strconv.Atoi(f[1])
+			switch f[0] {
+			case "MemTotal:":
+				ramTotalMB = kb / 1024
+			case "MemAvailable:":
+				availKB = kb
+			case "MemFree:":
+				freeKB = kb
+			}
+		}
+		if availKB > 0 {
+			ramFreeMB = availKB / 1024
+		} else {
+			ramFreeMB = freeKB / 1024
+		}
+	}
+
+	cpuModel := "Unknown"
+	if rawCPU, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		for _, line := range strings.Split(string(rawCPU), "\n") {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "model name") {
+				if idx := strings.Index(line, ":"); idx >= 0 {
+					if v := strings.TrimSpace(line[idx+1:]); v != "" {
+						cpuModel = v
+						break
+					}
+				}
+			}
+		}
+	}
+
+	readDMI := func(name string) string {
+		if b, err := os.ReadFile("/sys/class/dmi/id/" + name); err == nil {
+			return strings.TrimSpace(string(b))
+		}
+		return ""
+	}
+	macAddr := ""
+	ipAddrs := []string{}
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			if macAddr == "" && len(iface.HardwareAddr) > 0 {
+				macAddr = strings.ToUpper(iface.HardwareAddr.String())
+			}
+			if addrs, err := iface.Addrs(); err == nil {
+				for _, a := range addrs {
+					if ipNet, ok := a.(*net.IPNet); ok {
+						if ip4 := ipNet.IP.To4(); ip4 != nil && !ip4.IsLoopback() {
+							ipAddrs = append(ipAddrs, ip4.String())
+						}
+					}
+				}
+			}
+		}
+	}
 
 	pending := []map[string]any{}
 	if _, err := exec.LookPath("apt"); err == nil {
@@ -298,6 +376,23 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 				if strings.Contains(line, "/") {
 					name := strings.SplitN(line, "/", 2)[0]
 					pending = append(pending, map[string]any{"id": name, "title": strings.TrimSpace(line), "severity": "Normal", "reboot_required": false})
+				}
+			}
+		}
+	} else if _, err := exec.LookPath("dnf"); err == nil {
+		out, _ := exec.CommandContext(tctx, "/bin/sh", "-c", "dnf -q check-update 2>/dev/null").Output()
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 2 && strings.Contains(f[0], ".") && !strings.HasPrefix(line, "Last metadata") {
+				pending = append(pending, map[string]any{"id": f[0], "title": f[0] + " " + f[1], "severity": "Normal", "reboot_required": false})
+			}
+		}
+	} else if _, err := exec.LookPath("apk"); err == nil {
+		if out, err := exec.CommandContext(tctx, "/bin/sh", "-c", "apk version -l '<' 2>/dev/null | tail -n +2").Output(); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				f := strings.Fields(line)
+				if len(f) >= 1 {
+					pending = append(pending, map[string]any{"id": f[0], "title": strings.TrimSpace(line), "severity": "Normal", "reboot_required": false})
 				}
 			}
 		}
@@ -310,9 +405,21 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 		"os_version_summary":  pretty + " (" + kernel + ")",
 		"uptime_seconds":      uptimeSec,
 		"os_info":             map[string]any{"caption": pretty, "kernel": kernel, "architecture": runtime.GOARCH},
-		"hardware_info":       map[string]any{"cpu_cores": runtime.NumCPU(), "disks": disks},
-		"reboot_required":     rebootReq,
-		"pending_updates":     pending,
+		"hardware_info": map[string]any{
+			"cpu_model":     cpuModel,
+			"cpu_cores":     runtime.NumCPU(),
+			"ram_total_mb":  ramTotalMB,
+			"ram_free_mb":   ramFreeMB,
+			"manufacturer":  readDMI("sys_vendor"),
+			"model":         readDMI("product_name"),
+			"serial_number": readDMI("product_serial"),
+			"bios_version":  readDMI("bios_version"),
+			"mac_address":   macAddr,
+			"ip_addresses":  ipAddrs,
+			"disks":         disks,
+		},
+		"reboot_required": rebootReq,
+		"pending_updates": pending,
 	}
 
 	facts := collectLinuxFacts(tctx)

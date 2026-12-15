@@ -998,9 +998,9 @@ async def save_custom_probe(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     clean_slug = re.sub(r"[^a-z0-9_-]", "", slug.strip().lower())
-    if not clean_slug or clean_slug in ("qbd", "docker"):
+    if not clean_slug or clean_slug in ("qbd", "docker", "proxmox", "zfs"):
         return RedirectResponse(
-            url=f"/settings?tab=probes&err={quote_plus('Slug must be lowercase alphanumeric and not collide with built-in qbd/docker.')}",
+            url=f"/settings?tab=probes&err={quote_plus('Slug must be lowercase alphanumeric and not collide with built-in qbd/docker/proxmox/zfs.')}",
             status_code=303,
         )
     async with rt.session_factory() as session:

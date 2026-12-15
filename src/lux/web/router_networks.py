@@ -266,12 +266,15 @@ async def create_enrollment_token(
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
-    require_role(request, ("admin", "operator"))
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
     full_tok, prefix, tok_hash = generate_prefixed_token("lux_enr")
-    exp = datetime.now(UTC) + timedelta(hours=int(expires_hours)) if expires_hours.strip().isdigit() else None
+    exp_hrs = int(expires_hours.strip()) if expires_hours.strip().isdigit() else 0
+    exp = datetime.now(UTC) + timedelta(hours=exp_hrs) if exp_hrs > 0 else None
+    max_u_val = int(max_uses.strip()) if max_uses.strip().isdigit() else 0
+    max_u = max_u_val if max_u_val > 0 else None
     async with rt.session_factory() as session:
         row = AgentEnrollment(
             label=label.strip(),
@@ -279,7 +282,7 @@ async def create_enrollment_token(
             token_hash=tok_hash,
             network_id=network_id or None,
             default_tags=[t.strip() for t in default_tags.split(",") if t.strip()],
-            max_uses=int(max_uses) if max_uses.strip().isdigit() else None,
+            max_uses=max_u,
             expires_at=exp,
             is_active=True,
         )
@@ -302,7 +305,7 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return JSONResponse({"error": "Authentication required."}, status_code=401)
-    require_role(request, ("admin", "operator"))
+    require_role(request, ("admin",))
     rt = get_runtime(request)
 
     async with rt.session_factory() as session:
@@ -347,7 +350,7 @@ async def rotate_enrollment_token(request: Request, enrollment_id: str, csrf_tok
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
-    require_role(request, ("admin", "operator"))
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
@@ -378,16 +381,49 @@ async def revoke_enrollment_token(request: Request, enrollment_id: str, csrf_tok
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
         return auth
-    require_role(request, ("admin", "operator"))
+    require_role(request, ("admin",))
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
     async with rt.session_factory() as session:
         row = await session.get(AgentEnrollment, enrollment_id)
         if row:
+            label = row.label
             row.is_active = False
             row.encrypted_token = None
             await session.commit()
+            await record_audit(session, actor=auth, action="agent_enrollment_revoked", target=label)
     return RedirectResponse(url=f"/settings?tab=credentials&ok={quote_plus('Enrollment token revoked.')}", status_code=303)
+
+
+@router.post("/agents/enrollments/{enrollment_id}/delete")
+async def delete_enrollment_token(request: Request, enrollment_id: str, csrf_token: str = Form(...)):
+    """Permanently delete a revoked compiled agent enrollment token from the list."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin",))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        row = await session.get(AgentEnrollment, enrollment_id)
+        if not row:
+            return RedirectResponse(
+                url=f"/settings?tab=credentials&err={quote_plus('Enrollment token not found.')}",
+                status_code=303,
+            )
+        if row.is_active:
+            return RedirectResponse(
+                url=f"/settings?tab=credentials&err={quote_plus('Revoke the enrollment token before removing it.')}",
+                status_code=303,
+            )
+        label = row.label
+        await session.delete(row)
+        await session.commit()
+        await record_audit(session, actor=auth, action="agent_enrollment_deleted", target=label)
+    return RedirectResponse(
+        url=f"/settings?tab=credentials&ok={quote_plus(f'Revoked enrollment token {label} removed.')}",
+        status_code=303,
+    )
 
 
 @router.post("/proxmox/add")

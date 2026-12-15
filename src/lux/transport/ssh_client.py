@@ -132,7 +132,10 @@ def build_linux_openssh_bootstrap(public_key: str, username: str = "root", *, us
         '{ [ ! -s "$TARGET_DIR/authorized_keys" ] || [ -z "$(tail -c 1 "$TARGET_DIR/authorized_keys")" ] || '
         'printf "\\n" >> "$TARGET_DIR/authorized_keys"; printf "%s\\n" "$KEY" >> "$TARGET_DIR/authorized_keys"; }; '
         'chmod 600 "$TARGET_DIR/authorized_keys" && chown -R "$U:$U" "$TARGET_DIR"; '
-        'command -v sudo >/dev/null 2>&1 || (command -v apt-get >/dev/null 2>&1 && apt-get update -qq && apt-get install -y -qq sudo || command -v dnf >/dev/null 2>&1 && dnf install -y -q sudo || command -v apk >/dev/null 2>&1 && apk add --no-cache sudo || true); '
+        'if ! command -v sudo >/dev/null 2>&1; then '
+        'if command -v apt-get >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq sudo; '
+        'elif command -v dnf >/dev/null 2>&1; then dnf install -y -q sudo; '
+        'elif command -v apk >/dev/null 2>&1; then apk add --no-cache sudo; fi || true; fi; '
         'if [ -d /etc/sudoers.d ]; then printf "%s ALL=(ALL) NOPASSWD: ALL\\n" "$U" > "/etc/sudoers.d/$U" && chmod 440 "/etc/sudoers.d/$U"; fi; '
         'echo "SSH key and sudoers ready for $U."'
     )
@@ -147,10 +150,10 @@ def build_linux_install_sudo_cmd(username: str = "lux-agent") -> str:
     q_user = shlex.quote(raw_user)
     inner = (
         'U="$1"; '
-        'command -v sudo >/dev/null 2>&1 || '
-        '(command -v apt-get >/dev/null 2>&1 && apt-get update && apt-get install -y sudo || '
-        'command -v dnf >/dev/null 2>&1 && dnf install -y sudo || '
-        'command -v apk >/dev/null 2>&1 && apk add --no-cache sudo); '
+        'if ! command -v sudo >/dev/null 2>&1; then '
+        'if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get install -y sudo; '
+        'elif command -v dnf >/dev/null 2>&1; then dnf install -y sudo; '
+        'elif command -v apk >/dev/null 2>&1; then apk add --no-cache sudo; fi; fi && '
         'mkdir -p /etc/sudoers.d && printf "%s ALL=(ALL) NOPASSWD: ALL\\n" "$U" > "/etc/sudoers.d/$U" && '
         'chmod 440 "/etc/sudoers.d/$U" && echo "sudo ready for $U."'
     )

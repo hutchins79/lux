@@ -162,17 +162,20 @@ async def enroll_agent(
 @router.post("/checkin")
 async def agent_checkin(
     body: CheckinRequest,
+    request: Request,
     host: Host = Depends(_authenticate_agent),
     session: AsyncSession = Depends(_get_session),
 ) -> dict[str, Any]:
+    rt = get_runtime(request)
+    live = rt.agent_gateway.is_connected(host.id)
     host.agent_version = body.agent_version[:32]
-    host.agent_online = True
+    host.agent_online = live
     host.last_seen_at = datetime.now(UTC)
     if host.status in ("discovered", "offline"):
         host.status = "active"
 
     if body.inventory:
-        await ingest_host_inventory(session, host, body.inventory, mark_agent_online=True)
+        await ingest_host_inventory(session, host, body.inventory, mark_agent_online=live)
     else:
         await session.commit()
     return {"status": "ok", "host_id": host.id}

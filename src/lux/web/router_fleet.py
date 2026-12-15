@@ -114,10 +114,44 @@ async def _load_user_asset_columns(session, username: str) -> list[dict[str, str
     return [ASSET_COLUMN_MAP[k] for k in keys]
 
 
+_LOCAL_SELF_CACHE: tuple[set[str], set[str]] | None = None
+
+
+def _safe_next_url(raw: str, default: str) -> str:
+    """Validate a local relative redirect URL, rejecting protocol-relative, backslash, and control-char tricks."""
+    dest = (raw or "").strip()
+    if not dest or any(c in dest for c in ("\r", "\n", "\x00")):
+        return default
+    if not dest.startswith("/") or dest.startswith(("//", "/\\")):
+        return default
+    if urlparse(dest).netloc:
+        return default
+    return dest
+
+
 def _get_self_identifiers(request: Request, public_url: str) -> tuple[set[str], set[str]]:
-    """Collect IP addresses and hostnames identifying the server hosting Lux itself (works bare-metal and in Docker)."""
-    addrs: set[str] = set()
-    names: set[str] = set()
+    """Collect IP addresses and hostnames identifying the server hosting Lux itself (cached local lookup)."""
+    global _LOCAL_SELF_CACHE
+    if _LOCAL_SELF_CACHE is None:
+        loc_addrs: set[str] = set()
+        loc_names: set[str] = set()
+        try:
+            local_hn = socket.gethostname().strip().lower()
+            if local_hn and local_hn not in _GENERIC_LOOPBACK_HOSTS:
+                loc_names.add(local_hn)
+                short_hn = local_hn.split(".", 1)[0]
+                if short_hn and short_hn not in _GENERIC_LOOPBACK_HOSTS:
+                    loc_names.add(short_hn)
+                for info in socket.getaddrinfo(local_hn, None):
+                    ip = str(info[4][0]).strip().lower()
+                    if ip and ip not in _GENERIC_LOOPBACK_HOSTS and not ip.startswith("127."):
+                        loc_addrs.add(ip)
+        except Exception:
+            pass
+        _LOCAL_SELF_CACHE = (loc_addrs, loc_names)
+
+    addrs: set[str] = set(_LOCAL_SELF_CACHE[0])
+    names: set[str] = set(_LOCAL_SELF_CACHE[1])
 
     for raw_url in (public_url or "", str(request.url)):
         try:
@@ -128,19 +162,6 @@ def _get_self_identifiers(request: Request, public_url: str) -> tuple[set[str], 
             addrs.add(hn)
             names.add(hn)
 
-    try:
-        local_hn = socket.gethostname().strip().lower()
-        if local_hn and local_hn not in _GENERIC_LOOPBACK_HOSTS:
-            names.add(local_hn)
-            short_hn = local_hn.split(".", 1)[0]
-            if short_hn and short_hn not in _GENERIC_LOOPBACK_HOSTS:
-                names.add(short_hn)
-            for info in socket.getaddrinfo(local_hn, None):
-                ip = str(info[4][0]).strip().lower()
-                if ip and ip not in _GENERIC_LOOPBACK_HOSTS and not ip.startswith("127."):
-                    addrs.add(ip)
-    except Exception:
-        pass
     return addrs, names
 
 
@@ -299,6 +320,13 @@ def _wants_json(request: Request) -> bool:
     return "application/json" in accept or xrw == "xmlhttprequest"
 
 
+def _require_auth_or_json(request: Request) -> str | RedirectResponse | JSONResponse:
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse) and _wants_json(request):
+        return JSONResponse({"ok": False, "error": "Session expired. Please sign in again."}, status_code=401)
+    return auth
+
+
 async def _host_run_response(
     request: Request,
     rt,
@@ -319,6 +347,12 @@ async def _host_run_response(
                     )
                 )
             ).scalar_one_or_none()
+            if not res:
+                res = (
+                    await session.execute(
+                        select(HostRunResult.id).where(HostRunResult.job_run_id == run_id).limit(1)
+                    )
+                ).scalar_one_or_none()
             if res:
                 result_id = res
         payload = {"ok": True, "run_id": run_id, "result_id": result_id, "host_id": host_id, "job_name": job_name}
@@ -678,8 +712,7 @@ async def save_asset_columns(
 
     if _wants_json(request):
         return JSONResponse({"ok": True, "columns": clean_cols})
-    dest = next_url.strip() if next_url.strip().startswith("/") and not next_url.strip().startswith("//") else "/assets"
-    return RedirectResponse(url=dest, status_code=303)
+    return RedirectResponse(url=_safe_next_url(next_url, "/assets"), status_code=303)
 
 
 @router.get("/hosts/export.csv")
@@ -789,7 +822,7 @@ async def fleet_wide_action(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
-    dest_base = next_url.strip() if next_url.strip().startswith("/") and not next_url.strip().startswith("//") else "/assets"
+    dest_base = _safe_next_url(next_url, "/assets")
     sep = "&" if "?" in dest_base else "?"
 
     async with rt.session_factory() as session:
@@ -996,6 +1029,7 @@ async def bulk_host_action(
             msg = f"Maintenance mode {'enabled' if state else 'disabled'} for {len(hosts)} host(s)."
         elif action == "delete":
             for h in hosts:
+                await rt.agent_gateway.disconnect(h.id)
                 await session.delete(h)
             await session.commit()
             msg = f"Deleted {len(hosts)} host(s)."
@@ -1396,7 +1430,7 @@ async def edit_host(
     require_csrf(request, csrf_token, auth)
     rt = get_runtime(request)
 
-    dest_base = next_url.strip() if next_url.strip().startswith("/") and not next_url.strip().startswith("//") else f"/hosts/{host_id}"
+    dest_base = _safe_next_url(next_url, f"/hosts/{host_id}")
     sep = "&" if "?" in dest_base else "?"
 
     clean_pve_node: str | None = None
@@ -1471,8 +1505,8 @@ async def test_host_connection_route(request: Request, host_id: str, csrf_token:
 
 @router.post("/hosts/{host_id}/self-update")
 async def trigger_agent_self_update(request: Request, host_id: str, csrf_token: str = Form(...)):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1594,8 +1628,8 @@ async def proxmox_ssh_guest_action(
     guest_action: str = Form("reboot"),
 ):
     """Control a QEMU VM or LXC container directly on a Proxmox VE host via SSH/Agent (`qm`/`pct`)."""
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1634,8 +1668,8 @@ async def docker_container_action(
     container_name: str = Form(...),
     docker_action: str = Form("restart"),
 ):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1673,8 +1707,8 @@ async def docker_update_stack(
     prune_dangling: str = Form(""),
 ):
     """Pull latest images and recreate one Docker Compose/Dockge stack or all stacks on a host."""
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1727,8 +1761,8 @@ async def trigger_host_cleanup(
     journal_max_age: str = Form("21d"),
 ):
     """Run hardened Linux system, Docker, kernel & journal cleanup on a single host."""
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1843,8 +1877,8 @@ async def execute_host_offboard(
     target_user: str = Form(""),
 ):
     """Execute remote client offboarding over SSH/Agent with granular options, optionally deleting host from Lux."""
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1869,6 +1903,7 @@ async def execute_host_offboard(
 
         if not has_remote_steps and do_delete:
             hname = host.hostname
+            await rt.agent_gateway.disconnect(host.id)
             await session.delete(host)
             await session.commit()
             await record_audit(session, actor=auth, action="host_deleted", target=hname)
@@ -1880,6 +1915,7 @@ async def execute_host_offboard(
         uname = target_user.strip() or str(ctx["username"])
         # Detach whenever removing the active transport (agent service, sshd, user account, or sudoers)
         needs_detach = do_agent or do_sshd or do_user or do_sudoers
+        effective_transport = rt.orchestrator._pick_transport(host)
 
         if host.os_family == "windows":
             script = build_windows_offboard_command(
@@ -1903,8 +1939,9 @@ async def execute_host_offboard(
                 remove_user=do_user,
                 remove_agent=do_agent,
                 remove_openssh=do_sshd,
-                use_sudo=(host.transport_mode != "agent"),
+                use_sudo=(effective_transport != "agent"),
                 detached=needs_detach,
+                non_interactive=True,
             )
 
         label = f"Offboard Client: {host.hostname}"
@@ -1915,6 +1952,7 @@ async def execute_host_offboard(
             config={
                 "script": script,
                 "delete_host_on_success": do_delete,
+                "revoke_agent_on_success": do_agent,
             },
             triggered_by=auth,
         )
@@ -1940,8 +1978,8 @@ async def exec_host_command(
     script: str = Form(...),
     label: str = Form(""),
 ):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -1975,8 +2013,8 @@ async def restart_host_service(
     csrf_token: str = Form(...),
     service_name: str = Form(...),
 ):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -2027,8 +2065,8 @@ async def repin_host_key(request: Request, host_id: str, csrf_token: str = Form(
 
 @router.post("/hosts/{host_id}/scan")
 async def trigger_host_scan(request: Request, host_id: str, csrf_token: str = Form(...)):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -2050,8 +2088,8 @@ async def trigger_host_update(
     snapshot_before_run: str = Form(""),
     reboot_policy: str = Form("never"),
 ):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -2072,8 +2110,8 @@ async def trigger_host_update(
 
 @router.post("/hosts/{host_id}/reboot")
 async def trigger_host_reboot(request: Request, host_id: str, csrf_token: str = Form(...)):
-    auth = require_admin_or_redirect(request)
-    if isinstance(auth, RedirectResponse):
+    auth = _require_auth_or_json(request)
+    if not isinstance(auth, str):
         return auth
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
@@ -2132,7 +2170,12 @@ async def proxmox_breakglass(
             if host.os_family == "windows":
                 cmd, args = "powershell.exe", ["-NoProfile", "-Command", "New-NetFirewallRule -Name 'Lux-BreakGlass-SSH' -DisplayName 'OpenSSH TCP 22' -Direction Inbound -Protocol TCP -LocalPort 22 -Action Allow -ErrorAction SilentlyContinue; Write-Output 'Firewall rule ensured.'"]
             else:
-                cmd, args = "/bin/sh", ["-c", "ufw allow 22/tcp 2>/dev/null || firewall-cmd --add-service=ssh --permanent && firewall-cmd --reload 2>/dev/null || true"]
+                cmd, args = "/bin/sh", [
+                    "-c",
+                    "if command -v ufw >/dev/null 2>&1; then ufw allow 22/tcp; "
+                    "elif command -v firewall-cmd >/dev/null 2>&1; then firewall-cmd --add-service=ssh --permanent && firewall-cmd --reload; "
+                    "else true; fi",
+                ]
         elif action == "net_info":
             if host.os_family == "windows":
                 cmd, args = "ipconfig.exe", ["/all"]
@@ -2179,6 +2222,7 @@ async def delete_host(request: Request, host_id: str, csrf_token: str = Form(...
         host = await session.get(Host, host_id)
         if host:
             name = host.hostname
+            await rt.agent_gateway.disconnect(host.id)
             await session.delete(host)
             await session.commit()
             await record_audit(session, actor=auth, action="host_deleted", target=name)

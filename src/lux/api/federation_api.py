@@ -103,6 +103,22 @@ async def receive_spoke_push(
     return {"status": "ok", "synced_hosts": count, "instance": instance.slug}
 
 
+_ALLOWED_FED_JOB_TYPES = frozenset(
+    {
+        "inventory",
+        "os_update",
+        "package",
+        "patch_chain",
+        "script",
+        "docker_update",
+        "system_cleanup",
+        "reboot",
+        "self_update",
+    }
+)
+_STRIPPED_FED_CONFIG_KEYS = frozenset({"delete_host_on_success", "revoke_agent_on_success"})
+
+
 @router.post("/execute")
 async def execute_remote_job(
     body: RemoteExecuteRequest,
@@ -111,6 +127,12 @@ async def execute_remote_job(
     session: AsyncSession = Depends(_get_session),
 ) -> dict[str, Any]:
     """Direct Pull remote execution proxy — enforces ApiToken scopes and approval gates."""
+    if body.job_type not in _ALLOWED_FED_JOB_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported or disallowed federated job_type '{body.job_type}'.",
+        )
+    safe_config = {k: v for k, v in (body.config or {}).items() if k not in _STRIPPED_FED_CONFIG_KEYS}
     required_scope = "fleet:scan" if body.job_type == "inventory" else "fleet:run"
     tok = await _verify_api_token_for_federation(authorization, session, required_scope)
     rt = get_runtime(request)
@@ -120,7 +142,7 @@ async def execute_remote_job(
             token_name=tok.name,
             action="federation_execute",
             required_scope=required_scope,
-            payload={"host_ids": [body.host_id], "job_type": body.job_type, "config": body.config},
+            payload={"host_ids": [body.host_id], "job_type": body.job_type, "config": safe_config},
             status="pending",
         )
         session.add(approval)
@@ -149,7 +171,7 @@ async def execute_remote_job(
             host_ids=[body.host_id],
             job_type=body.job_type,
             job_name=f"Federated {body.job_type}",
-            config=body.config,
+            config=safe_config,
             triggered_by=f"federation:{tok.name}",
         )
     except ValueError as exc:

@@ -117,9 +117,20 @@ class BackgroundScheduler:
     async def _check_schedules(self) -> None:
         now = datetime.now(UTC)
         async with self._session_factory() as session:
-            schedules = (await session.execute(select(Schedule).where(Schedule.is_enabled.is_(True)))).scalars().all()
-            for sched in schedules:
+            sched_ids = [
+                sid
+                for (sid,) in (
+                    await session.execute(select(Schedule.id).where(Schedule.is_enabled.is_(True)))
+                ).all()
+            ]
+        for sched_id in sched_ids:
+            sched_name = sched_id
+            async with self._session_factory() as session:
                 try:
+                    sched = await session.get(Schedule, sched_id)
+                    if not sched or not sched.is_enabled:
+                        continue
+                    sched_name = sched.name
                     if sched.next_run_at is None:
                         sched.next_run_at = compute_next_run(sched.cron_expr, sched.timezone, now)
                         await session.commit()
@@ -131,12 +142,12 @@ class BackgroundScheduler:
                         sched.last_run_at = now
                         sched.next_run_at = compute_next_run(sched.cron_expr, sched.timezone, now)
                         await session.commit()
-                        task = asyncio.create_task(self._trigger_schedule(sched.id))
+                        task = asyncio.create_task(self._trigger_schedule(sched_id))
                         self._child_tasks.add(task)
                         task.add_done_callback(self._child_tasks.discard)
                 except Exception as exc:
                     await session.rollback()
-                    log.warning("Schedule '%s' evaluation failed: %s", sched.name, exc)
+                    log.warning("Schedule '%s' evaluation failed: %s", sched_name, exc)
 
     async def check_host_heartbeats(self) -> dict[str, int]:
         """Check local hosts for online/offline transitions (2-strike anti-flap) and disk warnings."""
@@ -236,14 +247,21 @@ class BackgroundScheduler:
         now = datetime.now(UTC)
         scanned_total = 0
         async with self._session_factory() as session:
-            nets = (
-                await session.execute(select(Network).where(Network.discovery_enabled.is_(True)))
-            ).scalars().all()
-            for net in nets:
-                if not net.cidrs:
-                    continue
-                cron_expr = (net.discovery_cron or "").strip() or "0 */6 * * *"
+            net_ids = [
+                nid
+                for (nid,) in (
+                    await session.execute(select(Network.id).where(Network.discovery_enabled.is_(True)))
+                ).all()
+            ]
+        for net_id in net_ids:
+            net_name = net_id
+            async with self._session_factory() as session:
                 try:
+                    net = await session.get(Network, net_id)
+                    if not net or not net.cidrs:
+                        continue
+                    net_name = net.name
+                    cron_expr = (net.discovery_cron or "").strip() or "0 */6 * * *"
                     last = net.last_scanned_at
                     if last and last.tzinfo is None:
                         last = last.replace(tzinfo=UTC)
@@ -256,19 +274,29 @@ class BackgroundScheduler:
                         scanned_total += len(found)
                 except Exception as exc:
                     await session.rollback()
-                    log.debug("Scheduled discovery failed for network '%s': %s", net.name, exc)
+                    log.debug("Scheduled discovery failed for network '%s': %s", net_name, exc)
         return scanned_total
 
     async def _sync_federated_instances(self) -> None:
         async with self._session_factory() as session:
-            instances = (
-                await session.execute(select(RemoteInstance).where(RemoteInstance.mode == "direct_pull"))
-            ).scalars().all()
-            for inst in instances:
+            inst_ids = [
+                iid
+                for (iid,) in (
+                    await session.execute(select(RemoteInstance.id).where(RemoteInstance.mode == "direct_pull"))
+                ).all()
+            ]
+        for inst_id in inst_ids:
+            inst_name = inst_id
+            async with self._session_factory() as session:
                 try:
+                    inst = await session.get(RemoteInstance, inst_id)
+                    if not inst:
+                        continue
+                    inst_name = inst.name
                     await pull_remote_instance(session, self._vault, inst)
                 except Exception as exc:
-                    log.debug("Federation sync failed for %s: %s", inst.name, exc)
+                    await session.rollback()
+                    log.debug("Federation sync failed for %s: %s", inst_name, exc)
 
     async def push_spoke_to_hub_if_enabled(self) -> bool:
         """If this Lux instance is configured as an outbound spoke, push its snapshot to the Hub."""

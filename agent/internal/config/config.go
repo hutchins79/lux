@@ -9,7 +9,7 @@ import (
 
 // Build-time customizable defaults (overridable via Go -ldflags or CLI flags).
 var (
-	Version            = "0.3.1"
+	Version            = "0.3.2"
 	DefaultServiceName = "lux-agent"
 	DefaultDisplayName = "Lux Asset Agent"
 )

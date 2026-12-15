@@ -39,6 +39,13 @@ class AgentGateway:
     def connected_host_ids(self) -> set[str]:
         return set(self._streams.keys())
 
+    async def disconnect(self, host_id: str) -> None:
+        """Close any active SSE stream for this host and drop queued offline jobs."""
+        self._offline_queues.pop(host_id, None)
+        queue = self._streams.pop(host_id, None)
+        if queue is not None:
+            await queue.put({"_disconnect": True})
+
     async def stream_events(self, host_id: str) -> AsyncIterator[str]:
         """Async SSE stream held open by a connected compiled lux-agent."""
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -54,6 +61,8 @@ class AgentGateway:
             while True:
                 try:
                     msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    if msg.get("_disconnect"):
+                        break
                     event_name = msg.get("event", "job")
                     yield f"event: {event_name}\ndata: {json.dumps(msg)}\n\n"
                 except TimeoutError:

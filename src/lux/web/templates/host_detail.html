@@ -141,11 +141,12 @@
           <div style="margin-top:12px;">
             <div class="field-label">Disk Volumes</div>
             {% for d in snapshot.hardware_info.get('disks', []) %}
+              {% set pct = (d.used_pct | int) if d.used_pct is not none else 0 %}
               <div style="display:flex;align-items:center;justify-content:space-between;margin:6px 0;font-size:12.5px;gap:8px;">
                 <span class="mono">{{ d.mount }} {% if d.label %}({{ d.label }}){% endif %}</span>
                 <span style="white-space:nowrap;">
-                  <span class="meter"><span class="meter-fill {% if d.used_pct >= 90 %}danger{% elif d.used_pct >= 80 %}warn{% endif %}" style="width:{{ d.used_pct }}%;"></span></span>
-                  <span class="mono">{{ d.free_gb }}/{{ d.total_gb }} GB ({{ d.used_pct }}%)</span>
+                  <span class="meter"><span class="meter-fill {% if pct >= 90 %}danger{% elif pct >= 80 %}warn{% endif %}" style="width:{{ pct }}%;"></span></span>
+                  <span class="mono">{{ d.free_gb }}/{{ d.total_gb }} GB ({{ pct }}%)</span>
                 </span>
               </div>
             {% endfor %}
@@ -713,7 +714,7 @@
 
 <!-- Quick Command Runner Modal -->
 {% if user_role in ('admin', 'operator') %}
-<dialog id="host-cmd-modal" class="modal" style="max-width:640px;width:94vw;">
+<dialog id="host-cmd-modal" class="modal modal-md">
   <div class="card-header">
     <div>
       <h3 class="card-title">Run Command on {{ host.hostname }}</h3>
@@ -727,14 +728,14 @@
       <label class="field-label">Quick Snippets</label>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         {% if host.os_family == 'windows' %}
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='hostname; Get-CimInstance Win32_OperatingSystem | Select Caption, LastBootUpTime';">System Info</button>
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='Get-Service | Where-Object {$_.StartType -eq \"Automatic\" -and $_.Status -ne \"Running\"} | Format-Table -AutoSize';">Stopped Auto Services</button>
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress -AutoSize';">IP Addresses</button>
+        <button type="button" class="btn btn-sm" data-snippet="hostname; Get-CimInstance Win32_OperatingSystem | Select Caption, LastBootUpTime" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">System Info</button>
+        <button type="button" class="btn btn-sm" data-snippet="Get-Service | Where-Object {$_.StartType -eq 'Automatic' -and $_.Status -ne 'Running'} | Format-Table -AutoSize" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">Stopped Auto Services</button>
+        <button type="button" class="btn btn-sm" data-snippet="Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress -AutoSize" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">IP Addresses</button>
         {% else %}
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='uptime && free -h && df -h';">System Health</button>
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='(docker ps 2>/dev/null || sudo -n docker ps)';">Docker PS</button>
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='systemctl --failed';">Failed Units</button>
-        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='apt-get update && apt-get install -y sudo && mkdir -p /etc/sudoers.d && printf \'lux-agent ALL=(ALL) NOPASSWD: ALL\\n\' > /etc/sudoers.d/lux-agent && chmod 440 /etc/sudoers.d/lux-agent';">Install sudo</button>
+        <button type="button" class="btn btn-sm" data-snippet="uptime &amp;&amp; free -h &amp;&amp; df -h" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">System Health</button>
+        <button type="button" class="btn btn-sm" data-snippet="(docker ps 2&gt;/dev/null || sudo -n docker ps)" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">Docker PS</button>
+        <button type="button" class="btn btn-sm" data-snippet="systemctl --failed" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">Failed Units</button>
+        <button type="button" class="btn btn-sm" data-snippet="apt-get update &amp;&amp; apt-get install -y sudo &amp;&amp; mkdir -p /etc/sudoers.d &amp;&amp; printf 'lux-agent ALL=(ALL) NOPASSWD: ALL\n' &gt; /etc/sudoers.d/lux-agent &amp;&amp; chmod 440 /etc/sudoers.d/lux-agent" onclick="document.getElementById('hcm-script').value=this.dataset.snippet;">Install sudo</button>
         {% endif %}
       </div>
     </div>
@@ -755,7 +756,7 @@
 
 {% if host.os_family == 'linux' and not host.remote_instance_id %}
 <!-- Hardened Linux System, Docker & Kernel Cleanup Modal -->
-<dialog id="host-cleanup-modal" class="modal" style="max-width:600px;width:94vw;">
+<dialog id="host-cleanup-modal" class="modal modal-md">
   <div class="card-header">
     <div>
       <h3 class="card-title">Hardened System Cleanup &mdash; {{ host.hostname }}</h3>
@@ -797,7 +798,7 @@
 
 {% if not host.remote_instance_id and offboard_ctx %}
 <!-- Offboard & Remove Client Modal -->
-<dialog id="host-offboard-modal" class="modal" style="max-width:660px;width:94vw;">
+<dialog id="host-offboard-modal" class="modal modal-lg">
   <div class="card-header">
     <div>
       <h3 class="card-title">Offboard &amp; Remove Client &mdash; {{ host.hostname }}</h3>
@@ -890,7 +891,7 @@
 {% endif %}
 
 <!-- In-Page Host Job History Output Modal -->
-<dialog id="host-run-modal" class="modal" style="max-width:780px;width:94vw;">
+<dialog id="host-run-modal" class="modal modal-xl">
   <div class="card-header">
     <div style="min-width:0;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -909,7 +910,7 @@
         <a id="hrm-full-link" href="#" class="btn btn-ghost btn-sm">Open Full Run Console &#8599;</a>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button id="hrm-refresh-btn" type="button" class="btn btn-sm" style="display:none;" onclick="window.location.reload()">Refresh Host Data</button>
+        <button id="hrm-refresh-btn" type="button" class="btn btn-sm" style="display:none;" onclick="luxHandleRunModalRefresh()">Refresh Host Data</button>
         <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('host-run-modal').close()">Close</button>
       </div>
     </div>
@@ -917,9 +918,24 @@
 </dialog>
 
 <script>
+const _LUX_HOST_NAME = {{ host.hostname | tojson }};
 let _luxRunES = null;
 let _luxModalNeedsReload = false;
 let _luxModalRedirectAfter = "";
+let _luxPendingRedirectAfter = "";
+let _luxOffboardPreviewTimer = null;
+let _luxOffboardPreviewSeq = 0;
+
+function luxHandleRunModalRefresh() {
+  if (_luxModalRedirectAfter) {
+    const dest = _luxModalRedirectAfter;
+    _luxModalRedirectAfter = "";
+    _luxModalNeedsReload = false;
+    window.location.href = dest;
+    return;
+  }
+  window.location.reload();
+}
 
 function luxOpenOffboardModal() {
   const dlg = document.getElementById("host-offboard-modal");
@@ -929,33 +945,43 @@ function luxOpenOffboardModal() {
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   }
   dlg.showModal();
-  luxRefreshOffboardPreview();
+  luxRefreshOffboardPreview(true);
 }
 
-async function luxRefreshOffboardPreview() {
-  const form = document.getElementById("host-offboard-form");
-  const outEl = document.getElementById("offboard-manual-cmd");
-  if (!form || !outEl) return;
-  const fd = new FormData(form);
-  const noSudo = document.getElementById("offboard-nosudo");
-  fd.set("use_sudo", (noSudo && noSudo.checked) ? "0" : "1");
-  try {
-    const resp = await fetch("/hosts/{{ host.id }}/offboard/preview", { method: "POST", body: fd });
-    const d = await resp.json();
-    if (resp.ok && d.ok) {
-      outEl.textContent = d.command || "";
-      const rmUserCb = form.querySelector('input[name="remove_user"]');
-      if (rmUserCb) {
-        rmUserCb.disabled = !!d.is_protected_user;
-        if (d.is_protected_user) rmUserCb.checked = false;
+function luxRefreshOffboardPreview(immediate) {
+  if (_luxOffboardPreviewTimer) clearTimeout(_luxOffboardPreviewTimer);
+  const run = async () => {
+    const form = document.getElementById("host-offboard-form");
+    const outEl = document.getElementById("offboard-manual-cmd");
+    if (!form || !outEl) return;
+    const seq = ++_luxOffboardPreviewSeq;
+    const fd = new FormData(form);
+    const noSudo = document.getElementById("offboard-nosudo");
+    fd.set("use_sudo", (noSudo && noSudo.checked) ? "0" : "1");
+    try {
+      const resp = await fetch("/hosts/{{ host.id }}/offboard/preview", { method: "POST", body: fd });
+      const d = await resp.json();
+      if (seq !== _luxOffboardPreviewSeq) return;
+      if (resp.ok && d.ok) {
+        outEl.textContent = d.command || "";
+        const rmUserCb = form.querySelector('input[name="remove_user"]');
+        if (rmUserCb) {
+          rmUserCb.disabled = !!d.is_protected_user;
+          if (d.is_protected_user) rmUserCb.checked = false;
+        }
+        const rmSudoCb = form.querySelector('input[name="remove_sudoers"]');
+        if (rmSudoCb) {
+          rmSudoCb.disabled = !!d.is_protected_user;
+          if (d.is_protected_user) rmSudoCb.checked = false;
+        }
       }
-      const rmSudoCb = form.querySelector('input[name="remove_sudoers"]');
-      if (rmSudoCb) {
-        rmSudoCb.disabled = !!d.is_protected_user;
-        if (d.is_protected_user) rmSudoCb.checked = false;
-      }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  };
+  if (immediate) {
+    run();
+  } else {
+    _luxOffboardPreviewTimer = setTimeout(run, 180);
+  }
 }
 
 function _luxCloseRunStream() {
@@ -1039,8 +1065,22 @@ function _luxAttachRunStream(runId, resultId) {
       statusEl.textContent = d.status;
       statusEl.className = "badge " + (d.status === "succeeded" ? "badge-ok" : (d.status === "failed" ? "badge-danger" : "badge-warn"));
     }
-    _luxModalNeedsReload = true;
-    if (refreshBtn) refreshBtn.style.display = "inline-flex";
+    if (d.status === "succeeded" && _luxPendingRedirectAfter) {
+      _luxModalRedirectAfter = _luxPendingRedirectAfter;
+      _luxPendingRedirectAfter = "";
+      if (refreshBtn) {
+        refreshBtn.textContent = "Back to Inventory";
+        refreshBtn.style.display = "inline-flex";
+      }
+    } else {
+      _luxPendingRedirectAfter = "";
+      _luxModalRedirectAfter = "";
+      _luxModalNeedsReload = true;
+      if (refreshBtn) {
+        refreshBtn.textContent = "Refresh Host Data";
+        refreshBtn.style.display = "inline-flex";
+      }
+    }
     _luxCloseRunStream();
   });
 }
@@ -1065,13 +1105,18 @@ window.luxHandleHostActionSubmit = async function (e, form) {
 
   _luxCloseRunStream();
   _luxModalNeedsReload = false;
+  _luxModalRedirectAfter = "";
+  _luxPendingRedirectAfter = "";
   _luxEnsureRunModalBound(dlg);
-  if (refreshBtn) refreshBtn.style.display = "none";
+  if (refreshBtn) {
+    refreshBtn.textContent = "Refresh Host Data";
+    refreshBtn.style.display = "none";
+  }
   titleEl.textContent = "Launching Action...";
   statusEl.textContent = "starting";
   statusEl.className = "badge badge-warn";
-  metaEl.textContent = "{{ host.hostname }} · Live output";
-  termEl.textContent = "Starting job on {{ host.hostname }}...";
+  metaEl.textContent = _LUX_HOST_NAME + " · Live output";
+  termEl.textContent = "Starting job on " + _LUX_HOST_NAME + "...";
   fullLink.href = "#";
   txLink.href = "#";
   if (!dlg.open) dlg.showModal();
@@ -1082,6 +1127,10 @@ window.luxHandleHostActionSubmit = async function (e, form) {
       body: new FormData(form),
       headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest" },
     });
+    if (resp.status === 401) {
+      window.location.href = "/login";
+      return;
+    }
     const d = await resp.json();
     if (!resp.ok || !d.ok) {
       titleEl.textContent = "Action Failed";
@@ -1095,11 +1144,11 @@ window.luxHandleHostActionSubmit = async function (e, form) {
       window.location.href = d.redirect_after;
       return;
     }
-    _luxModalRedirectAfter = d.redirect_after || "";
+    _luxPendingRedirectAfter = d.redirect_after || "";
     titleEl.textContent = d.job_name || "Host Action";
     statusEl.textContent = "queued";
     statusEl.className = "badge badge-warn";
-    metaEl.textContent = "Run " + d.run_id.slice(0, 8) + " · {{ host.hostname }} · Live stream (host data refreshes on close)";
+    metaEl.textContent = "Run " + d.run_id.slice(0, 8) + " · " + _LUX_HOST_NAME + " · Live stream (host data refreshes on close)";
     fullLink.href = "/runs/" + d.run_id;
     txLink.href = "/runs/" + d.run_id + "/transcript.txt";
     termEl.textContent = "Waiting for output...\n";
@@ -1125,6 +1174,8 @@ async function luxOpenHostRunModal(hostId, resultId) {
 
   _luxCloseRunStream();
   _luxModalNeedsReload = false;
+  _luxModalRedirectAfter = "";
+  _luxPendingRedirectAfter = "";
   _luxEnsureRunModalBound(dlg);
   if (refreshBtn) refreshBtn.style.display = "none";
 

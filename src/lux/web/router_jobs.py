@@ -271,9 +271,10 @@ async def edit_job_template(
         tpl.max_concurrency = max(1, max_concurrency)
         tpl.snapshot_before_run = snapshot_before_run == "1"
         tpl.snapshot_retention = max(1, snapshot_retention)
-        prev_cfg = tpl.config or {}
+        prev_cfg = dict(tpl.config or {})
         has_maint = maint_opts_present == "1"
         tpl.config = {
+            **prev_cfg,
             "reboot_policy": reboot_policy,
             "uso_refresh": uso_refresh == "1",
             "security_only": security_only == "1",
@@ -747,13 +748,17 @@ async def retry_failed_hosts(request: Request, run_id: str, csrf_token: str = Fo
         failed_ids = list(dict.fromkeys(r.host_id for r in run.results if r.status == "failed" and r.host_id))
         if not failed_ids:
             return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('No failed hosts to retry.')}", status_code=303)
+        snap = dict(run.config_snapshot or {})
         try:
             new_id = await rt.orchestrator.create_and_start_run(
                 host_ids=failed_ids,
                 job_type=run.job_type,
                 job_name=f"{run.job_name} (Retry Failed)",
-                config=dict(run.config_snapshot or {}),
+                config=snap,
                 rollout_strategy=run.rollout_strategy,
+                max_concurrency=int(snap.get("max_concurrency", 4)),
+                snapshot_before_run=bool(snap.get("snapshot_before_run", False)),
+                snapshot_retention=int(snap.get("snapshot_retention", 2)),
                 triggered_by=auth,
                 job_template_id=run.job_template_id,
             )
@@ -782,13 +787,17 @@ async def rerun_job(request: Request, run_id: str, csrf_token: str = Form(...)):
         host_ids = list(dict.fromkeys(r.host_id for r in run.results if r.host_id))
         if not host_ids:
             return RedirectResponse(url=f"/runs/{run_id}?err={quote_plus('Original target hosts no longer exist.')}", status_code=303)
+        snap = dict(run.config_snapshot or {})
         try:
             new_id = await rt.orchestrator.create_and_start_run(
                 host_ids=host_ids,
                 job_type=run.job_type,
                 job_name=run.job_name,
-                config=dict(run.config_snapshot or {}),
+                config=snap,
                 rollout_strategy=run.rollout_strategy,
+                max_concurrency=int(snap.get("max_concurrency", 4)),
+                snapshot_before_run=bool(snap.get("snapshot_before_run", False)),
+                snapshot_retention=int(snap.get("snapshot_retention", 2)),
                 triggered_by=auth,
                 job_template_id=run.job_template_id,
             )

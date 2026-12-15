@@ -8,6 +8,33 @@ import shlex
 
 _SAFE_USER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$")
 _SAFE_SVC_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+_RESERVED_SERVICE_NAMES = frozenset(
+    {
+        "ssh",
+        "sshd",
+        "pam",
+        "pam.d",
+        "systemd",
+        "init",
+        "init.d",
+        "cron",
+        "cron.d",
+        "sudoers",
+        "sudoers.d",
+        "apt",
+        "dpkg",
+        "network",
+        "netplan",
+        "ssl",
+        "security",
+        "default",
+        "sysconfig",
+        "windows",
+        "system32",
+        "microsoft",
+        "common",
+    }
+)
 
 PROTECTED_LINUX_USERS = frozenset(
     {
@@ -60,7 +87,9 @@ def is_protected_user(os_family: str, username: str) -> bool:
 
 def _clean_service_name(service_name: str) -> str:
     s = (service_name or "lux-agent").strip()
-    return s if _SAFE_SVC_RE.match(s) else "lux-agent"
+    if not _SAFE_SVC_RE.match(s) or s.lower() in _RESERVED_SERVICE_NAMES:
+        return "lux-agent"
+    return s
 
 
 def _clean_username(username: str, default: str) -> str:
@@ -82,6 +111,7 @@ def build_linux_offboard_command(
     remove_openssh: bool = False,
     use_sudo: bool = True,
     detached: bool = False,
+    non_interactive: bool = False,
 ) -> str:
     """Build a POSIX sh command to reverse Lux SSH and/or Compiled Agent onboarding on Linux."""
     svc = _clean_service_name(service_name)
@@ -93,18 +123,9 @@ def build_linux_offboard_command(
     do_sudoers = remove_sudoers and not protected
     do_user = remove_user and not protected
 
-    steps: list[str] = ['U="$1"; KEY="$2"; SVC="$3"']
+    steps: list[str] = ['export PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"; U="$1"; KEY="$2"; SVC="$3"']
 
-    if remove_agent:
-        steps.append(
-            'if [ -x "/usr/local/bin/$SVC" ]; then "/usr/local/bin/$SVC" uninstall --service-name "$SVC" 2>/dev/null || true; fi; '
-            'systemctl disable --now "$SVC" 2>/dev/null || true; '
-            'rm -f "/etc/systemd/system/$SVC.service" "/usr/local/bin/$SVC"; '
-            'rm -rf "/etc/$SVC" /var/tmp/lux-stage; '
-            'systemctl daemon-reload 2>/dev/null || true; '
-            'echo "[lux] Compiled agent ($SVC) removed."'
-        )
-
+    # Run non-service-stopping steps first so stopping the agent/sshd cannot abort earlier cleanup.
     if do_key:
         steps.append(
             'USER_HOME=$(getent passwd "$U" | cut -d: -f6); '
@@ -125,17 +146,28 @@ def build_linux_offboard_command(
         steps.append(
             'if id -u "$U" >/dev/null 2>&1; then '
             'pkill -u "$U" 2>/dev/null || true; '
-            '(userdel -r "$U" 2>/dev/null || deluser --remove-home "$U" 2>/dev/null || userdel "$U" 2>/dev/null || true); '
+            'if command -v userdel >/dev/null 2>&1; then userdel -r "$U" 2>/dev/null || userdel "$U" 2>/dev/null || true; '
+            'elif command -v deluser >/dev/null 2>&1; then deluser --remove-home "$U" 2>/dev/null || true; fi; '
             'echo "[lux] Removed local user $U."; fi'
         )
 
     if remove_openssh:
         steps.append(
             'systemctl disable --now ssh sshd 2>/dev/null || true; '
-            '(command -v apt-get >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get remove -y openssh-server || '
-            'command -v dnf >/dev/null 2>&1 && dnf remove -y openssh-server || '
-            'command -v apk >/dev/null 2>&1 && apk del openssh || true); '
+            'if command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get remove -y openssh-server || true; '
+            'elif command -v dnf >/dev/null 2>&1; then dnf remove -y openssh-server || true; '
+            'elif command -v apk >/dev/null 2>&1; then apk del openssh || true; fi; '
             'echo "[lux] OpenSSH server removed."'
+        )
+
+    if remove_agent:
+        # Remove files/unit BEFORE stopping the systemd unit so KillMode=control-group cannot abort cleanup.
+        steps.append(
+            'rm -f "/etc/systemd/system/$SVC.service" "/usr/local/bin/$SVC"; '
+            'rm -rf "/etc/$SVC" /var/tmp/lux-stage; '
+            'systemctl daemon-reload 2>/dev/null || true; '
+            'systemctl disable --now "$SVC" 2>/dev/null || true; '
+            'echo "[lux] Compiled agent ($SVC) removed."'
         )
 
     if len(steps) == 1:
@@ -150,16 +182,33 @@ def build_linux_offboard_command(
     prefix = "sudo " if use_sudo else ""
 
     if detached:
-        # Execute via detached background shell after a brief pause so SSH/agent can report exit 0 first.
+        # Escape the lux-agent.service cgroup via systemd-run --scope when available so stopping the agent
+        # does not SIGTERM the detached offboarding worker mid-execution.
         sudo_run = "sudo -n " if use_sudo else ""
         inner_b64 = base64.b64encode(inner.encode("utf-8")).decode("ascii")
+        worker = (
+            "sleep 3; CMD=$(printf \"%s\" \"$4\" | base64 -d); sh -c \"$CMD\" _ \"$1\" \"$2\" \"$3\""
+        )
         return (
+            'export PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"\n'
             f'SUDO="{sudo_run}"\n'
             'if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi\n'
-            "nohup ${SUDO}sh -c 'sleep 3; CMD=$(printf \"%s\" \"$4\" | base64 -d); sh -c \"$CMD\" _ \"$1\" \"$2\" \"$3\"' _ "
-            f"{q_user} {q_key} {q_svc} '{inner_b64}' >/dev/null 2>&1 &\n"
+            'if command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n'
+            f"  ${{SUDO}}systemd-run --quiet --no-block --scope sh -c '{worker}' _ {q_user} {q_key} {q_svc} '{inner_b64}' </dev/null >/dev/null 2>&1 &\n"
+            "else\n"
+            f"  nohup ${{SUDO}}sh -c '{worker}' _ {q_user} {q_key} {q_svc} '{inner_b64}' </dev/null >/dev/null 2>&1 &\n"
+            "fi\n"
             'echo "[lux] Detached offboarding scheduled (runs in 3s)..."\n'
             'echo "LUX_OFFBOARD_SCHEDULED=true"\n'
+        )
+
+    if non_interactive:
+        sudo_run = "sudo -n " if use_sudo else ""
+        return (
+            'export PATH="$PATH:/usr/sbin:/sbin:/usr/local/sbin"\n'
+            f'SUDO="{sudo_run}"\n'
+            'if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi\n'
+            f"${{SUDO}}sh -c '{inner}' _ {q_user} {q_key} {q_svc}\n"
         )
 
     return f"{prefix}sh -c '{inner}' _ {q_user} {q_key} {q_svc}"

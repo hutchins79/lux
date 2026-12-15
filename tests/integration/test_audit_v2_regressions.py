@@ -1510,7 +1510,7 @@ async def test_v031_customizable_asset_columns_and_client_offboarding(tmp_path: 
     )
     assert lnx_full.startswith("sudo sh -c ")
     assert "authorized_keys" in lnx_full and "/etc/sudoers.d/$U" in lnx_full
-    assert "userdel -r" in lnx_full and "openssh-server" in lnx_full and "uninstall --service-name" in lnx_full
+    assert "userdel -r" in lnx_full and "openssh-server" in lnx_full and 'systemctl disable --now "$SVC"' in lnx_full
 
     lnx_root_guard = build_linux_offboard_command(
         public_key=pub_key,
@@ -1560,7 +1560,7 @@ async def test_v031_customizable_asset_columns_and_client_offboarding(tmp_path: 
     assert "LUX_OFFBOARD_SCHEDULED=true" in win_detached and "Start-Process" in win_detached
 
     assert "uninstall --service-name" in build_agent_uninstall_windows("lux-agent")
-    assert "uninstall --service-name" in build_agent_uninstall_linux("lux-agent", use_sudo=False)
+    assert 'systemctl disable --now "$SVC"' in build_agent_uninstall_linux("lux-agent", use_sudo=False)
 
     async with _make_client(tmp_path) as (client, app):
         await _login(client)
@@ -1705,6 +1705,150 @@ async def test_v031_customizable_asset_columns_and_client_offboarding(tmp_path: 
             assert r_del_only.status_code == 200 and r_del_only.json()["deleted_only"] is True
         async with app.state.runtime.session_factory() as session:
             assert await session.get(Host, hid) is None
+
+
+@pytest.mark.asyncio
+async def test_v032_deep_audit_fixes_and_revoked_enrollment_removal(tmp_path: Path) -> None:
+    """#78–#83: Revoked enrollment deletion + RBAC, rollback MissingGreenlet, SSE replay, offboard cgroup/sudo, API allowlist, shell & UI fixes."""
+    import asyncio
+
+    from lux.collectors.linux import LINUX_INVENTORY_SH
+    from lux.db.models import AgentEnrollment, ApiToken, JobRun
+    from lux.runners.maintenance import build_docker_update_script, build_linux_cleanup_script
+    from lux.runners.offboard import build_linux_offboard_command
+    from lux.runners.orchestrator import _build_reboot_script
+    from lux.security.auth import generate_prefixed_token
+    from lux.web.router_fleet import _safe_next_url
+
+    # #80: Linux detached offboard escapes systemd cgroup + removes files before stopping service + blocks reserved service names
+    off_det = build_linux_offboard_command(
+        public_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@lux",
+        username="lux-agent",
+        service_name="ssh",  # Reserved OS dir must fall back to lux-agent!
+        remove_agent=True,
+        detached=True,
+    )
+    assert "systemd-run --quiet --no-block --scope" in off_det
+    assert " lux-agent " in off_det and " ssh " not in off_det
+
+    off_rem = build_linux_offboard_command(
+        public_key="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@lux",
+        username="root",
+        remove_ssh_key=True,
+        use_sudo=True,
+        detached=False,
+        non_interactive=True,
+    )
+    assert 'SUDO="sudo -n "' in off_rem and 'if [ "$(id -u)" -eq 0 ]; then SUDO=""; fi' in off_rem
+
+    # #82: Shell fixes — docker compose --format json, rc kernel filter, awk &&, reboot PATH & precheck
+    dk_script = build_docker_update_script()
+    assert "--format json" in dk_script and "--format '{{.Name}}" not in dk_script
+    cl_script = build_linux_cleanup_script()
+    assert "install ok installed" in cl_script
+    assert 'gsub(/\\\\/,"&&"' in LINUX_INVENTORY_SH
+    assert 'ENVIRON["DVER_ENV"]' in LINUX_INVENTORY_SH and 'ENVIRON["PVER_ENV"]' in LINUX_INVENTORY_SH
+    reb_script = _build_reboot_script("linux", use_sudo=True)
+    assert ":/usr/sbin:/sbin:/usr/local/sbin" in reb_script and "sudo -n true" in reb_script
+
+    # #81: Hardened next_url helper rejects backslash redirects
+    assert _safe_next_url("/\\evil.com", "/assets") == "/assets"
+    assert _safe_next_url("//evil.com", "/assets") == "/assets"
+    assert _safe_next_url("/assets?tab=1", "/assets") == "/assets?tab=1"
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+
+        # #78: Create enrollment token (with 0 => unlimited/never), refuse delete while active, revoke, then delete
+        creds_pg = await client.get("/settings?tab=credentials")
+        csrf = _extract_csrf(creds_pg.text)
+        await client.post(
+            "/agents/enrollments/create",
+            data={"csrf_token": csrf, "label": "TempToken", "expires_hours": "0", "max_uses": "0"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            enr = (await session.execute(select(AgentEnrollment).where(AgentEnrollment.label == "TempToken"))).scalar_one()
+            assert enr.expires_at is None and enr.max_uses is None
+            enr_id = enr.id
+
+        # Cannot delete while active
+        r_del_active = await client.post(f"/agents/enrollments/{enr_id}/delete", data={"csrf_token": csrf})
+        assert r_del_active.status_code == 303 and "err=" in r_del_active.headers["location"]
+
+        # Revoke -> Settings renders Remove button -> Delete succeeds
+        r_rev = await client.post(f"/agents/enrollments/{enr_id}/revoke", data={"csrf_token": csrf})
+        assert r_rev.status_code == 303
+        creds_rev = await client.get("/settings?tab=credentials")
+        assert f'/agents/enrollments/{enr_id}/delete' in creds_rev.text
+
+        r_del = await client.post(f"/agents/enrollments/{enr_id}/delete", data={"csrf_token": csrf})
+        assert r_del.status_code == 303 and "ok=" in r_del.headers["location"]
+        async with app.state.runtime.session_factory() as session:
+            assert await session.get(AgentEnrollment, enr_id) is None
+
+        # #79: MissingGreenlet regression & SSE replay on already-finished run
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "fail-host", "address": "192.0.2.199", "os_family": "linux"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            fh = (await session.execute(select(Host).where(Host.hostname == "fail-host"))).scalar_one()
+            fh_id = fh.id
+
+        # Force an SSH failure (no credential configured) — must NOT crash with MissingGreenlet and must finalize cleanly
+        run_id = await app.state.runtime.orchestrator.create_and_start_run(
+            host_ids=[fh_id], job_type="script", job_name="Fail Check", config={"script": "hostname"}
+        )
+        for _ in range(40):
+            async with app.state.runtime.session_factory() as session:
+                jr = await session.get(JobRun, run_id)
+                if jr and jr.status in ("succeeded", "failed", "partial"):
+                    break
+            await asyncio.sleep(0.05)
+        async with app.state.runtime.session_factory() as session:
+            jr = await session.get(JobRun, run_id)
+            assert jr is not None and jr.status == "failed"
+
+        # Subscribing to an already-finished run replays host_finished & run_finished immediately without hanging
+        events = []
+        async for chunk in app.state.runtime.orchestrator.subscribe(run_id):
+            events.append(chunk)
+        joined = "".join(events)
+        assert "event: host_finished" in joined and "event: run_finished" in joined
+
+        # #81: API /api/v1/jobs/run blocks offboard job_type
+        raw_tok, prefix, tok_hash = generate_prefixed_token("lux_api")
+        async with app.state.runtime.session_factory() as session:
+            session.add(ApiToken(name="ci", token_prefix=prefix, token_hash=tok_hash, scopes=["fleet:read", "fleet:run"]))
+            await session.commit()
+        r_api_bad = await client.post(
+            "/api/v1/jobs/run",
+            headers={"Authorization": f"Bearer {raw_tok}"},
+            json={"job_type": "offboard", "host_ids": [fh_id], "config": {"delete_host_on_success": True}},
+        )
+        assert r_api_bad.status_code == 400
+
+        # #83: Windows quick snippet uses data-snippet (no broken \" in onclick) & unauthenticated AJAX returns 401 JSON
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "win-snip", "address": "192.0.2.198", "os_family": "windows"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            wh = (await session.execute(select(Host).where(Host.hostname == "win-snip"))).scalar_one()
+            wh_id = wh.id
+        wdetail = await client.get(f"/hosts/{wh_id}")
+        assert 'data-snippet="Get-Service | Where-Object {$_.StartType -eq \'Automatic\'' in wdetail.text
+        assert "const _LUX_HOST_NAME =" in wdetail.text
+
+        # Unauthenticated AJAX host action returns 401 JSON instead of HTML 303 redirect
+        client.cookies.clear()
+        r_unauth = await client.post(
+            f"/hosts/{wh_id}/scan",
+            data={"csrf_token": csrf},
+            headers={"Accept": "application/json"},
+        )
+        assert r_unauth.status_code == 401 and r_unauth.json()["ok"] is False
+
 
 
 

@@ -95,7 +95,29 @@ trap 'rm -f "$STACK_TMP" "$DEDUP_TMP"' EXIT HUP INT TERM
 : > "$DEDUP_TMP"
 
 # Primary source: docker compose ls --all (catches stopped stacks too)
-$DOCKER_CMD compose ls --all --format '{{{{.Name}}}}|{{{{.ConfigFiles}}}}|' 2>/dev/null >> "$STACK_TMP" || true
+# Note: docker compose ls --format only accepts 'json' or 'table' (not custom Go templates).
+if command -v python3 >/dev/null 2>&1; then
+    $DOCKER_CMD compose ls --all --format json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and item.get("Name"):
+                print(f"{{item.get(\"Name\", \"\")}}|{{item.get(\"ConfigFiles\", \"\")}}|")
+except Exception:
+    pass
+' >> "$STACK_TMP" 2>/dev/null || true
+else
+    $DOCKER_CMD compose ls --all 2>/dev/null | awk 'NR > 1 && $1 != "" {{
+        name = $1;
+        cfg = "";
+        for (i = 3; i <= NF; i++) {{
+            if (substr($i, 1, 1) == "/") {{ cfg = $i; break; }}
+        }}
+        print name "|" cfg "|";
+    }}' >> "$STACK_TMP" 2>/dev/null || true
+fi
 
 # Secondary source: container labels (fallback for older Compose v2 formatting or POSIX-only hosts)
 $DOCKER_CMD ps -a --format '{{{{.Label "com.docker.compose.project"}}}}|{{{{.Label "com.docker.compose.project.config_files"}}}}|{{{{.Label "com.docker.compose.project.working_dir"}}}}' 2>/dev/null \\
@@ -387,8 +409,9 @@ if [ "$DO_KERNEL_CLEANUP" = "1" ]; then
         echo "[*] Identifying Linux kernels..."
         CURRENT_KERNEL=$(uname -r)
 
-        # Metapackages (linux-image-generic, proxmox-kernel-X.Y, pve-kernel-X.Y) never enter purge candidates.
-        mapfile -t INSTALLED_KERNELS < <(dpkg-query -W -f='${{Package}}\\n' 2>/dev/null \\
+        # Metapackages (linux-image-generic, proxmox-kernel-X.Y, pve-kernel-X.Y) and residual-config (rc) packages never enter candidates.
+        mapfile -t INSTALLED_KERNELS < <(dpkg-query -W -f='${{Status}}\\t${{Package}}\\n' 2>/dev/null \\
+            | awk -F'\\t' '$1 == "install ok installed" {{print $2}}' \\
             | grep -E '^(linux-image(-generic)?-[0-9]+\\.[0-9]+|linux-image-[0-9]+\\.[0-9]+\\.[0-9]+|pve-kernel-[0-9]+\\.[0-9]+\\.[0-9]+|proxmox-kernel-[0-9]+\\.[0-9]+\\.[0-9]+)' \\
             | sort -uV || true)
 
