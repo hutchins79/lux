@@ -688,6 +688,17 @@ async def test_v025_agent_reveal_server_types_and_docker_collector(tmp_path: Pat
         assert "lux_enr_" in cdata["win_cmd"] and "powershell" in cdata["win_cmd"].lower() or "irm " in cdata["win_cmd"].lower() or "Invoke-WebRequest" in cdata["win_cmd"]
         assert "lux_enr_" in cdata["linux_cmd"] and "curl " in cdata["linux_cmd"]
 
+        # Legacy pre-v0.2.5 token (encrypted_token=None) shows Rotate & Reveal and upgrades cleanly
+        async with app.state.runtime.session_factory() as session:
+            enr = await session.get(AgentEnrollment, enr_id)
+            enr.encrypted_token = None
+            await session.commit()
+        nets_legacy = await client.get("/networks")
+        assert f'action="/agents/enrollments/{enr_id}/rotate"' in nets_legacy.text
+        r_rot = await client.post(f"/agents/enrollments/{enr_id}/rotate", data={"csrf_token": csrf})
+        assert r_rot.status_code == 303 and "reveal=" in r_rot.headers["location"]
+        assert (await client.get(f"/agents/enrollments/{enr_id}/commands")).status_code == 200
+
         # Revoking clears encrypted_token and blocks future reveal
         r_rev = await client.post(f"/agents/enrollments/{enr_id}/revoke", data={"csrf_token": csrf})
         assert r_rev.status_code == 303
@@ -766,6 +777,171 @@ async def test_v025_agent_reveal_server_types_and_docker_collector(tmp_path: Pat
         assert "Dockge" in detail.text
         assert "Docker (3 up · 2 stacks)" in detail.text
         assert "louislam/dockge:1" in detail.text
+
+
+@pytest.mark.asyncio
+async def test_v026_fleet_actions_run_retry_schedule_now_docker_and_quick_exec(tmp_path: Path) -> None:
+    """#61-#65: Scan All / Patch Pending / Reboot Pending / Reboot All, Bulk Type, Run Retry, Schedule Run Now, Docker controls, Quick Command."""
+    from datetime import UTC, datetime
+
+    from lux.db.models import HostRunResult, JobRun, JobTemplate, Schedule
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        dash = await client.get("/")
+        assert dash.status_code == 200
+        assert 'value="scan_all"' in dash.text
+        assert 'value="reboot_all"' in dash.text
+        assert 'value="reboot_pending"' in dash.text
+        csrf = _extract_csrf(dash.text)
+
+        assets = await client.get("/assets")
+        assert assets.status_code == 200
+        assert 'value="scan_all"' in assets.text
+        assert 'value="reboot_all"' in assets.text
+        assert "luxSubmitBulk('set_type')" in assets.text
+
+        # Create 3 hosts: one reboot_required, one maintenance_mode, one normal
+        for hn, ip in (("srv-1", "192.0.2.61"), ("srv-2", "192.0.2.62"), ("srv-maint", "192.0.2.63")):
+            await client.post(
+                "/hosts/add",
+                data={"csrf_token": csrf, "hostname": hn, "address": ip, "os_family": "linux"},
+            )
+        async with app.state.runtime.session_factory() as session:
+            h1 = (await session.execute(select(Host).where(Host.hostname == "srv-1"))).scalar_one()
+            h2 = (await session.execute(select(Host).where(Host.hostname == "srv-2"))).scalar_one()
+            hm = (await session.execute(select(Host).where(Host.hostname == "srv-maint"))).scalar_one()
+            h1.reboot_required = True
+            h1.pending_updates_count = 2
+            hm.reboot_required = True
+            hm.maintenance_mode = True
+            await session.commit()
+            h1_id, h2_id, hm_id = h1.id, h2.id, hm.id
+
+        # Bulk set_type
+        r_type = await client.post(
+            "/hosts/bulk",
+            data={"csrf_token": csrf, "action": "set_type", "server_type": "docker", "host_ids": [h1_id, h2_id]},
+        )
+        assert r_type.status_code == 303 and "ok=" in r_type.headers["location"]
+        async with app.state.runtime.session_factory() as session:
+            assert (await session.get(Host, h1_id)).server_type == "docker"
+            assert (await session.get(Host, h2_id)).server_type == "docker"
+
+        # Mock orchestrator so fleet-actions & triggers don't spawn background SSH connections
+        started_calls: list[dict] = []
+
+        async def _fake_start(**kwargs):
+            started_calls.append(kwargs)
+            return "fake-run-123"
+
+        async def _fake_start_tpl(tpl_id, **kwargs):
+            started_calls.append({"template_id": tpl_id, **kwargs})
+            return "fake-sched-run-456"
+
+        with (
+            patch.object(app.state.runtime.orchestrator, "create_and_start_run", side_effect=_fake_start),
+            patch.object(app.state.runtime.orchestrator, "start_from_template", side_effect=_fake_start_tpl),
+        ):
+            # #61: Scan All hits all 3 local hosts
+            r_scan_all = await client.post(
+                "/hosts/fleet-action",
+                data={"csrf_token": csrf, "action": "scan_all", "next_url": "/"},
+            )
+            assert r_scan_all.status_code == 303 and r_scan_all.headers["location"] == "/runs/fake-run-123"
+            assert set(started_calls[-1]["host_ids"]) == {h1_id, h2_id, hm_id}
+            assert started_calls[-1]["job_type"] == "inventory"
+
+            # #61: Reboot Pending hits ONLY h1 (skips maintenance_mode hm)
+            r_reb_p = await client.post(
+                "/hosts/fleet-action",
+                data={"csrf_token": csrf, "action": "reboot_pending", "next_url": "/assets"},
+            )
+            assert r_reb_p.status_code == 303 and r_reb_p.headers["location"] == "/runs/fake-run-123"
+            assert started_calls[-1]["host_ids"] == [h1_id]
+            assert started_calls[-1]["job_type"] == "reboot"
+
+            # #61: Reboot All hits h1 and h2 (skips maintenance_mode hm)
+            r_reb_all = await client.post(
+                "/hosts/fleet-action",
+                data={"csrf_token": csrf, "action": "reboot_all", "next_url": "/assets"},
+            )
+            assert r_reb_all.status_code == 303 and r_reb_all.headers["location"] == "/runs/fake-run-123"
+            assert set(started_calls[-1]["host_ids"]) == {h1_id, h2_id}
+
+            # #64: Docker container action rejects unsafe name and allows valid restart
+            r_bad_docker = await client.post(
+                f"/hosts/{h1_id}/docker/action",
+                data={"csrf_token": csrf, "container_name": "bad;rm -rf /", "docker_action": "restart"},
+            )
+            assert r_bad_docker.status_code == 303 and "err=" in r_bad_docker.headers["location"]
+
+            r_ok_docker = await client.post(
+                f"/hosts/{h1_id}/docker/action",
+                data={"csrf_token": csrf, "container_name": "dockge", "docker_action": "restart"},
+            )
+            assert r_ok_docker.status_code == 303 and r_ok_docker.headers["location"] == "/runs/fake-run-123"
+            assert "docker restart 'dockge'" in started_calls[-1]["config"]["script"]
+
+            # #65: Quick Command on Host Detail
+            r_exec = await client.post(
+                f"/hosts/{h1_id}/exec",
+                data={"csrf_token": csrf, "label": "Check Disk", "script": "df -h"},
+            )
+            assert r_exec.status_code == 303 and r_exec.headers["location"] == "/runs/fake-run-123"
+            assert started_calls[-1]["job_name"] == "Check Disk"
+            assert started_calls[-1]["config"]["script"] == "df -h"
+
+            # #62: Run Console Retry Failed targets only failed host
+            async with app.state.runtime.session_factory() as session:
+                run = JobRun(
+                    job_name="Mixed Run",
+                    job_type="inventory",
+                    triggered_by="admin",
+                    rollout_strategy="parallel",
+                    status="partial",
+                    summary={"total": 2, "succeeded": 1, "failed": 1},
+                    started_at=datetime.now(UTC),
+                )
+                session.add(run)
+                await session.flush()
+                session.add_all([
+                    HostRunResult(job_run_id=run.id, host_id=h1_id, hostname="srv-1", status="succeeded"),
+                    HostRunResult(job_run_id=run.id, host_id=h2_id, hostname="srv-2", status="failed"),
+                ])
+                await session.commit()
+                mixed_run_id = run.id
+
+            run_pg = await client.get(f"/runs/{mixed_run_id}")
+            assert run_pg.status_code == 200
+            assert "Retry Failed (1)" in run_pg.text
+            assert f'href="/hosts/{h1_id}"' in run_pg.text
+
+            r_retry = await client.post(f"/runs/{mixed_run_id}/retry-failed", data={"csrf_token": csrf})
+            assert r_retry.status_code == 303 and r_retry.headers["location"] == "/runs/fake-run-123"
+            assert started_calls[-1]["host_ids"] == [h2_id]
+
+            # #63: Schedule Run Now
+            async with app.state.runtime.session_factory() as session:
+                tpl = (await session.execute(select(JobTemplate).limit(1))).scalar_one()
+                sched = Schedule(
+                    name="Nightly Check",
+                    job_template_id=tpl.id,
+                    target_selector={"os_family": "linux"},
+                    cron_expr="0 3 * * *",
+                    timezone="UTC",
+                    is_enabled=True,
+                )
+                session.add(sched)
+                await session.commit()
+                sched_id = sched.id
+
+            sched_pg = await client.get("/schedules")
+            assert f'action="/schedules/{sched_id}/run-now"' in sched_pg.text
+            r_now = await client.post(f"/schedules/{sched_id}/run-now", data={"csrf_token": csrf})
+            assert r_now.status_code == 303 and r_now.headers["location"] == "/runs/fake-sched-run-456"
+            assert started_calls[-1]["target_selector"] == {"os_family": "linux"}
+
 
 
 

@@ -29,9 +29,16 @@
           </td>
           <td data-label="Template" class="subtext">{{ s.job_template.name if s.job_template else '—' }}</td>
           <td data-label="Cron" class="mono subtext">{{ s.cron_expr }} ({{ s.timezone }})</td>
-          <td data-label="Next Run" class="mono subtext">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</td>
+          <td data-label="Next Run" class="mono subtext">
+            <div>{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</div>
+            {% if s.last_run_at %}<div style="font-size:11px;opacity:0.75;">Last: {{ s.last_run_at.strftime('%m-%d %H:%M') }}</div>{% endif %}
+          </td>
           <td class="cell-actions" style="text-align:right;white-space:nowrap;">
             {% if user_role in ('admin', 'operator') %}
+            <form method="post" action="/schedules/{{ s.id }}/run-now" style="display:inline;">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <button type="submit" class="btn btn-primary btn-sm">Run Now</button>
+            </form>
             <button
               type="button"
               class="btn btn-sm"

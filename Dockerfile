@@ -1,7 +1,7 @@
 # ---- Stage 1: Cross-compile zero-dependency Go lux-agent binaries ----
 FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS agent-builder
 
-ARG AGENT_VERSION=0.2.5
+ARG AGENT_VERSION=0.2.6
 ARG AGENT_SERVICE_NAME=lux-agent
 ARG AGENT_DISPLAY_NAME="Lux Asset Agent"
 

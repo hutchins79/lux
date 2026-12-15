@@ -46,6 +46,7 @@ from lux.web.deps import (
 )
 
 _SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$")
+_SAFE_CONTAINER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 
 router = APIRouter()
 
@@ -416,6 +417,8 @@ async def asset_inventory(
             {
                 "hosts": filtered,
                 "total_hosts_count": len(all_hosts),
+                "reboot_pending_count": sum(1 for h in all_hosts if h.reboot_required and not h.remote_instance_id and not h.maintenance_mode),
+                "pending_patch_count": sum(1 for h in all_hosts if h.pending_updates_count > 0 and not h.remote_instance_id and not h.maintenance_mode),
                 "all_tags": all_tags,
                 "networks": networks,
                 "credentials": credentials,
@@ -527,6 +530,100 @@ async def export_hosts_json(request: Request):
     )
 
 
+@router.post("/hosts/fleet-action")
+async def fleet_wide_action(
+    request: Request,
+    csrf_token: str = Form(...),
+    action: str = Form(...),
+    next_url: str = Form("/assets"),
+):
+    """Trigger fleet-wide Scan All, Patch Pending, Reboot Pending, or Reboot All across local managed hosts."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    dest_base = next_url.strip() if next_url.strip().startswith("/") and not next_url.strip().startswith("//") else "/assets"
+    sep = "&" if "?" in dest_base else "?"
+
+    async with rt.session_factory() as session:
+        local_hosts = (
+            await session.execute(
+                select(Host)
+                .where(Host.remote_instance_id.is_(None), Host.status.in_(("active", "offline")))
+                .order_by(Host.hostname)
+            )
+        ).scalars().all()
+
+        if action == "scan_all":
+            targets = [h.id for h in local_hosts]
+            if not targets:
+                return RedirectResponse(url=f"{dest_base}{sep}err={quote_plus('No local hosts available to scan.')}", status_code=303)
+            run_id = await rt.orchestrator.create_and_start_run(
+                host_ids=targets,
+                job_type="inventory",
+                job_name="Fleet-Wide Inventory Scan",
+                triggered_by=auth,
+            )
+            await record_audit(session, actor=auth, action="fleet_scan_all", summary=f"{len(targets)} host(s)")
+            return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+        if action == "patch_pending":
+            targets = [h.id for h in local_hosts if h.pending_updates_count > 0 and not h.maintenance_mode]
+            if not targets:
+                return RedirectResponse(
+                    url=f"{dest_base}{sep}ok={quote_plus('No active non-maintenance hosts have pending updates.')}",
+                    status_code=303,
+                )
+            run_id = await rt.orchestrator.create_and_start_run(
+                host_ids=targets,
+                job_type="os_update",
+                job_name="Fleet Patch (Pending Hosts)",
+                config={"uso_refresh": True, "reboot_policy": "never"},
+                triggered_by=auth,
+            )
+            await record_audit(session, actor=auth, action="fleet_patch_pending", summary=f"{len(targets)} host(s)")
+            return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+        if action == "reboot_pending":
+            targets = [h.id for h in local_hosts if h.reboot_required and not h.maintenance_mode]
+            if not targets:
+                return RedirectResponse(
+                    url=f"{dest_base}{sep}ok={quote_plus('No active non-maintenance hosts currently require a reboot.')}",
+                    status_code=303,
+                )
+            run_id = await rt.orchestrator.create_and_start_run(
+                host_ids=targets,
+                job_type="reboot",
+                job_name="Reboot Pending Hosts",
+                config={"verify_after_reboot": True, "reboot_initial_delay": 15},
+                triggered_by=auth,
+            )
+            await record_audit(session, actor=auth, action="fleet_reboot_pending", summary=f"{len(targets)} host(s)")
+            return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+        if action == "reboot_all":
+            targets = [h.id for h in local_hosts if not h.maintenance_mode]
+            if not targets:
+                return RedirectResponse(
+                    url=f"{dest_base}{sep}err={quote_plus('No active non-maintenance hosts available to reboot.')}",
+                    status_code=303,
+                )
+            run_id = await rt.orchestrator.create_and_start_run(
+                host_ids=targets,
+                job_type="reboot",
+                job_name="Reboot All Hosts",
+                config={"verify_after_reboot": True, "reboot_initial_delay": 15},
+                triggered_by=auth,
+            )
+            await record_audit(session, actor=auth, action="fleet_reboot_all", summary=f"{len(targets)} host(s)")
+            return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+    return RedirectResponse(url=f"{dest_base}{sep}err={quote_plus('Unknown fleet action.')}", status_code=303)
+
+
 @router.post("/hosts/bulk")
 async def bulk_host_action(
     request: Request,
@@ -535,6 +632,7 @@ async def bulk_host_action(
     host_ids: list[str] = Form(default=[]),
     tag_value: str = Form(""),
     network_id: str = Form(""),
+    server_type: str = Form(""),
     template_id: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
@@ -601,6 +699,12 @@ async def bulk_host_action(
                     h.network_id = network_id or None
             await session.commit()
             msg = f"Updated network assignment for {len(hosts)} host(s)."
+        elif action == "set_type" and server_type in SERVER_TYPE_LABELS:
+            for h in hosts:
+                if not h.remote_instance_id:
+                    h.server_type = server_type
+            await session.commit()
+            msg = f"Set server type to {SERVER_TYPE_LABELS[server_type]} for {len(hosts)} host(s)."
         elif action in ("maintenance_on", "maintenance_off"):
             state = action == "maintenance_on"
             for h in hosts:
@@ -1114,6 +1218,79 @@ async def host_proxmox_snapshot_action(
             return RedirectResponse(url=f"/hosts/{host_id}?ok={quote_plus(msg)}", status_code=303)
         except Exception as exc:
             return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(f'Snapshot action failed: {exc}')}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/docker/action")
+async def docker_container_action(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    container_name: str = Form(...),
+    docker_action: str = Form("restart"),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    cname = container_name.strip()
+    act = docker_action.strip().lower()
+    if act not in ("restart", "start", "stop") or not _SAFE_CONTAINER_RE.match(cname):
+        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Invalid Docker container or action.')}", status_code=303)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or host.remote_instance_id is not None:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Host not found or remote.')}", status_code=303)
+        script = (
+            f"if docker ps -q >/dev/null 2>&1; then docker {act} '{cname}'; "
+            f"else sudo -n docker {act} '{cname}'; fi"
+        )
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="script",
+            job_name=f"Docker {act.title()}: {cname}",
+            config={"script": script},
+            triggered_by=auth,
+        )
+        await record_audit(session, actor=auth, action=f"docker_{act}", target=host.hostname, summary=cname)
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
+
+
+@router.post("/hosts/{host_id}/exec")
+async def exec_host_command(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    script: str = Form(...),
+    label: str = Form(""),
+):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    cmd = script.strip()
+    if not cmd:
+        return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus('Enter a command to execute.')}", status_code=303)
+    rt = get_runtime(request)
+    job_label = label.strip()[:100] or "Quick Command"
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host:
+            return RedirectResponse(url=f"/assets?err={quote_plus('Host not found.')}", status_code=303)
+        try:
+            run_id = await rt.orchestrator.create_and_start_run(
+                host_ids=[host_id],
+                job_type="script",
+                job_name=job_label,
+                config={"script": cmd},
+                triggered_by=auth,
+            )
+        except ValueError as exc:
+            return RedirectResponse(url=f"/hosts/{host_id}?err={quote_plus(str(exc))}", status_code=303)
+        await record_audit(session, actor=auth, action="host_quick_exec", target=host.hostname, summary=job_label)
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
 @router.post("/hosts/{host_id}/service/restart")

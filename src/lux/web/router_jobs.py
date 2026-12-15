@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -682,6 +683,76 @@ async def cancel_canary_run(request: Request, run_id: str, csrf_token: str = For
     return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Rollout halted at canary gate.')}", status_code=303)
 
 
+@router.post("/runs/{run_id}/retry-failed")
+async def retry_failed_hosts(request: Request, run_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        run = (
+            await session.execute(
+                select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id)
+            )
+        ).scalar_one_or_none()
+        if not run:
+            return RedirectResponse(url=f"/jobs?tab=runs&err={quote_plus('Job run not found.')}#jobs-runs", status_code=303)
+        failed_ids = list(dict.fromkeys(r.host_id for r in run.results if r.status == "failed" and r.host_id))
+        if not failed_ids:
+            return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('No failed hosts to retry.')}", status_code=303)
+        try:
+            new_id = await rt.orchestrator.create_and_start_run(
+                host_ids=failed_ids,
+                job_type=run.job_type,
+                job_name=f"{run.job_name} (Retry Failed)",
+                config=dict(run.config_snapshot or {}),
+                rollout_strategy=run.rollout_strategy,
+                triggered_by=auth,
+                job_template_id=run.job_template_id,
+            )
+        except ValueError as exc:
+            return RedirectResponse(url=f"/runs/{run_id}?err={quote_plus(str(exc))}", status_code=303)
+        await record_audit(session, actor=auth, action="run_retry_failed", target=run.id[:8], summary=f"{len(failed_ids)} host(s)")
+    return RedirectResponse(url=f"/runs/{new_id}", status_code=303)
+
+
+@router.post("/runs/{run_id}/rerun")
+async def rerun_job(request: Request, run_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        run = (
+            await session.execute(
+                select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id)
+            )
+        ).scalar_one_or_none()
+        if not run:
+            return RedirectResponse(url=f"/jobs?tab=runs&err={quote_plus('Job run not found.')}#jobs-runs", status_code=303)
+        host_ids = list(dict.fromkeys(r.host_id for r in run.results if r.host_id))
+        if not host_ids:
+            return RedirectResponse(url=f"/runs/{run_id}?err={quote_plus('Original target hosts no longer exist.')}", status_code=303)
+        try:
+            new_id = await rt.orchestrator.create_and_start_run(
+                host_ids=host_ids,
+                job_type=run.job_type,
+                job_name=run.job_name,
+                config=dict(run.config_snapshot or {}),
+                rollout_strategy=run.rollout_strategy,
+                triggered_by=auth,
+                job_template_id=run.job_template_id,
+            )
+        except ValueError as exc:
+            return RedirectResponse(url=f"/runs/{run_id}?err={quote_plus(str(exc))}", status_code=303)
+        await record_audit(session, actor=auth, action="run_rerun", target=run.id[:8], summary=f"{len(host_ids)} host(s)")
+    return RedirectResponse(url=f"/runs/{new_id}", status_code=303)
+
+
 @router.get("/runs/{run_id}/transcript.txt")
 async def download_run_transcript(request: Request, run_id: str):
     auth = require_admin_or_redirect(request)
@@ -844,6 +915,32 @@ async def edit_schedule(
             return RedirectResponse(url=f"/schedules?err={quote_plus(f'Could not update schedule: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="schedule_updated", target=row.name)
     return RedirectResponse(url=f"/schedules?ok={quote_plus(f'Schedule {name.strip()} updated.')}", status_code=303)
+
+
+@router.post("/schedules/{schedule_id}/run-now")
+async def run_schedule_now(request: Request, schedule_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        row = await session.get(Schedule, schedule_id)
+        if not row:
+            return RedirectResponse(url=f"/schedules?err={quote_plus('Schedule not found.')}", status_code=303)
+        try:
+            run_id = await rt.orchestrator.start_from_template(
+                row.job_template_id,
+                target_selector=dict(row.target_selector or {}),
+                triggered_by=f"{auth} (schedule:{row.name})",
+            )
+        except Exception as exc:
+            return RedirectResponse(url=f"/schedules?err={quote_plus(str(exc))}", status_code=303)
+        row.last_run_at = datetime.now(UTC)
+        await session.commit()
+        await record_audit(session, actor=auth, action="schedule_run_now", target=row.name)
+    return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
 @router.post("/schedules/{schedule_id}/toggle")

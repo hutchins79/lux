@@ -332,6 +332,38 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
         )
 
 
+@router.post("/agents/enrollments/{enrollment_id}/rotate")
+async def rotate_enrollment_token(request: Request, enrollment_id: str, csrf_token: str = Form(...)):
+    """Rotate an active enrollment token's secret so its install commands can be revealed anytime (existing enrolled hosts are unaffected)."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+
+    full_tok, prefix, tok_hash = generate_prefixed_token("lux_enr")
+    async with rt.session_factory() as session:
+        row = await session.get(AgentEnrollment, enrollment_id)
+        if not row or not row.is_active:
+            return RedirectResponse(
+                url=f"/networks?err={quote_plus('Enrollment token not found or already revoked.')}#net-agents",
+                status_code=303,
+            )
+        row.token_prefix = prefix
+        row.token_hash = tok_hash
+        row.encrypted_token = rt.vault.encrypt_json({"token": full_tok}, aad=f"agent_enrollment:{row.id}")
+        label = row.label
+        await session.commit()
+        await record_audit(session, actor=auth, action="agent_enrollment_rotated", target=label)
+
+    reveal_key = rt.one_time_secrets.put({"kind": "enrollment", "label": label, "token": full_tok}, owner=auth)
+    return RedirectResponse(
+        url=f"/networks?reveal={reveal_key}&ok={quote_plus('Enrollment token rotated — Show Commands is now enabled for this token.')}#net-agents",
+        status_code=303,
+    )
+
+
 @router.post("/agents/enrollments/{enrollment_id}/revoke")
 async def revoke_enrollment_token(request: Request, enrollment_id: str, csrf_token: str = Form(...)):
     auth = require_admin_or_redirect(request)

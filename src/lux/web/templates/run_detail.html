@@ -3,6 +3,20 @@
 {% block heading %}Live Run Console: {{ run.job_name }}{% endblock %}
 
 {% block topbar_actions %}
+  <a href="/jobs?tab=runs#jobs-runs" class="btn btn-sm">All Runs</a>
+  {% set failed_count = run.results | selectattr('status', 'equalto', 'failed') | list | length %}
+  {% if user_role in ('admin', 'operator') and run.status not in ('queued', 'running', 'paused_canary') %}
+    {% if failed_count > 0 %}
+    <form method="post" action="/runs/{{ run.id }}/retry-failed" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit" class="btn btn-primary btn-sm">Retry Failed ({{ failed_count }})</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/runs/{{ run.id }}/rerun" style="display:inline;" data-confirm="Re-run {{ run.job_name }} on all {{ run.results|length }} target host(s)?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit" class="btn btn-sm">Re-Run</button>
+    </form>
+  {% endif %}
   <a href="/runs/{{ run.id }}/transcript.txt" class="btn btn-sm">Download Transcript</a>
 {% endblock %}
 
@@ -39,7 +53,13 @@
 <div class="card" id="card-{{ r.id }}">
   <div class="card-header">
     <div>
-      <h3 class="card-title">{{ r.hostname }}</h3>
+      <h3 class="card-title">
+        {% if r.host_id %}
+        <a href="/hosts/{{ r.host_id }}" class="host-link">{{ r.hostname }}</a>
+        {% else %}
+        {{ r.hostname }}
+        {% endif %}
+      </h3>
       <div class="card-subtitle mono">
         Transport: {{ r.transport_used }}
         {% if r.credential_used %} &middot; Cred: {{ r.credential_used }}{% endif %}

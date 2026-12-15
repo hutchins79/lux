@@ -24,6 +24,7 @@
   <details class="action-menu">
     <summary class="btn btn-sm btn-icon" aria-label="More host actions" title="More actions">&#8943;</summary>
     <div class="action-menu-list">
+      <button type="button" class="action-menu-item" onclick="this.closest('details').removeAttribute('open'); document.getElementById('host-cmd-modal').showModal();">Run Command...</button>
       <form method="post" action="/hosts/{{ host.id }}/reboot" data-confirm="Reboot {{ host.hostname }} now? Active sessions will be disconnected.">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Reboot Host</button>
@@ -211,7 +212,17 @@
             {% if ddata.get('containers') %}
             <div class="table-wrap" style="max-height:280px;overflow-y:auto;">
               <table class="responsive-table">
-                <thead><tr><th>Container</th><th>Stack</th><th>Image</th><th>Status</th></tr></thead>
+                <thead>
+                  <tr>
+                    <th>Container</th>
+                    <th>Stack</th>
+                    <th>Image</th>
+                    <th>Status</th>
+                    {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
+                    <th style="text-align:right;">Control</th>
+                    {% endif %}
+                  </tr>
+                </thead>
                 <tbody>
                   {% for c in ddata.get('containers', []) %}
                   <tr>
@@ -219,6 +230,31 @@
                     <td data-label="Stack" class="subtext">{{ c.stack or '—' }}</td>
                     <td data-label="Image" class="mono subtext">{{ c.image }}</td>
                     <td data-label="Status"><span class="badge {% if c.state == 'running' %}badge-ok{% else %}badge-muted{% endif %}">{{ c.status or c.state }}</span></td>
+                    {% if user_role in ('admin', 'operator') and not host.remote_instance_id %}
+                    <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                      {% if c.state == 'running' %}
+                      <form method="post" action="/hosts/{{ host.id }}/docker/action" style="display:inline;" data-confirm="Restart container {{ c.name }}?">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="container_name" value="{{ c.name }}" />
+                        <input type="hidden" name="docker_action" value="restart" />
+                        <button type="submit" class="btn btn-sm">Restart</button>
+                      </form>
+                      <form method="post" action="/hosts/{{ host.id }}/docker/action" style="display:inline;" data-confirm="Stop container {{ c.name }}?">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="container_name" value="{{ c.name }}" />
+                        <input type="hidden" name="docker_action" value="stop" />
+                        <button type="submit" class="btn btn-ghost btn-sm">Stop</button>
+                      </form>
+                      {% else %}
+                      <form method="post" action="/hosts/{{ host.id }}/docker/action" style="display:inline;">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                        <input type="hidden" name="container_name" value="{{ c.name }}" />
+                        <input type="hidden" name="docker_action" value="start" />
+                        <button type="submit" class="btn btn-primary btn-sm">Start</button>
+                      </form>
+                      {% endif %}
+                    </td>
+                    {% endif %}
                   </tr>
                   {% endfor %}
                 </tbody>
@@ -546,6 +582,48 @@
     </form>
   </div>
 </section>
+{% endif %}
+
+<!-- Quick Command Runner Modal -->
+{% if user_role in ('admin', 'operator') %}
+<dialog id="host-cmd-modal" class="modal" style="max-width:640px;width:94vw;">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">Run Command on {{ host.hostname }}</h3>
+      <div class="card-subtitle">{{ 'PowerShell (Windows)' if host.os_family == 'windows' else 'POSIX Shell (Linux)' }} &middot; output streams live in the Run Console.</div>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
+  </div>
+  <form method="post" action="/hosts/{{ host.id }}/exec" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div class="field">
+      <label class="field-label">Quick Snippets</label>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        {% if host.os_family == 'windows' %}
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='hostname; Get-CimInstance Win32_OperatingSystem | Select Caption, LastBootUpTime';">System Info</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='Get-Service | Where-Object {$_.StartType -eq \"Automatic\" -and $_.Status -ne \"Running\"} | Format-Table -AutoSize';">Stopped Auto Services</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress -AutoSize';">IP Addresses</button>
+        {% else %}
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='uptime && free -h && df -h';">System Health</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='(docker ps 2>/dev/null || sudo -n docker ps)';">Docker PS</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='systemctl --failed';">Failed Units</button>
+        {% endif %}
+      </div>
+    </div>
+    <div class="field">
+      <label class="field-label">Run Label (optional)</label>
+      <input type="text" name="label" placeholder="Quick Diagnostic" />
+    </div>
+    <div class="field">
+      <label class="field-label">Command / Script</label>
+      <textarea id="hcm-script" name="script" rows="4" class="mono" placeholder="{{ 'Get-ComputerInfo' if host.os_family == 'windows' else 'uptime && df -h' }}" required></textarea>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="btn btn-primary btn-sm">Execute</button>
+    </div>
+  </form>
+</dialog>
 {% endif %}
 
 <!-- In-Page Host Job History Output Modal -->

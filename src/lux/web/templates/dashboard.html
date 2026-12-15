@@ -3,10 +3,45 @@
 {% block heading %}Dashboard{% endblock %}
 
 {% block topbar_actions %}
-  <a href="/assets" class="btn btn-sm">Asset Inventory</a>
   {% if user_role in ('admin', 'operator') %}
-  <a href="/jobs#jobs-adhoc" class="btn btn-primary btn-sm">Quick Run</a>
+  <form method="post" action="/hosts/fleet-action" style="display:inline;">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <input type="hidden" name="action" value="scan_all" />
+    <input type="hidden" name="next_url" value="/" />
+    <button type="submit" class="btn btn-sm">Scan All</button>
+  </form>
+  <details class="action-menu">
+    <summary class="btn btn-sm">Fleet Actions &#9662;</summary>
+    <div class="action-menu-list">
+      <form method="post" action="/hosts/fleet-action">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="scan_all" />
+        <input type="hidden" name="next_url" value="/" />
+        <button type="submit" class="action-menu-item">Scan All Hosts ({{ kpis.total }})</button>
+      </form>
+      <form method="post" action="/hosts/fleet-action" data-confirm="Install pending OS updates across {{ kpis.pending_hosts }} host(s)? (Maintenance-mode hosts are skipped.)">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="patch_pending" />
+        <input type="hidden" name="next_url" value="/" />
+        <button type="submit" class="action-menu-item">Patch Pending Hosts ({{ kpis.pending_hosts }})</button>
+      </form>
+      <div class="action-menu-sep"></div>
+      <form method="post" action="/hosts/fleet-action" data-confirm="Reboot {{ kpis.reboot_required }} host(s) with pending reboots now? Active sessions will be disconnected.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="reboot_pending" />
+        <input type="hidden" name="next_url" value="/" />
+        <button type="submit" class="action-menu-item">Reboot Pending ({{ kpis.reboot_required }})</button>
+      </form>
+      <form method="post" action="/hosts/fleet-action" data-confirm="REBOOT ALL active non-maintenance hosts now? All active sessions and services will restart.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="reboot_all" />
+        <input type="hidden" name="next_url" value="/" />
+        <button type="submit" class="action-menu-item danger">Reboot All Hosts</button>
+      </form>
+    </div>
+  </details>
   {% endif %}
+  <a href="/assets" class="btn btn-primary btn-sm">Asset Inventory</a>
 {% endblock %}
 
 {% block content %}
@@ -152,8 +187,21 @@
                 {% endfor %}
               </div>
             </td>
-            <td class="cell-actions" style="text-align:right;">
-              <a href="/hosts/{{ h.id }}" class="btn btn-sm">Inspect</a>
+            <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+              {% if user_role in ('admin', 'operator') and not h.remote_instance_id %}
+                {% if h.reboot_required %}
+                <form method="post" action="/hosts/{{ h.id }}/reboot" style="display:inline;" data-confirm="Reboot {{ h.hostname }} now?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-danger btn-sm">Reboot</button>
+                </form>
+                {% else %}
+                <form method="post" action="/hosts/{{ h.id }}/scan" style="display:inline;">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="btn btn-sm">Scan</button>
+                </form>
+                {% endif %}
+              {% endif %}
+              <a href="/hosts/{{ h.id }}" class="btn btn-ghost btn-sm">Inspect</a>
             </td>
           </tr>
           {% endfor %}

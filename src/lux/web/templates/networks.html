@@ -241,7 +241,10 @@
                   {% if e.encrypted_token %}
                   <button type="button" class="btn btn-sm" onclick="luxRevealEnrollmentCommands('{{ e.id }}')">Show Commands</button>
                   {% else %}
-                  <span class="subtext" style="margin-right:6px;" title="Created before command reveal support — generate a new token to re-view commands">Legacy token</span>
+                  <form method="post" action="/agents/enrollments/{{ e.id }}/rotate" style="display:inline;" data-confirm="Rotate secret for {{ e.label }} to reveal install commands? Already-enrolled agents will continue working uninterrupted.">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <button type="submit" class="btn btn-primary btn-sm" title="Legacy pre-v0.2.5 token stored only as a one-way hash — rotate once to reveal and store commands">Rotate &amp; Reveal</button>
+                  </form>
                   {% endif %}
                 <form method="post" action="/agents/enrollments/{{ e.id }}/revoke" style="display:inline;" data-confirm="Revoke enrollment token {{ e.label }}?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />

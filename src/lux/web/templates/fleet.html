@@ -3,6 +3,38 @@
 {% block heading %}Asset Inventory{% endblock %}
 
 {% block topbar_actions %}
+  {% if user_role in ('admin', 'operator') %}
+  <details class="action-menu">
+    <summary class="btn btn-sm">Fleet Actions &#9662;</summary>
+    <div class="action-menu-list">
+      <form method="post" action="/hosts/fleet-action">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="scan_all" />
+        <input type="hidden" name="next_url" value="/assets" />
+        <button type="submit" class="action-menu-item">Scan All Hosts</button>
+      </form>
+      <form method="post" action="/hosts/fleet-action" data-confirm="Install pending OS updates across {{ pending_patch_count }} host(s)? (Maintenance-mode hosts are skipped.)">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="patch_pending" />
+        <input type="hidden" name="next_url" value="/assets" />
+        <button type="submit" class="action-menu-item">Patch Pending ({{ pending_patch_count }})</button>
+      </form>
+      <div class="action-menu-sep"></div>
+      <form method="post" action="/hosts/fleet-action" data-confirm="Reboot {{ reboot_pending_count }} host(s) requiring a reboot now? Active sessions will be disconnected.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="reboot_pending" />
+        <input type="hidden" name="next_url" value="/assets" />
+        <button type="submit" class="action-menu-item">Reboot Pending ({{ reboot_pending_count }})</button>
+      </form>
+      <form method="post" action="/hosts/fleet-action" data-confirm="REBOOT ALL active non-maintenance hosts now? All active sessions and services will restart.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+        <input type="hidden" name="action" value="reboot_all" />
+        <input type="hidden" name="next_url" value="/assets" />
+        <button type="submit" class="action-menu-item danger">Reboot All Hosts</button>
+      </form>
+    </div>
+  </details>
+  {% endif %}
   <details class="action-menu">
     <summary class="btn btn-sm">Export &#9662;</summary>
     <div class="action-menu-list">
@@ -69,6 +101,11 @@
       <input type="text" name="tag_value" placeholder="Tag..." style="width:100px;padding:4px 8px;font-size:12px;" />
       <button type="button" class="btn btn-sm" onclick="luxSubmitBulk('add_tag')">+Tag</button>
       <button type="button" class="btn btn-sm" onclick="luxSubmitBulk('remove_tag')">-Tag</button>
+      <select name="server_type" style="width:auto;max-width:130px;padding:4px 8px;font-size:12px;">
+        <option value="">Type...</option>
+        {% for st_key, st_label in server_types %}<option value="{{ st_key }}">{{ st_label }}</option>{% endfor %}
+      </select>
+      <button type="button" class="btn btn-sm" onclick="luxSubmitBulk('set_type')">Set Type</button>
       {% if networks %}
       <select name="network_id" style="width:auto;max-width:130px;padding:4px 8px;font-size:12px;">
         <option value="">Network...</option>
