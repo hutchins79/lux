@@ -72,6 +72,7 @@ class BackgroundScheduler:
         self._agent_gateway = agent_gateway
         self._task: asyncio.Task[None] | None = None
         self._child_tasks: set[asyncio.Task[None]] = set()
+        self._active_bg_names: set[str] = set()
         self._stop = asyncio.Event()
 
     def start(self) -> None:
@@ -88,6 +89,33 @@ class BackgroundScheduler:
             except asyncio.CancelledError:
                 pass
             self._task = None
+        for child in list(self._child_tasks):
+            child.cancel()
+        if self._child_tasks:
+            await asyncio.gather(*list(self._child_tasks), return_exceptions=True)
+            self._child_tasks.clear()
+        self._active_bg_names.clear()
+
+    def _spawn_isolated(self, name: str, coro_factory) -> bool:
+        """Run a periodic background job in an isolated task without blocking cron evaluation (B8)."""
+        if name in self._active_bg_names:
+            return False
+        self._active_bg_names.add(name)
+
+        async def _runner() -> None:
+            try:
+                await coro_factory()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("Background task '%s' failed: %s", name, exc)
+            finally:
+                self._active_bg_names.discard(name)
+
+        task = asyncio.create_task(_runner(), name=f"lux-bg-{name}")
+        self._child_tasks.add(task)
+        task.add_done_callback(self._child_tasks.discard)
+        return True
 
     async def _loop(self) -> None:
         tick = 0
@@ -95,17 +123,17 @@ class BackgroundScheduler:
             try:
                 await self._check_schedules()
                 if tick % 4 == 1:  # Every ~2 min check host heartbeats & disk alerts
-                    await self.check_host_heartbeats()
+                    self._spawn_isolated("heartbeats", self.check_host_heartbeats)
                 if tick % 5 == 0:  # Every ~2.5 min sync direct-pull & push spoke relay
-                    await self._sync_federated_instances()
-                    await self.push_spoke_to_hub_if_enabled()
+                    self._spawn_isolated("federation_pull", self._sync_federated_instances)
+                    self._spawn_isolated("federation_push", self.push_spoke_to_hub_if_enabled)
                 if tick % 10 == 2:  # Every ~5 min evaluate scheduled CIDR auto-discovery
-                    await self.check_network_discoveries()
+                    self._spawn_isolated("discovery", self.check_network_discoveries)
                 if tick % 20 == 3:  # Every ~10 min evaluate scheduled fleet digest & warranties
-                    await self.check_fleet_digest()
+                    self._spawn_isolated("digest", self.check_fleet_digest)
                 if tick % 120 == 0:  # Hourly metric sampling & retention prune
-                    await self.record_fleet_metrics()
-                    await self._prune_retention()
+                    self._spawn_isolated("metrics", self.record_fleet_metrics)
+                    self._spawn_isolated("retention", self._prune_retention)
             except Exception as exc:
                 log.warning("Scheduler tick error: %s", exc)
             tick += 1

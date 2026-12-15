@@ -33,6 +33,7 @@ from lux.db.models import (
     AuditEvent,
     Credential,
     CustomProbe,
+    Host,
     JobTemplate,
     Network,
     PendingApproval,
@@ -213,6 +214,75 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
             else []
         )
 
+        # Enrich approvals with resolved hostnames, config previews & template-drift checks (B9)
+        all_tpl_rows = (await session.execute(select(JobTemplate))).scalars().all()
+        tpl_by_name = {t.name: t for t in all_tpl_rows}
+        tpl_by_id = {t.id: t for t in all_tpl_rows}
+        appr_host_ids: set[str] = set()
+        for a in approvals:
+            for hid in (a.payload or {}).get("host_ids") or []:
+                appr_host_ids.add(str(hid))
+        host_name_lookup: dict[str, str] = {}
+        if appr_host_ids:
+            for hid, hname in (
+                await session.execute(select(Host.id, Host.hostname).where(Host.id.in_(appr_host_ids)))
+            ).all():
+                host_name_lookup[hid] = hname
+
+        approval_views: list[dict[str, object]] = []
+        for a in approvals:
+            p = dict(a.payload or {})
+            hids = [str(x) for x in (p.get("host_ids") or [])]
+            hnames = list(p.get("host_names") or [host_name_lookup.get(x, x[:8]) for x in hids])
+            tsnap = p.get("template_snapshot") if isinstance(p.get("template_snapshot"), dict) else None
+            tpl_modified = False
+            if tsnap:
+                cur_tpl = tpl_by_id.get(str(tsnap.get("id") or "")) or tpl_by_name.get(str(tsnap.get("name") or ""))
+                if cur_tpl is None:
+                    tpl_modified = True
+                elif (cur_tpl.config or {}) != (tsnap.get("config") or {}) or cur_tpl.job_type != tsnap.get("job_type"):
+                    tpl_modified = True
+            eff_cfg = (tsnap.get("config") if tsnap else p.get("config")) or {}
+            approval_views.append(
+                {
+                    "row": a,
+                    "host_names": hnames,
+                    "template_name": str(p.get("template_name") or (tsnap.get("name") if tsnap else "")),
+                    "job_type": str((tsnap.get("job_type") if tsnap else p.get("job_type")) or a.action),
+                    "rollout_strategy": str(tsnap.get("rollout_strategy") if tsnap else "parallel"),
+                    "script": str(eff_cfg.get("script") or ""),
+                    "config": eff_cfg,
+                    "has_snapshot": bool(tsnap),
+                    "template_modified": tpl_modified,
+                }
+            )
+
+        # Compact Security & Health summary strip (#93)
+        agent_hosts = (
+            await session.execute(
+                select(Host.agent_version, Host.agent_online).where(
+                    Host.remote_instance_id.is_(None),
+                    Host.agent_token_hash.is_not(None),
+                )
+            )
+        ).all()
+        from lux import __version__ as _lux_ver
+
+        agents_total = len(agent_hosts)
+        agents_online = sum(1 for _, on in agent_hosts if on)
+        agents_outdated = sum(1 for ver, _ in agent_hosts if ver and ver != _lux_ver)
+        pw_needs_change = (await _get_set("admin_password_needs_change", "false")) == "true"
+        security_health = {
+            "master_key_isolated": not rt.master_key_on_data_volume,
+            "password_ok": not pw_needs_change,
+            "openapi_disabled": not rt.settings.enable_openapi,
+            "agents_total": agents_total,
+            "agents_online": agents_online,
+            "agents_outdated": agents_outdated,
+            "pending_approvals": sum(1 for a in approvals if a.status == "pending"),
+            "server_version": _lux_ver,
+        }
+
         return await render_page(
             request,
             session,
@@ -242,6 +312,8 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
                 "users": users,
                 "api_tokens": api_tokens,
                 "approvals": approvals,
+                "approval_views": approval_views,
+                "security_health": security_health,
                 "audit_rows": audit_rows,
                 "revealed": revealed,
                 "default_tz": rt.settings.default_timezone,
@@ -1206,11 +1278,32 @@ async def decide_approval(
         if decision == "approve":
             payload = item.payload or {}
             host_ids = list(payload.get("host_ids") or [])
+            tpl_snap = payload.get("template_snapshot") if isinstance(payload.get("template_snapshot"), dict) else None
             tpl_name = payload.get("template_name")
             try:
                 if not host_ids:
                     raise ValueError("Approval payload contains no target host IDs.")
-                if tpl_name:
+                if tpl_snap:
+                    # B9: Execute the exact snapshotted template config captured at request time!
+                    os_filter = str(tpl_snap.get("os_filter") or "any")
+                    resolved_ids = await rt.orchestrator.resolve_targets(
+                        session, {"host_ids": host_ids}, os_filter=os_filter
+                    )
+                    if not resolved_ids:
+                        raise ValueError("No active target hosts matched the approved snapshot selector.")
+                    run_id = await rt.orchestrator.create_and_start_run(
+                        host_ids=resolved_ids,
+                        job_type=str(tpl_snap.get("job_type") or "inventory"),
+                        job_name=str(tpl_snap.get("name") or tpl_name or "Approved Template"),
+                        config=dict(tpl_snap.get("config") or {}),
+                        job_template_id=str(tpl_snap.get("id") or "") or None,
+                        triggered_by=f"approved:{item.token_name}",
+                        rollout_strategy=str(tpl_snap.get("rollout_strategy") or "parallel"),
+                        max_concurrency=int(tpl_snap.get("max_concurrency") or 4),
+                        snapshot_before_run=bool(tpl_snap.get("snapshot_before_run", False)),
+                        snapshot_retention=int(tpl_snap.get("snapshot_retention") or 2),
+                    )
+                elif tpl_name:
                     tpl = (
                         await session.execute(select(JobTemplate).where(JobTemplate.name == tpl_name))
                     ).scalar_one_or_none()

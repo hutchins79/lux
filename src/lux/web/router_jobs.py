@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from datetime import UTC, datetime
 from pathlib import Path
@@ -694,6 +695,47 @@ async def delete_chain(request: Request, chain_id: str, csrf_token: str = Form(.
     return RedirectResponse(url=f"/jobs?ok={quote_plus('Patch chain deleted.')}", status_code=303)
 
 
+def _parse_host_run_highlights(job_type: str, res: HostRunResult) -> list[dict[str, str]]:
+    """Extract concise structured result badges from Linux/Windows update & reboot logs (#92)."""
+    badges: list[dict[str, str]] = []
+    out = (res.stdout_log or "") + "\n" + (res.stderr_log or "")
+    low = out.lower()
+
+    if job_type == "os_update":
+        m_apt = re.search(r"(\d+)\s+upgraded,\s+(\d+)\s+newly installed(?:,\s+(\d+)\s+to remove)?", out)
+        if m_apt:
+            upg = int(m_apt.group(1))
+            new_i = int(m_apt.group(2))
+            if upg == 0 and new_i == 0:
+                badges.append({"text": "0 packages upgraded (up to date)", "cls": "badge-ok"})
+            else:
+                parts = []
+                if upg:
+                    parts.append(f"{upg} upgraded")
+                if new_i:
+                    parts.append(f"{new_i} installed")
+                badges.append({"text": ", ".join(parts), "cls": "badge-info"})
+        elif "nothing to do" in low or "no packages marked for update" in low:
+            badges.append({"text": "Up to date (0 packages)", "cls": "badge-ok"})
+        elif "no pending windows updates" in low or "0 update(s) found" in low:
+            badges.append({"text": "Up to date (0 Windows updates)", "cls": "badge-ok"})
+        else:
+            m_wu = re.search(r"installed\s+(\d+)\s+(?:windows\s+)?update", low)
+            if m_wu:
+                n = int(m_wu.group(1))
+                badges.append({"text": f"{n} Windows update(s) installed", "cls": "badge-info" if n > 0 else "badge-ok"})
+
+    if res.rebooted or "lux_reboot_initiated=true" in low:
+        badges.append({"text": "Rebooted", "cls": "badge-warn"})
+    elif "reboot required" in low or "restart required" in low or "pending reboot" in low:
+        badges.append({"text": "Reboot required", "cls": "badge-danger"})
+
+    if res.status == "pending_approval":
+        badges.append({"text": "Awaiting remote approval", "cls": "badge-info"})
+
+    return badges
+
+
 @router.get("/runs/{run_id}")
 async def run_detail_page(request: Request, run_id: str):
     auth = require_admin_or_redirect(request)
@@ -708,11 +750,24 @@ async def run_detail_page(request: Request, run_id: str):
         ).scalar_one_or_none()
         if not run:
             raise HTTPException(status_code=404, detail="Job run not found.")
+        host_durations = {r.id: _format_duration(r.started_at, r.finished_at) for r in run.results}
+        host_highlights = {r.id: _parse_host_run_highlights(run.job_type, r) for r in run.results}
+        run_duration = _format_duration(run.started_at, run.finished_at)
+        started_epoch = 0
+        if run.started_at:
+            dt = run.started_at if run.started_at.tzinfo else run.started_at.replace(tzinfo=UTC)
+            started_epoch = int(dt.timestamp())
         return await render_page(
             request,
             session,
             "run_detail.html",
-            {"run": run},
+            {
+                "run": run,
+                "host_durations": host_durations,
+                "host_highlights": host_highlights,
+                "run_duration": run_duration,
+                "run_started_epoch": started_epoch,
+            },
             active_nav="jobs",
             username=auth,
         )
@@ -755,6 +810,25 @@ async def cancel_canary_run(request: Request, run_id: str, csrf_token: str = For
             status_code=303,
         )
     return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Rollout halted at canary gate.')}", status_code=303)
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_running_job(request: Request, run_id: str, csrf_token: str = Form(...)):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    ok = await rt.orchestrator.cancel_run(run_id)
+    if not ok:
+        return RedirectResponse(
+            url=f"/runs/{run_id}?err={quote_plus('Run is already finished or cannot be cancelled.')}",
+            status_code=303,
+        )
+    async with rt.session_factory() as session:
+        await record_audit(session, actor=auth, action="run_cancelled", target=run_id[:8])
+    return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus('Cancellation requested for active run.')}", status_code=303)
 
 
 @router.post("/runs/{run_id}/retry-failed")

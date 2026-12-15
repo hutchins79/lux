@@ -2147,6 +2147,272 @@ async def test_v033_phase1_security_and_bug_fixes(tmp_path: Path) -> None:
             assert (await _login(op_cli, "op1", "OpNewPassword2!")).status_code == 303
 
 
+@pytest.mark.asyncio
+async def test_v034_phase2_reliability_cancel_and_ux(tmp_path: Path) -> None:
+    """#89-#93: Startup orphan recovery, federated pending_approval, approval snapshots, mid-run cancel & UX."""
+    import asyncio
+    from datetime import UTC, datetime
+
+    from lux.db.models import ApiToken, HostRunResult, JobRun, PendingApproval
+    from lux.security.auth import generate_prefixed_token
+
+    # --- #89 (B1): Startup orphan recovery on existing SQLite DB ---
+    db_dir = tmp_path / "orphan_db"
+    async with _make_client(db_dir) as (_c1, app1):
+        async with app1.state.runtime.session_factory() as session:
+            h = Host(hostname="orphan-box", address="192.0.2.71", os_family="linux")
+            session.add(h)
+            await session.flush()
+            jr = JobRun(job_name="Orphaned Patch", job_type="os_update", status="running", triggered_by="admin")
+            session.add(jr)
+            await session.flush()
+            hr = HostRunResult(
+                job_run_id=jr.id,
+                host_id=h.id,
+                hostname=h.hostname,
+                transport_used="ssh",
+                status="running",
+            )
+            session.add(hr)
+            await session.commit()
+            orphan_run_id = jr.id
+            orphan_res_id = hr.id
+
+    # Restart app against the same DB -> orphaned run recovered as interrupted, result failed!
+    async with _make_client(db_dir) as (client, app):
+        async with app.state.runtime.session_factory() as session:
+            jr2 = await session.get(JobRun, orphan_run_id)
+            hr2 = await session.get(HostRunResult, orphan_res_id)
+            assert jr2 is not None and jr2.status == "interrupted" and jr2.finished_at is not None
+            assert hr2 is not None and hr2.status == "failed" and "restarted" in (hr2.stderr_log or "").lower()
+
+        await _login(client)
+        csrf = _extract_csrf((await client.get("/")).text)
+
+        # --- #89 (B6): cancel_canary without active gate does not leak into _canary_cancelled ---
+        orch = app.state.runtime.orchestrator
+        assert orch.cancel_canary("nonexistent-run") is False
+        assert "nonexistent-run" not in orch._canary_cancelled
+
+        # --- #89 (B8): Scheduler _spawn_isolated prevents duplicate concurrent task overlap ---
+        sched = app.state.runtime.scheduler
+        gate = asyncio.Event()
+
+        async def _slow_bg() -> None:
+            await gate.wait()
+
+        assert sched._spawn_isolated("test_job", _slow_bg) is True
+        assert sched._spawn_isolated("test_job", _slow_bg) is False
+        gate.set()
+        await asyncio.sleep(0.05)
+        assert sched._spawn_isolated("test_job", _slow_bg) is True
+        await sched.stop()
+
+        # --- #89 (B2): Federated pending_approval recorded as pending_approval (NOT succeeded) ---
+        async with app.state.runtime.session_factory() as session:
+            inst = RemoteInstance(
+                name="Spoke-West",
+                slug="spoke-west",
+                base_url="https://spoke.example.com",
+                encrypted_token=app.state.runtime.vault.encrypt_json({"token": "tok"}, aad="instances:spoke"),
+                status="online",
+            )
+            session.add(inst)
+            await session.flush()
+            fh = Host(
+                hostname="west-web-01",
+                address="192.0.2.72",
+                os_family="linux",
+                remote_instance_id=inst.id,
+                remote_host_id="remote-h-1",
+            )
+            session.add(fh)
+            await session.commit()
+            fed_host_id = fh.id
+
+        with patch(
+            "lux.runners.orchestrator.trigger_remote_job",
+            new=AsyncMock(return_value={"status": "pending_approval", "approval_id": "appr-west-1"}),
+        ):
+            fed_run_id = await orch.create_and_start_run(
+                host_ids=[fed_host_id], job_type="os_update", job_name="Fed Update", config={}
+            )
+            for _ in range(40):
+                async with app.state.runtime.session_factory() as session:
+                    fr = await session.get(JobRun, fed_run_id)
+                    if fr and fr.finished_at is not None:
+                        break
+                await asyncio.sleep(0.05)
+        async with app.state.runtime.session_factory() as session:
+            fr = await session.get(JobRun, fed_run_id)
+            fres = (await session.execute(select(HostRunResult).where(HostRunResult.job_run_id == fed_run_id))).scalar_one()
+            assert fr is not None and fr.status == "pending_approval"
+            assert fres.status == "pending_approval" and fres.exit_code is None
+
+        # --- #89 (B9): Approval snapshots exact template config and detects later template edits ---
+        raw_tok, pref, tok_h = generate_prefixed_token("lux_api")
+        async with app.state.runtime.session_factory() as session:
+            lh = Host(
+                hostname="app-srv-01",
+                address="192.0.2.73",
+                os_family="linux",
+                tags=["critical"],
+                pending_updates_count=3,
+            )
+            tpl = JobTemplate(
+                name="SafeScript",
+                job_type="script",
+                os_filter="linux",
+                config={"script": "echo ORIGINAL_SAFE"},
+            )
+            session.add_all(
+                [
+                    lh,
+                    tpl,
+                    ApiToken(
+                        name="ai-bot",
+                        token_prefix=pref,
+                        token_hash=tok_h,
+                        scopes=["fleet:read", "fleet:run"],
+                        approval_scopes=["fleet:run"],
+                    ),
+                ]
+            )
+            await session.commit()
+            lh_id = lh.id
+            tpl_id = tpl.id
+
+        r_req = await client.post(
+            "/api/v1/jobs/run",
+            headers={"Authorization": f"Bearer {raw_tok}"},
+            json={"template_name": "SafeScript", "host_ids": [lh_id]},
+        )
+        assert r_req.status_code == 200 and r_req.json()["status"] == "pending_approval"
+        appr_id = r_req.json()["approval_id"]
+
+        # Mutate the template AFTER the approval was queued
+        async with app.state.runtime.session_factory() as session:
+            tpl_edit = await session.get(JobTemplate, tpl_id)
+            assert tpl_edit is not None
+            tpl_edit.config = {"script": "echo TAMPERED_LATER"}
+            await session.commit()
+
+        # Settings AI tab shows resolved hostname, Snapshot Locked badge & Template changed warning!
+        ai_pg = await client.get("/settings?tab=ai")
+        assert ai_pg.status_code == 200
+        assert "app-srv-01" in ai_pg.text
+        assert "Snapshot Locked" in ai_pg.text
+        assert "Template changed or deleted since request" in ai_pg.text
+        assert "Security &amp; Health" in ai_pg.text
+
+        # Approving executes ORIGINAL_SAFE (NOT TAMPERED_LATER)!
+        r_dec = await client.post(
+            f"/settings/approvals/{appr_id}/decide",
+            data={"csrf_token": csrf, "decision": "approve"},
+        )
+        assert r_dec.status_code == 303 and r_dec.headers["location"].startswith("/runs/")
+        approved_run_id = r_dec.headers["location"].split("/runs/")[1]
+        async with app.state.runtime.session_factory() as session:
+            ar = await session.get(JobRun, approved_run_id)
+            assert ar is not None
+            assert (ar.config_snapshot or {}).get("script") == "echo ORIGINAL_SAFE"
+            appr_row = await session.get(PendingApproval, appr_id)
+            assert appr_row is not None and appr_row.status == "executed"
+
+        # --- #90: Mid-run POST /runs/{id}/cancel cancels an active agent job cleanly ---
+        async with app.state.runtime.session_factory() as session:
+            ag_host = Host(
+                hostname="agent-cancel-01",
+                address="192.0.2.74",
+                os_family="linux",
+                transport_mode="agent",
+                agent_online=True,
+                agent_token_hash="dummy-hash-cancel",
+            )
+            session.add(ag_host)
+            await session.commit()
+            ag_host_id = ag_host.id
+
+        cancel_run_id = await orch.create_and_start_run(
+            host_ids=[ag_host_id],
+            job_type="script",
+            job_name="Long Agent Job",
+            config={"script": "sleep 60", "timeout": 120},
+        )
+        # Wait until job is dispatched into agent_gateway
+        for _ in range(40):
+            if cancel_run_id in orch._active_agent_results and orch._active_agent_results[cancel_run_id]:
+                break
+            await asyncio.sleep(0.05)
+        r_can = await client.post(f"/runs/{cancel_run_id}/cancel", data={"csrf_token": csrf})
+        assert r_can.status_code == 303 and "ok=" in r_can.headers["location"]
+        for _ in range(40):
+            async with app.state.runtime.session_factory() as session:
+                cr = await session.get(JobRun, cancel_run_id)
+                if cr and cr.finished_at is not None:
+                    break
+            await asyncio.sleep(0.05)
+        async with app.state.runtime.session_factory() as session:
+            cr = await session.get(JobRun, cancel_run_id)
+            assert cr is not None and cr.status == "cancelled"
+
+        # --- #91, #92, #93: UI Action Safety, Run Console structured highlights & Dashboard/Host Detail ---
+        assets_pg = await client.get("/assets")
+        assert assets_pg.status_code == 200
+        assert 'data-confirm="Install pending OS updates on app-srv-01?"' in assets_pg.text
+
+        jobs_pg = await client.get("/jobs")
+        assert jobs_pg.status_code == 200
+        assert "preview-confirm-run" in jobs_pg.text
+        assert "luxPreviewTemplate(" in jobs_pg.text
+
+        host_pg = await client.get(f"/hosts/{lh_id}")
+        assert host_pg.status_code == 200
+        assert 'data-confirm-hostname="app-srv-01"' in host_pg.text
+        assert "Last scanned" in host_pg.text
+        assert "<h2 " in host_pg.text and "app-srv-01</h2>" in host_pg.text
+
+        # Seed a completed os_update run with apt output -> verify structured highlight badge + summary strip
+        now_t = datetime.now(UTC)
+        async with app.state.runtime.session_factory() as session:
+            upd_run = JobRun(
+                job_name="Monthly Linux Patch",
+                job_type="os_update",
+                status="succeeded",
+                triggered_by="admin",
+                started_at=now_t,
+                finished_at=now_t,
+            )
+            session.add(upd_run)
+            await session.flush()
+            session.add(
+                HostRunResult(
+                    job_run_id=upd_run.id,
+                    host_id=lh_id,
+                    hostname="app-srv-01",
+                    transport_used="ssh",
+                    status="succeeded",
+                    exit_code=0,
+                    stdout_log="4 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.\n",
+                    started_at=now_t,
+                    finished_at=now_t,
+                )
+            )
+            await session.commit()
+            upd_run_id = upd_run.id
+
+        run_pg = await client.get(f"/runs/{upd_run_id}")
+        assert run_pg.status_code == 200
+        assert "run-summary-strip" in run_pg.text
+        assert "4 upgraded, 1 installed" in run_pg.text
+
+        # Dashboard shows guarded Patch Due Hosts button (since app-srv-01 has 3 pending updates)
+        dash_pg = await client.get("/")
+        assert dash_pg.status_code == 200
+        assert "Patch Due Hosts" in dash_pg.text
+
+
+
 
 
 

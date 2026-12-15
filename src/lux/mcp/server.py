@@ -14,7 +14,7 @@ from lux.branding.service import load_branding
 from lux.db.models import ApiToken, Host, InstalledSoftware, JobRun, JobTemplate, PendingApproval
 from lux.notifications.dispatcher import notify_event
 from lux.security.auth import hash_token
-from lux.web.deps import AppRuntime, record_audit
+from lux.web.deps import AppRuntime, build_approval_payload, record_audit
 
 _CURRENT_TOKEN_RAW: ContextVar[str | None] = ContextVar("lux_mcp_token_raw", default=None)
 
@@ -196,11 +196,14 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
             return {"status": "error", "detail": "host_ids must contain at least one host ID."}
         if "fleet:scan" in (tok.approval_scopes or []):
             async with rt.session_factory() as session:
+                payload_dict = await build_approval_payload(
+                    session, host_ids=host_ids, job_type="inventory"
+                )
                 approval = PendingApproval(
                     token_name=tok.name,
                     action="trigger_inventory",
                     required_scope="fleet:scan",
-                    payload={"job_type": "inventory", "host_ids": host_ids},
+                    payload=payload_dict,
                     status="pending",
                 )
                 session.add(approval)
@@ -212,7 +215,7 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
                     branding,
                     event="approval_pending",
                     title=f"MCP Approval Needed: {tok.name} -> inventory scan",
-                    body=f"Approval ID: {approval.id}\nHosts: {', '.join(host_ids)}",
+                    body=f"Approval ID: {approval.id}\nHosts: {', '.join(payload_dict.get('host_names') or host_ids)}",
                 )
                 return {"status": "pending_approval", "approval_id": approval.id}
         run_id = await rt.orchestrator.create_and_start_run(
@@ -237,11 +240,14 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
                 return {"status": "error", "detail": f"Job template '{template_name}' not found."}
 
             if "fleet:run" in (tok.approval_scopes or []):
+                payload_dict = await build_approval_payload(
+                    session, host_ids=host_ids, template=tpl
+                )
                 approval = PendingApproval(
                     token_name=tok.name,
                     action="run_job",
                     required_scope="fleet:run",
-                    payload={"template_name": template_name, "host_ids": host_ids},
+                    payload=payload_dict,
                     status="pending",
                 )
                 session.add(approval)
@@ -253,7 +259,7 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
                     branding,
                     event="approval_pending",
                     title=f"MCP Approval Needed: {tok.name} -> {template_name}",
-                    body=f"Approval ID: {approval.id}\nHosts: {', '.join(host_ids)}",
+                    body=f"Approval ID: {approval.id}\nHosts: {', '.join(payload_dict.get('host_names') or host_ids)}",
                 )
                 await record_audit(
                     session,

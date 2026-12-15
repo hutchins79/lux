@@ -41,7 +41,16 @@
     </div>
   </details>
   {% endif %}
-  <a href="/assets" class="btn btn-primary btn-sm">Asset Inventory</a>
+  {% if user_role in ('admin', 'operator') and kpis.pending_hosts > 0 %}
+  <form method="post" action="/hosts/fleet-action" style="display:inline;" data-confirm="Install pending OS updates across {{ kpis.pending_hosts }} due host(s)? (Maintenance-mode hosts are skipped.)">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <input type="hidden" name="action" value="patch_pending" />
+    <input type="hidden" name="next_url" value="/" />
+    <button type="submit" class="btn btn-primary btn-sm">Patch Due Hosts ({{ kpis.pending_hosts }})</button>
+  </form>
+  {% else %}
+  <a href="/assets" class="btn btn-sm">View Assets</a>
+  {% endif %}
 {% endblock %}
 
 {% block content %}
@@ -81,19 +90,40 @@
     </div>
     <div class="card-body">
       {% if compliance_points|length > 1 %}
-      <div class="subtext mono" style="margin-bottom:8px;">{{ compliance_points[0].label }} &rarr; {{ compliance_points[-1].label }}</div>
-      <svg class="chart-svg" viewBox="0 0 600 100" preserveAspectRatio="none" aria-label="Compliance trend chart">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+        <span class="subtext mono">{{ compliance_points[0].label }} &rarr; {{ compliance_points[-1].label }}</span>
+        <span id="compliance-hover-readout" class="subtext mono">Target: 95%</span>
+      </div>
+      <svg class="chart-svg" viewBox="0 0 600 120" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Fleet patch compliance trend from 0% to 100% with 95% target line">
         {% set n = compliance_points|length %}
+        <!-- Horizontal gridlines & Y-axis labels (0%, 50%, 100%) -->
+        <line x1="36" y1="14" x2="588" y2="14" stroke="var(--border-subtle)" stroke-width="1" />
+        <text x="2" y="18" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)">100%</text>
+        <line x1="36" y1="60" x2="588" y2="60" stroke="var(--border-subtle)" stroke-width="1" stroke-dasharray="3,3" />
+        <text x="8" y="64" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)">50%</text>
+        <line x1="36" y1="106" x2="588" y2="106" stroke="var(--border-subtle)" stroke-width="1" />
+        <text x="14" y="110" fill="var(--text-muted)" font-size="10" font-family="var(--font-mono)">0%</text>
+        <!-- 95% Target Reference Line -->
+        <line x1="36" y1="18.6" x2="588" y2="18.6" stroke="var(--ok)" stroke-width="1" stroke-dasharray="5,4" opacity="0.7" />
+        <text x="536" y="12" fill="var(--ok)" font-size="9.5" font-family="var(--font-mono)">95% target</text>
+        <!-- Compliance Trend Line -->
         <polyline
           fill="none"
           stroke="var(--accent)"
           stroke-width="2.5"
           stroke-linejoin="round"
           stroke-linecap="round"
-          points="{% for pt in compliance_points %}{{ ((loop.index0 * 580) / (n - 1) + 10)|round(1) }},{{ (88 - (pt.pct * 0.76))|round(1) }} {% endfor %}"
+          points="{% for pt in compliance_points %}{{ ((loop.index0 * 544) / (n - 1) + 40)|round(1) }},{{ (106 - (pt.pct * 0.92))|round(1) }} {% endfor %}"
         />
         {% for pt in compliance_points %}
-          <circle cx="{{ ((loop.index0 * 580) / (n - 1) + 10)|round(1) }}" cy="{{ (88 - (pt.pct * 0.76))|round(1) }}" r="3" fill="var(--accent)">
+          <circle
+            cx="{{ ((loop.index0 * 544) / (n - 1) + 40)|round(1) }}"
+            cy="{{ (106 - (pt.pct * 0.92))|round(1) }}"
+            r="4"
+            fill="var(--accent)"
+            style="cursor:pointer;"
+            onmouseenter="var r=document.getElementById('compliance-hover-readout'); if(r) r.textContent='{{ pt.label }}: {{ pt.pct }}%';"
+          >
             <title>{{ pt.label }}: {{ pt.pct }}%</title>
           </circle>
         {% endfor %}

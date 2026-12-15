@@ -35,6 +35,8 @@ type Client struct {
 	restartAfterShutdown atomic.Bool
 	shutdownMu           sync.Mutex
 	shutdownFn           context.CancelFunc
+	activeMu             sync.Mutex
+	activeJobs           map[string]context.CancelFunc
 }
 
 func (c *Client) RestartRequested() bool {
@@ -51,8 +53,37 @@ func New(cfg *config.AgentConfig) *Client {
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify},
 	}
 	return &Client{
-		cfg:  cfg,
-		http: &http.Client{Transport: tr, Timeout: 60 * time.Second},
+		cfg:        cfg,
+		http:       &http.Client{Transport: tr, Timeout: 60 * time.Second},
+		activeJobs: make(map[string]context.CancelFunc),
+	}
+}
+
+func (c *Client) registerJobCancel(resultID string, cancel context.CancelFunc) {
+	c.activeMu.Lock()
+	if c.activeJobs == nil {
+		c.activeJobs = make(map[string]context.CancelFunc)
+	}
+	c.activeJobs[resultID] = cancel
+	c.activeMu.Unlock()
+}
+
+func (c *Client) unregisterJobCancel(resultID string) {
+	c.activeMu.Lock()
+	delete(c.activeJobs, resultID)
+	c.activeMu.Unlock()
+}
+
+func (c *Client) cancelActiveJob(resultID string) {
+	if resultID == "" {
+		return
+	}
+	c.activeMu.Lock()
+	fn := c.activeJobs[resultID]
+	c.activeMu.Unlock()
+	if fn != nil {
+		log.Printf("Cancelling active job %s on server request", resultID)
+		fn()
 	}
 }
 
@@ -262,6 +293,7 @@ type logShipper struct {
 	ch       chan logItem
 	done     chan struct{}
 	once     sync.Once
+	dropped  atomic.Int64
 }
 
 func newLogShipper(c *Client, resultID string) *logShipper {
@@ -282,7 +314,8 @@ func (s *logShipper) Send(stream, chunk string) {
 	select {
 	case s.ch <- logItem{stream: stream, chunk: chunk}:
 	default:
-		// Never block child pipe readers if the control plane is temporarily slow.
+		// Never block child pipe readers; count dropped chunks so we emit a visible marker (B4).
+		s.dropped.Add(1)
 	}
 }
 
@@ -302,6 +335,12 @@ func (s *logShipper) run() {
 	var curStream string
 	var buf strings.Builder
 	flush := func() {
+		if n := s.dropped.Swap(0); n > 0 {
+			if curStream == "" {
+				curStream = "stderr"
+			}
+			buf.WriteString(fmt.Sprintf("\n[...%d log chunk(s) dropped due to backpressure...]\n", n))
+		}
 		if buf.Len() == 0 {
 			return
 		}
@@ -320,6 +359,9 @@ func (s *logShipper) run() {
 				flush()
 			}
 			curStream = item.stream
+			if n := s.dropped.Swap(0); n > 0 {
+				buf.WriteString(fmt.Sprintf("\n[...%d log chunk(s) dropped due to backpressure...]\n", n))
+			}
 			buf.WriteString(item.chunk)
 			if buf.Len() >= maxBatchBytes {
 				flush()
@@ -331,18 +373,28 @@ func (s *logShipper) run() {
 }
 
 func (c *Client) postLog(resultID, stream, chunk string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	raw, _ := json.Marshal(map[string]string{"stream": stream, "chunk": chunk})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+url.PathEscape(resultID)+"/log", bytes.NewReader(raw))
-	if err != nil {
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", c.authHeader())
-	resp, err := c.http.Do(req)
-	if err == nil {
-		drainAndClose(resp)
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.ServerURL+"/api/v1/agent/jobs/"+url.PathEscape(resultID)+"/log", bytes.NewReader(raw))
+		if err != nil {
+			cancel()
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", c.authHeader())
+		resp, err := c.http.Do(req)
+		cancel()
+		if err == nil {
+			code := resp.StatusCode
+			drainAndClose(resp)
+			if code < 500 {
+				return
+			}
+		}
+		if attempt == 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
 	}
 }
 
@@ -373,13 +425,29 @@ func (c *Client) postComplete(resultID string, exitCode int, rebooted bool) {
 	}
 }
 
-func (c *Client) handleJob(ctx context.Context, job map[string]any) {
+func (c *Client) handleJob(parentCtx context.Context, job map[string]any) {
 	defer c.wg.Done()
 	resultID, _ := job["result_id"].(string)
 	jobType, _ := job["job_type"].(string)
 	if resultID == "" {
 		return
 	}
+
+	// Enforce per-job timeout and allow immediate server-initiated cancellation via SSE (B5).
+	timeoutSec := 1800
+	if rawTimeout, ok := job["timeout_s"].(float64); ok && rawTimeout >= 30 {
+		if int(rawTimeout) > 7200 {
+			timeoutSec = 7200
+		} else {
+			timeoutSec = int(rawTimeout)
+		}
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
+	c.registerJobCancel(resultID, cancel)
+	defer func() {
+		c.unregisterJobCancel(resultID)
+		cancel()
+	}()
 
 	if jobType == "inventory" {
 		inv, err := collector.Collect(ctx)
@@ -444,10 +512,17 @@ func (c *Client) handleJob(ctx context.Context, job map[string]any) {
 	exitCode, rebooted := executor.RunScript(ctx, shell, script, func(stream, line string) {
 		shipper.Send(stream, line)
 	})
+	if ctx.Err() == context.DeadlineExceeded {
+		shipper.Send("stderr", fmt.Sprintf("\n[agent] Job timed out after %ds and was terminated.\n", timeoutSec))
+		exitCode = 124
+	} else if ctx.Err() == context.Canceled && parentCtx.Err() == nil {
+		shipper.Send("stderr", "\n[agent] Job cancelled by server.\n")
+		exitCode = 130
+	}
 	shipper.Close()
 	c.postComplete(resultID, exitCode, rebooted)
-	if jobType != "offboard" && jobType != "reboot" && !rebooted {
-		_ = c.PushCheckin(ctx, true)
+	if jobType != "offboard" && jobType != "reboot" && !rebooted && exitCode == 0 {
+		_ = c.PushCheckin(parentCtx, true)
 	}
 }
 
@@ -791,9 +866,16 @@ func (c *Client) RunLoop(parentCtx context.Context) {
 			if strings.HasPrefix(line, "data:") {
 				raw := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
 				var msg map[string]any
-				if json.Unmarshal([]byte(raw), &msg) == nil && msg["event"] == "job" {
-					c.wg.Add(1)
-					go c.handleJob(ctx, msg)
+				if json.Unmarshal([]byte(raw), &msg) == nil {
+					switch msg["event"] {
+					case "job":
+						c.wg.Add(1)
+						go c.handleJob(ctx, msg)
+					case "cancel":
+						if rid, ok := msg["result_id"].(string); ok {
+							c.cancelActiveJob(rid)
+						}
+					}
 				}
 			}
 		}

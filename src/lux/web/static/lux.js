@@ -221,11 +221,18 @@
       });
     });
 
-    // Safe delegated confirmation + in-page host action handler
+    // Safe delegated confirmation + GitHub-style hostname confirmation + in-page host action handler
     document.addEventListener("submit", (e) => {
       const form = e.target;
       if (!form || !form.matches) return;
-      if (form.matches("form[data-confirm]")) {
+      if (form.matches("form[data-confirm-hostname]") && form.dataset.luxTypeConfirmed !== "1") {
+        e.preventDefault();
+        window.luxOpenTypeConfirm(form);
+        return;
+      }
+      if (form.dataset.luxTypeConfirmed === "1") {
+        delete form.dataset.luxTypeConfirmed;
+      } else if (form.matches("form[data-confirm]")) {
         const msg = form.getAttribute("data-confirm") || "Are you sure?";
         if (!window.confirm(msg)) {
           e.preventDefault();
@@ -360,14 +367,70 @@
     if (bar) bar.style.display = checked.length > 0 ? "flex" : "none";
   };
 
+  let _ltcActiveForm = null;
+  window.luxOpenTypeConfirm = function (form) {
+    const dlg = document.getElementById("lux-type-confirm-modal");
+    const expected = (form.getAttribute("data-confirm-hostname") || "").trim();
+    if (!dlg || !expected) {
+      form.dataset.luxTypeConfirmed = "1";
+      form.requestSubmit();
+      return;
+    }
+    _ltcActiveForm = form;
+    const titleEl = document.getElementById("ltc-title");
+    const descEl = document.getElementById("ltc-desc");
+    const expEl = document.getElementById("ltc-expected");
+    const inp = document.getElementById("ltc-input");
+    const btn = document.getElementById("ltc-submit");
+    if (titleEl) titleEl.textContent = form.getAttribute("data-confirm-title") || ("Confirm action on " + expected);
+    if (descEl) descEl.textContent = form.getAttribute("data-confirm-desc") || ("This action affects " + expected + ". Type the exact hostname below to continue.");
+    if (expEl) expEl.textContent = expected;
+    if (btn) {
+      btn.textContent = form.getAttribute("data-confirm-btn") || "Confirm";
+      btn.disabled = true;
+    }
+    if (inp) {
+      inp.value = "";
+      inp.oninput = () => {
+        if (btn) btn.disabled = (inp.value.trim() !== expected);
+      };
+      inp.onkeydown = (ev) => {
+        if (ev.key === "Enter" && inp.value.trim() === expected) {
+          ev.preventDefault();
+          if (btn) btn.click();
+        }
+      };
+    }
+    if (btn) {
+      btn.onclick = () => {
+        if (!_ltcActiveForm) return;
+        const targetForm = _ltcActiveForm;
+        _ltcActiveForm = null;
+        dlg.close();
+        targetForm.dataset.luxTypeConfirmed = "1";
+        targetForm.requestSubmit();
+      };
+    }
+    if (!dlg.dataset.bound) {
+      dlg.dataset.bound = "1";
+      dlg.addEventListener("click", (ev) => { if (ev.target === dlg) dlg.close(); });
+    }
+    dlg.showModal();
+    if (inp) setTimeout(() => inp.focus(), 20);
+  };
+
   window.luxSubmitBulk = function (actionName) {
     const form = document.getElementById("bulk-action-form");
     const actInput = document.getElementById("bulk-action-input");
     if (!form || !actInput) return;
-    if (actionName === "delete" && !window.confirm("Delete all selected hosts? This cannot be undone.")) {
+    const count = document.querySelectorAll(".host-select-cb:checked").length;
+    if (actionName === "patch" && !window.confirm("Install pending OS updates on " + count + " selected host(s)?")) {
       return;
     }
-    if (actionName === "reboot" && !window.confirm("Reboot all selected hosts now? Active sessions will be disconnected.")) {
+    if (actionName === "delete" && !window.confirm("Delete all " + count + " selected host(s)? This cannot be undone.")) {
+      return;
+    }
+    if (actionName === "reboot" && !window.confirm("Reboot all " + count + " selected host(s) now? Active sessions will be disconnected.")) {
       return;
     }
     actInput.value = actionName;

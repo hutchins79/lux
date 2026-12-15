@@ -4,19 +4,20 @@
 
 {% block topbar_actions %}
   {% if user_role in ('admin', 'operator') %}
+  {% set is_critical_host = 'critical' in (host.tags or []) %}
   <form method="post" action="/hosts/{{ host.id }}/scan" data-host-action="1" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <button type="submit" class="btn btn-sm">Scan</button>
+    <button type="submit" class="btn btn-primary btn-sm">Scan</button>
   </form>
-  <form method="post" action="/hosts/{{ host.id }}/update" data-host-action="1" style="display:inline;">
+  <form method="post" action="/hosts/{{ host.id }}/update" data-host-action="1" data-confirm="Install pending OS updates on {{ host.hostname }}?" style="display:inline;">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     {% if host.proxmox_server_id %}<input type="hidden" name="snapshot_before_run" value="1" />{% endif %}
-    <button type="submit" class="btn btn-primary btn-sm">
+    <button type="submit" class="btn btn-sm">
       {% if host.proxmox_server_id %}Snapshot &amp; Patch{% else %}Patch{% endif %}
     </button>
   </form>
   {% if host.reboot_required %}
-  <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" style="display:inline;" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
+  <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" style="display:inline;" {% if is_critical_host %}data-confirm-hostname="{{ host.hostname }}" data-confirm-title="Reboot Critical Host: {{ host.hostname }}" data-confirm-desc="This host is tagged critical. Rebooting will interrupt active workloads." data-confirm-btn="Reboot Now"{% else %}data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}"{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn btn-danger btn-sm">Reboot Now</button>
   </form>
@@ -28,7 +29,7 @@
       {% if host.os_family == 'linux' and not host.remote_instance_id %}
       <button type="button" class="action-menu-item" onclick="this.closest('details').removeAttribute('open'); document.getElementById('host-cleanup-modal').showModal();">Run Cleanup...</button>
       {% endif %}
-      <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
+      <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" {% if is_critical_host %}data-confirm-hostname="{{ host.hostname }}" data-confirm-title="Reboot Critical Host: {{ host.hostname }}" data-confirm-desc="This host is tagged critical. Rebooting will interrupt active workloads." data-confirm-btn="Reboot Host"{% else %}data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}"{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Reboot Host</button>
       </form>
@@ -57,7 +58,7 @@
       {% if not host.remote_instance_id %}
       <div class="action-menu-sep"></div>
       <button type="button" class="action-menu-item danger" onclick="this.closest('details').removeAttribute('open'); luxOpenOffboardModal();">Offboard &amp; Remove Client...</button>
-      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm="Delete host {{ host.hostname }} from Lux only (does not uninstall on the client)?">
+      <form method="post" action="/hosts/{{ host.id }}/delete" data-confirm-hostname="{{ host.hostname }}" data-confirm-title="Delete Host: {{ host.hostname }}" data-confirm-desc="Remove {{ host.hostname }} from Lux inventory only (does not uninstall on the client)." data-confirm-btn="Delete Host">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item danger">Delete Host (Lux Only)</button>
       </form>
@@ -72,12 +73,15 @@
 <div class="card" style="margin-bottom:16px;">
   <div class="card-header" style="border-bottom:none;">
     <div style="display:flex;align-items:center;gap:12px;min-width:0;">
-      <span class="dot {% if host.status == 'offline' %}dot-danger{% elif host.reboot_required %}dot-warn{% else %}dot-ok{% endif %}"></span>
+      <span class="dot {% if host.status == 'offline' %}dot-danger{% elif host.reboot_required %}dot-warn{% else %}dot-ok{% endif %}" title="{% if host.status == 'offline' %}Offline{% elif host.reboot_required %}Reboot required{% else %}Online{% endif %}" aria-hidden="true"></span>
+      <span class="sr-only">{% if host.status == 'offline' %}Offline{% elif host.reboot_required %}Reboot required{% else %}Online{% endif %}</span>
       <div style="min-width:0;">
-        <div style="font-weight:650;font-size:15px;">{{ host.os_version_summary or (host.os_family|title ~ ' Host') }}</div>
-        <div class="card-subtitle mono">
+        <h2 style="font-weight:700;font-size:17px;margin:0;line-height:1.25;">{{ host.hostname }}</h2>
+        <div class="subtext" style="font-size:13px;color:var(--text-secondary);margin-top:2px;">{{ host.os_version_summary or (host.os_family|title ~ ' Host') }}</div>
+        <div class="card-subtitle mono" style="margin-top:2px;">
           {{ host.address }}:{{ host.ssh_port }} &middot; {{ host.transport_mode|upper }} &middot; Uptime {{ host.uptime_seconds|human_uptime }}
           {% if host.last_logged_in_user %} &middot; User: {{ host.last_logged_in_user }}{% endif %}
+          &middot; Scanned {{ (snapshot.captured_at if snapshot else host.last_seen_at)|human_ago }}
         </div>
       </div>
     </div>
@@ -168,7 +172,10 @@
     <div>
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">Pending Updates ({{ host.pending_updates_count }})</h3>
+          <div>
+            <h3 class="card-title">Pending Updates ({{ host.pending_updates_count }})</h3>
+            <div class="card-subtitle">Last scanned {{ (snapshot.captured_at if snapshot else host.last_seen_at)|human_ago }}</div>
+          </div>
           {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
         </div>
         <div class="card-body">
@@ -811,7 +818,7 @@
     </div>
     <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
   </div>
-  <form id="host-offboard-form" method="post" action="/hosts/{{ host.id }}/offboard" data-host-action="1" class="card-body" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Are you sure you want to run client offboarding on it?{% else %}Execute the selected offboarding / removal actions on {{ host.hostname }}?{% endif %}">
+  <form id="host-offboard-form" method="post" action="/hosts/{{ host.id }}/offboard" data-host-action="1" class="card-body" data-confirm-hostname="{{ host.hostname }}" data-confirm-title="Offboard Client: {{ host.hostname }}" data-confirm-desc="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Running client offboarding here may disconnect Lux.{% else %}Execute the selected offboarding / removal actions on {{ host.hostname }}?{% endif %}" data-confirm-btn="Run Remote Offboard">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <div style="display:flex;flex-direction:column;gap:9px;margin-bottom:14px;">
       {% if host.os_family == 'windows' %}

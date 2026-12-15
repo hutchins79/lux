@@ -184,7 +184,8 @@
           {% endif %}
           <td class="cell-primary" onclick="luxHandleAssetRowClick(event, this)">
             <div style="display:flex;align-items:center;gap:9px;min-width:0;">
-              <span class="dot {% if h.status == 'offline' %}dot-danger{% elif h.reboot_required %}dot-warn{% else %}dot-ok{% endif %}"></span>
+              <span class="dot {% if h.status == 'offline' %}dot-danger{% elif h.reboot_required %}dot-warn{% else %}dot-ok{% endif %}" title="{% if h.status == 'offline' %}Offline{% elif h.reboot_required %}Reboot required{% else %}Online{% endif %}" aria-hidden="true"></span>
+              <span class="sr-only">{% if h.status == 'offline' %}Offline{% elif h.reboot_required %}Reboot required{% else %}Online{% endif %}</span>
               <div style="min-width:0;">
                 <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
                 <span class="badge badge-muted" style="margin-left:4px;">{{ server_type_labels.get(h.server_type or 'server', 'Server') }}</span>
@@ -359,12 +360,18 @@
             {% endif %}
             <form method="post" action="/hosts/{{ h.id }}/scan" style="display:inline;">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <button type="submit" class="btn btn-sm">Scan</button>
+              <button type="submit" class="btn btn-sm btn-primary">Scan</button>
             </form>
-            <form method="post" action="/hosts/{{ h.id }}/update" style="display:inline;">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-              <button type="submit" class="btn btn-sm btn-primary">Patch</button>
-            </form>
+            <details class="action-menu">
+              <summary class="btn btn-sm btn-icon" aria-label="More actions for {{ h.hostname }}" title="More actions">&#8943;</summary>
+              <div class="action-menu-list">
+                <form method="post" action="/hosts/{{ h.id }}/update" data-confirm="Install pending OS updates on {{ h.hostname }}?">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                  <button type="submit" class="action-menu-item">Patch OS Updates</button>
+                </form>
+                <a href="/hosts/{{ h.id }}" class="action-menu-item">Inspect Host</a>
+              </div>
+            </details>
             {% else %}
             <a href="/hosts/{{ h.id }}" class="btn btn-sm">View</a>
             {% endif %}

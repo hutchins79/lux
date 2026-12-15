@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
@@ -15,7 +16,7 @@ from lux.api.agent_api import router as agent_api_router
 from lux.api.federation_api import router as federation_api_router
 from lux.api.v1 import router as api_v1_router
 from lux.config import Settings, get_settings
-from lux.db.models import Host, Schedule, User
+from lux.db.models import Host, HostRunResult, JobRun, Schedule, User
 from lux.db.session import create_engine_and_sessionmaker, init_db
 from lux.mcp.server import MCPBearerAuthMiddleware, build_mcp_server
 from lux.scheduler.cron import BackgroundScheduler
@@ -45,6 +46,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             sched = await session.get(Schedule, schedule_id)
             if not sched or not sched.is_enabled:
                 return
+            # Overlap guard (B8): skip if a previous run from this schedule is still active
+            active_run = (
+                await session.execute(
+                    select(JobRun.id)
+                    .where(
+                        JobRun.job_template_id == sched.job_template_id,
+                        JobRun.triggered_by == f"schedule:{sched.name}",
+                        JobRun.status.in_(("running", "queued", "paused_canary")),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if active_run:
+                log.warning(
+                    "Skipping overlapping scheduled run '%s': prior run %s is still active.",
+                    sched.name,
+                    active_run,
+                )
+                return
             try:
                 await runtime.orchestrator.start_from_template(
                     sched.job_template_id,
@@ -69,6 +89,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await ensure_starter_templates(session)
             # No live SSE agent streams survive a server restart; clear stale online flags.
             await session.execute(update(Host).where(Host.agent_online.is_(True)).values(agent_online=False))
+            # Recover orphaned in-flight runs left behind by a server restart or crash (B1).
+            orphan_runs = (
+                await session.execute(
+                    select(JobRun).where(JobRun.status.in_(("running", "queued", "paused_canary")))
+                )
+            ).scalars().all()
+            if orphan_runs:
+                now_utc = datetime.now(UTC)
+                orphan_ids = [r.id for r in orphan_runs]
+                orphan_results = (
+                    await session.execute(
+                        select(HostRunResult).where(
+                            HostRunResult.job_run_id.in_(orphan_ids),
+                            HostRunResult.status.in_(("running", "pending")),
+                        )
+                    )
+                ).scalars().all()
+                for res in orphan_results:
+                    res.status = "failed"
+                    res.exit_code = 1
+                    existing_err = (res.stderr_log or "").rstrip()
+                    res.stderr_log = (
+                        f"{existing_err}\nInterrupted: Lux server restarted while job was in progress.\n"
+                        if existing_err
+                        else "Interrupted: Lux server restarted while job was in progress.\n"
+                    )
+                    res.finished_at = now_utc
+                for run in orphan_runs:
+                    run.status = "interrupted"
+                    run.finished_at = now_utc
+                log.warning("Recovered %d orphaned job run(s) on startup.", len(orphan_runs))
             await session.commit()
         runtime.scheduler.start()
         async with mcp_http_app.lifespan(mcp_http_app):

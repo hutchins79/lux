@@ -138,6 +138,31 @@ class AgentGateway:
                 return True
         return False
 
+    async def cancel_job(self, host_id: str, result_id: str, *, reason: str = "Cancelled by operator.") -> bool:
+        """Send an SSE cancel event to a connected agent, drop offline queue entry, and unblock waiter."""
+        cancelled = False
+        queued = self._offline_queues.get(host_id)
+        if queued:
+            before = len(queued)
+            remaining = [m for m in queued if m.get("result_id") != result_id]
+            if len(remaining) != before:
+                cancelled = True
+                if remaining:
+                    self._offline_queues[host_id] = remaining
+                else:
+                    self._offline_queues.pop(host_id, None)
+        queue = self._streams.get(host_id)
+        if queue is not None:
+            await queue.put({"event": "cancel", "result_id": result_id, "reason": reason})
+            cancelled = True
+        job = self._active_jobs.get(result_id)
+        if job is not None and not job.done_event.is_set():
+            job.stderr_chunks.append(f"[lux] {reason}\n")
+            job.exit_code = 130
+            job.done_event.set()
+            cancelled = True
+        return cancelled
+
     def clear_job(self, result_id: str) -> None:
         job = self._active_jobs.pop(result_id, None)
         if job:

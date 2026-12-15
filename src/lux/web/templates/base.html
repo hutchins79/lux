@@ -289,5 +289,24 @@
     </div>
   </form>
 </dialog>
+
+<!-- Reusable GitHub-Style Type-Hostname Confirmation Modal (#91) -->
+<dialog id="lux-type-confirm-modal" class="modal">
+  <div class="card-header">
+    <h3 class="card-title" id="ltc-title">Confirm Destructive Action</h3>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&times;</button>
+  </div>
+  <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+    <div id="ltc-desc" class="subtext" style="font-size:13px;color:var(--text-secondary);"></div>
+    <div class="field" style="margin-bottom:0;">
+      <label class="field-label" for="ltc-input">Type <code id="ltc-expected" class="mono" style="color:var(--danger);font-weight:700;"></code> to confirm</label>
+      <input id="ltc-input" type="text" autocomplete="off" spellcheck="false" placeholder="Enter exact hostname..." />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="button" id="ltc-submit" class="btn btn-danger btn-sm" disabled>Confirm</button>
+    </div>
+  </div>
+</dialog>
 </body>
 </html>

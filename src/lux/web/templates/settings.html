@@ -46,6 +46,32 @@
   </nav>
 
   <div class="settings-content">
+    {% if security_health %}
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-body" style="padding:12px 16px;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;">
+        <div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;font-size:12.5px;">
+          <strong style="font-size:12px;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);">Security &amp; Health</strong>
+          <span class="badge {% if security_health.master_key_isolated %}badge-ok{% else %}badge-warn{% endif %}">
+            {{ 'Key Isolated' if security_health.master_key_isolated else 'Key on /data' }}
+          </span>
+          <span class="badge {% if security_health.password_ok %}badge-ok{% else %}badge-danger{% endif %}">
+            {{ 'Admin Password OK' if security_health.password_ok else 'Change Initial Password' }}
+          </span>
+          <span class="badge {% if security_health.openapi_disabled %}badge-ok{% else %}badge-muted{% endif %}">
+            {{ 'OpenAPI Locked' if security_health.openapi_disabled else 'OpenAPI Enabled' }}
+          </span>
+          <span class="badge {% if security_health.agents_outdated > 0 %}badge-warn{% else %}badge-muted{% endif %}">
+            Agents: {{ security_health.agents_online }}/{{ security_health.agents_total }} online{% if security_health.agents_outdated > 0 %} &middot; {{ security_health.agents_outdated }} outdated{% endif %}
+          </span>
+          {% if security_health.pending_approvals > 0 %}
+          <a href="/settings?tab=ai" class="badge badge-warn">{{ security_health.pending_approvals }} Pending Approval(s)</a>
+          {% endif %}
+        </div>
+        <span class="subtext mono">Lux v{{ security_health.server_version }}</span>
+      </div>
+    </div>
+    {% endif %}
+
     {% if revealed %}
     <div class="card" style="border-color:var(--accent);">
       <div class="card-header">
@@ -1092,13 +1118,41 @@
     <div class="card">
       <div class="card-header"><h3 class="card-title">Human-in-the-Loop Approval Queue</h3></div>
       <div class="card-body">
-        {% for a in approvals %}
+        {% for av in approval_views %}
+        {% set a = av.row %}
         <div style="border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;margin-bottom:10px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>{{ a.token_name }} &rarr; {{ a.action }}</strong>
-            <span class="badge {% if a.status == 'pending' %}badge-warn{% elif a.status == 'executed' %}badge-ok{% else %}badge-muted{% endif %}">{{ a.status }}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong>{{ a.token_name }}</strong>
+              <span class="subtext">&rarr;</span>
+              <span class="badge badge-info">{{ av.job_type }}</span>
+              {% if av.template_name %}<span class="badge badge-muted">{{ av.template_name }}</span>{% endif %}
+              {% if av.has_snapshot %}<span class="badge badge-muted">Snapshot Locked</span>{% endif %}
+            </div>
+            <span class="badge {% if a.status == 'pending' %}badge-warn{% elif a.status == 'executed' %}badge-ok{% elif a.status == 'failed' %}badge-danger{% else %}badge-muted{% endif %}">{{ a.status }}</span>
           </div>
-          <div class="subtext mono" style="margin:6px 0;">{{ a.payload | tojson }}</div>
+          {% if av.template_modified %}
+            <div class="flash" style="margin:8px 0 6px;padding:6px 10px;font-size:12px;background:rgba(245,158,11,0.12);border-color:rgba(245,158,11,0.35);color:var(--warn, #f59e0b);">
+              Template changed or deleted since request &mdash; approving executes the original snapshotted config.
+            </div>
+          {% endif %}
+          <div style="margin:8px 0 4px;font-size:12.5px;">
+            <span class="subtext">Targets ({{ av.host_names|length }}):</span>
+            <span class="mono">{{ av.host_names|join(', ') or 'none' }}</span>
+            {% if av.rollout_strategy %} &middot; <span class="subtext">Strategy:</span> <span class="mono">{{ av.rollout_strategy }}</span>{% endif %}
+          </div>
+          {% if av.script %}
+            <details style="margin:6px 0;">
+              <summary class="subtext" style="cursor:pointer;font-size:12px;">Inspect exact script / command</summary>
+              <pre class="code-box" style="margin-top:6px;max-height:180px;overflow:auto;white-space:pre-wrap;">{{ av.script }}</pre>
+            </details>
+          {% elif av.config %}
+            <details style="margin:6px 0;">
+              <summary class="subtext" style="cursor:pointer;font-size:12px;">Inspect config payload</summary>
+              <pre class="code-box" style="margin-top:6px;max-height:160px;overflow:auto;">{{ av.config | tojson(indent=2) }}</pre>
+            </details>
+          {% endif %}
+          {% if a.result_summary %}<div class="subtext mono" style="margin-top:4px;font-size:12px;">Result: {{ a.result_summary }}</div>{% endif %}
           {% if a.status == 'pending' %}
           <div style="display:flex;gap:8px;margin-top:8px;">
             <form method="post" action="/settings/approvals/{{ a.id }}/decide">

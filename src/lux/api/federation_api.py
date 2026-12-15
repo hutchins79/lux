@@ -16,7 +16,7 @@ from lux.db.models import ApiToken, JobRun, PendingApproval, RemoteInstance
 from lux.notifications.dispatcher import notify_event
 from lux.security.auth import hash_token
 from lux.transport.federation import build_local_federation_snapshot, ingest_remote_snapshot
-from lux.web.deps import get_runtime, record_audit
+from lux.web.deps import build_approval_payload, get_runtime, record_audit
 
 router = APIRouter(prefix="/api/v1/federation", tags=["federation"])
 
@@ -138,11 +138,17 @@ async def execute_remote_job(
     rt = get_runtime(request)
 
     if required_scope in (tok.approval_scopes or []):
+        payload_dict = await build_approval_payload(
+            session,
+            host_ids=[body.host_id],
+            job_type=body.job_type,
+            config=safe_config,
+        )
         approval = PendingApproval(
             token_name=tok.name,
             action="federation_execute",
             required_scope=required_scope,
-            payload={"host_ids": [body.host_id], "job_type": body.job_type, "config": safe_config},
+            payload=payload_dict,
             status="pending",
         )
         session.add(approval)
@@ -154,7 +160,7 @@ async def execute_remote_job(
             branding,
             event="approval_pending",
             title=f"Approval Needed: {tok.name} requested remote {body.job_type}",
-            body=f"Approval ID: {approval.id}\nHost ID: {body.host_id}",
+            body=f"Approval ID: {approval.id}\nHost: {', '.join(payload_dict.get('host_names') or [body.host_id])}",
         )
         await record_audit(
             session,

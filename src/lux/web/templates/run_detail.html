@@ -4,8 +4,15 @@
 
 {% block topbar_actions %}
   <a href="/jobs?tab=runs#jobs-runs" class="btn btn-sm">All Runs</a>
+  {% set is_active_run = run.status in ('queued', 'running', 'paused_canary') %}
   {% set failed_count = run.results | selectattr('status', 'equalto', 'failed') | list | length %}
-  {% if user_role in ('admin', 'operator') and run.status not in ('queued', 'running', 'paused_canary') %}
+  {% if user_role in ('admin', 'operator') and is_active_run %}
+    <form id="abort-run-form" method="post" action="/runs/{{ run.id }}/cancel" style="display:inline;" data-confirm="Abort this active run? Queued hosts will be skipped and running jobs will be cancelled.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+      <button type="submit" class="btn btn-danger btn-sm">Abort Run</button>
+    </form>
+  {% endif %}
+  {% if user_role in ('admin', 'operator') and not is_active_run %}
     {% if failed_count > 0 %}
     <form method="post" action="/runs/{{ run.id }}/retry-failed" style="display:inline;">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
@@ -21,21 +28,46 @@
 {% endblock %}
 
 {% block content %}
+{% set is_active_run = run.status in ('queued', 'running', 'paused_canary') %}
+{% set ok_count = run.results | selectattr('status', 'equalto', 'succeeded') | list | length %}
+{% set fail_count = run.results | selectattr('status', 'equalto', 'failed') | list | length %}
+{% set running_count = run.results | selectattr('status', 'in', ['running', 'pending']) | list | length %}
+{% set skipped_count = run.results | selectattr('status', 'in', ['skipped', 'cancelled']) | list | length %}
+{% set pending_appr_count = run.results | selectattr('status', 'equalto', 'pending_approval') | list | length %}
+
 <div class="card">
   <div class="card-header">
     <div>
       <h3 class="card-title">{{ run.job_name }} <span class="badge badge-muted">{{ run.job_type }}</span></h3>
       <div class="card-subtitle mono">Run {{ run.id }} &middot; Strategy: {{ run.rollout_strategy }} &middot; Triggered by: {{ run.triggered_by }}</div>
     </div>
-    <span id="run-status-pill" class="badge {% if run.status == 'succeeded' %}badge-ok{% elif run.status == 'failed' %}badge-danger{% elif run.status == 'paused_canary' %}badge-info{% else %}badge-warn{% endif %}">
+    <span id="run-status-pill" class="badge {% if run.status == 'succeeded' %}badge-ok{% elif run.status in ('failed', 'interrupted') %}badge-danger{% elif run.status in ('paused_canary', 'pending_approval') %}badge-info{% elif run.status == 'cancelled' %}badge-muted{% else %}badge-warn{% endif %}">
       {{ run.status }}
     </span>
   </div>
 
-  <div id="canary-banner" style="padding:14px 20px;background:var(--info-bg);border-bottom:1px solid var(--border-subtle);display:{% if run.status == 'paused_canary' %}flex{% else %}none{% endif %};justify-content:space-between;align-items:center;gap:12px;">
+  <!-- Live Run Summary Header Strip (#92) -->
+  <div class="run-summary-strip">
+    <div class="run-stat-pills">
+      <span class="badge badge-muted">Total: <strong id="stat-total">{{ run.results|length }}</strong></span>
+      <span class="badge badge-ok">Succeeded: <strong id="stat-ok">{{ ok_count }}</strong></span>
+      <span class="badge badge-danger">Failed: <strong id="stat-fail">{{ fail_count }}</strong></span>
+      <span class="badge badge-warn">In Progress: <strong id="stat-run">{{ running_count }}</strong></span>
+      <span class="badge badge-muted">Skipped/Cancelled: <strong id="stat-skip">{{ skipped_count }}</strong></span>
+      {% if pending_appr_count > 0 %}
+      <span class="badge badge-info">Pending Approval: <strong id="stat-appr">{{ pending_appr_count }}</strong></span>
+      {% endif %}
+    </div>
+    <div class="subtext mono">
+      Elapsed: <strong id="run-elapsed" data-started="{{ run_started_epoch }}" data-active="{{ '1' if is_active_run else '0' }}">{{ run_duration }}</strong>
+    </div>
+  </div>
+
+  <!-- Prominent Canary Gate Banner -->
+  <div id="canary-banner" style="padding:14px 20px;background:var(--info-bg);border-bottom:1px solid var(--border-subtle);display:{% if run.status == 'paused_canary' %}flex{% else %}none{% endif %};justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
     <div><strong>Canary Gate Passed:</strong> Inspect the canary host output below before proceeding to the remaining fleet.</div>
     {% if user_role in ('admin', 'operator') %}
-    <div style="display:flex;gap:8px;">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <form method="post" action="/runs/{{ run.id }}/canary/approve">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="btn btn-primary btn-sm">Approve Remaining Hosts</button>
@@ -49,36 +81,133 @@
   </div>
 </div>
 
+<!-- Host Status Filter Bar & Quick Jump Pills (#92) -->
+{% if run.results|length > 1 %}
+<div class="run-host-filter-bar">
+  <div class="pill-bar" style="margin-bottom:0;" role="group" aria-label="Filter host outputs">
+    <button type="button" class="pill active" data-run-filter="all" onclick="luxFilterRunHosts('all', this)">All ({{ run.results|length }})</button>
+    <button type="button" class="pill" data-run-filter="failed" onclick="luxFilterRunHosts('failed', this)">Failed Only ({{ fail_count }})</button>
+    <button type="button" class="pill" data-run-filter="running" onclick="luxFilterRunHosts('running', this)">Running ({{ running_count }})</button>
+    <button type="button" class="pill" data-run-filter="succeeded" onclick="luxFilterRunHosts('succeeded', this)">Succeeded ({{ ok_count }})</button>
+  </div>
+  <div style="display:flex;gap:6px;">
+    <button type="button" class="btn btn-ghost btn-sm" onclick="luxSetAllRunCardsCollapsed(false)">Expand All</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="luxSetAllRunCardsCollapsed(true)">Collapse All</button>
+  </div>
+</div>
+
+<div class="pill-bar" style="margin-bottom:16px;" aria-label="Jump to host output">
+  {% for r in run.results %}
+  <a href="#card-{{ r.id }}" id="jump-{{ r.id }}" class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status in ('skipped', 'cancelled') %}badge-muted{% elif r.status == 'pending_approval' %}badge-info{% else %}badge-warn{% endif %}" style="text-decoration:none;" onclick="luxExpandRunCard('{{ r.id }}')">
+    {{ r.hostname }}
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
+
+<!-- Per-Host Output Cards (auto-collapse succeeded hosts on completed multi-host runs) -->
 {% for r in run.results %}
-<div class="card" id="card-{{ r.id }}">
-  <div class="card-header">
-    <div>
-      <h3 class="card-title">
-        {% if r.host_id %}
-        <a href="/hosts/{{ r.host_id }}" class="host-link">{{ r.hostname }}</a>
-        {% else %}
-        {{ r.hostname }}
-        {% endif %}
-      </h3>
-      <div class="card-subtitle mono">
-        Transport: {{ r.transport_used }}
-        {% if r.credential_used %} &middot; Cred: {{ r.credential_used }}{% endif %}
-        {% if r.snapshot_name %} &middot; Snapshot: {{ r.snapshot_name }}{% endif %}
+{% set auto_collapse = (not is_active_run) and (run.results|length > 1) and (r.status == 'succeeded') %}
+{% set hl = host_highlights.get(r.id, []) %}
+<div class="card run-host-card {% if auto_collapse %}is-collapsed{% endif %}" id="card-{{ r.id }}" data-host-status="{{ r.status }}">
+  <div class="card-header run-host-toggle" onclick="luxToggleRunCard('{{ r.id }}', event)">
+    <div style="display:flex;align-items:flex-start;gap:10px;min-width:0;">
+      <span class="run-chevron" style="margin-top:4px;" aria-hidden="true">&#9660;</span>
+      <div style="min-width:0;">
+        <h3 class="card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          {% if r.host_id %}
+          <a href="/hosts/{{ r.host_id }}" class="host-link" onclick="event.stopPropagation()">{{ r.hostname }}</a>
+          {% else %}
+          <span>{{ r.hostname }}</span>
+          {% endif %}
+          {% for b in hl %}
+          <span class="badge {{ b.cls }}">{{ b.text }}</span>
+          {% endfor %}
+        </h3>
+        <div class="card-subtitle mono">
+          Transport: {{ r.transport_used }}
+          {% if r.credential_used %} &middot; Cred: {{ r.credential_used }}{% endif %}
+          {% if r.snapshot_name %} &middot; Snapshot: {{ r.snapshot_name }}{% endif %}
+          &middot; Duration: <span id="dur-{{ r.id }}">{{ host_durations.get(r.id, '—') }}</span>
+        </div>
       </div>
     </div>
-    <span id="status-{{ r.id }}" class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'skipped' %}badge-muted{% else %}badge-warn{% endif %}">
+    <span id="status-{{ r.id }}" class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status in ('skipped', 'cancelled') %}badge-muted{% elif r.status == 'pending_approval' %}badge-info{% else %}badge-warn{% endif %}">
       {{ r.status }}{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}
     </span>
   </div>
-  <div class="card-body">
+  <div class="card-body run-host-body">
     <div id="term-{{ r.id }}" class="terminal">{{ r.stdout_log }}{% if r.stderr_log %}<span class="err">{{ r.stderr_log }}</span>{% endif %}</div>
   </div>
 </div>
 {% endfor %}
 
-{% if run.status in ('queued', 'running', 'paused_canary') %}
 <script>
+function luxToggleRunCard(resultId, ev) {
+  if (ev && ev.target && ev.target.closest("a, button")) return;
+  const card = document.getElementById("card-" + resultId);
+  if (card) card.classList.toggle("is-collapsed");
+}
+function luxExpandRunCard(resultId) {
+  const card = document.getElementById("card-" + resultId);
+  if (card) {
+    card.style.display = "";
+    card.classList.remove("is-collapsed");
+  }
+}
+function luxSetAllRunCardsCollapsed(collapsed) {
+  document.querySelectorAll(".run-host-card").forEach((c) => {
+    c.classList.toggle("is-collapsed", !!collapsed);
+  });
+}
+function luxFilterRunHosts(mode, btn) {
+  document.querySelectorAll("[data-run-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+  document.querySelectorAll(".run-host-card").forEach((card) => {
+    const st = card.getAttribute("data-host-status") || "";
+    let show = true;
+    if (mode === "failed") show = (st === "failed");
+    else if (mode === "running") show = (st === "running" || st === "pending");
+    else if (mode === "succeeded") show = (st === "succeeded");
+    card.style.display = show ? "" : "none";
+    if (show && mode === "failed") card.classList.remove("is-collapsed");
+  });
+}
+
 (function(){
+  const elapsedEl = document.getElementById("run-elapsed");
+  let timerHandle = null;
+  function fmtSecs(sec) {
+    if (sec < 0) sec = 0;
+    if (sec < 60) return sec + "s";
+    const m = Math.floor(sec / 60), s = sec % 60;
+    if (m < 60) return m + "m " + s + "s";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
+  function updateElapsed() {
+    if (!elapsedEl || elapsedEl.dataset.active !== "1") return;
+    const st = Number(elapsedEl.dataset.started || 0);
+    if (st > 0) elapsedEl.textContent = fmtSecs(Math.max(0, Math.floor(Date.now() / 1000) - st));
+  }
+  if (elapsedEl && elapsedEl.dataset.active === "1") {
+    updateElapsed();
+    timerHandle = setInterval(updateElapsed, 1000);
+  }
+
+  function refreshStats() {
+    const cards = Array.from(document.querySelectorAll(".run-host-card"));
+    let ok = 0, fail = 0, run = 0, skip = 0;
+    cards.forEach((c) => {
+      const st = c.getAttribute("data-host-status") || "";
+      if (st === "succeeded") ok++;
+      else if (st === "failed") fail++;
+      else if (st === "running" || st === "pending") run++;
+      else if (st === "skipped" || st === "cancelled") skip++;
+    });
+    const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+    setT("stat-ok", ok); setT("stat-fail", fail); setT("stat-run", run); setT("stat-skip", skip);
+  }
+
+  {% if is_active_run %}
   const es = new EventSource("/runs/{{ run.id }}/stream");
   es.addEventListener("log", (ev) => {
     const d = JSON.parse(ev.data);
@@ -96,18 +225,28 @@
   });
   es.addEventListener("host_started", (ev) => {
     const d = JSON.parse(ev.data);
+    const card = document.getElementById("card-" + d.result_id);
+    if (card) card.setAttribute("data-host-status", "running");
     const pill = document.getElementById("status-" + d.result_id);
     if (pill) { pill.textContent = "running"; pill.className = "badge badge-warn"; }
+    const jump = document.getElementById("jump-" + d.result_id);
+    if (jump) jump.className = "badge badge-warn";
+    refreshStats();
   });
   es.addEventListener("host_finished", (ev) => {
     const d = JSON.parse(ev.data);
+    const card = document.getElementById("card-" + d.result_id);
+    if (card) card.setAttribute("data-host-status", d.status || "failed");
+    const cls = d.status === "succeeded" ? "badge-ok" : ((d.status === "skipped" || d.status === "cancelled") ? "badge-muted" : (d.status === "pending_approval" ? "badge-info" : "badge-danger"));
     const pill = document.getElementById("status-" + d.result_id);
     if (pill) {
       const hasCode = d.exit_code !== undefined && d.exit_code !== null;
       pill.textContent = d.status + (hasCode ? " (exit " + d.exit_code + ")" : "");
-      const cls = d.status === "succeeded" ? "badge-ok" : (d.status === "skipped" ? "badge-muted" : "badge-danger");
       pill.className = "badge " + cls;
     }
+    const jump = document.getElementById("jump-" + d.result_id);
+    if (jump) jump.className = "badge " + cls;
+    refreshStats();
   });
   es.addEventListener("canary_paused", () => {
     const b = document.getElementById("canary-banner");
@@ -115,18 +254,28 @@
     const rp = document.getElementById("run-status-pill");
     if (rp) { rp.textContent = "paused_canary"; rp.className = "badge badge-info"; }
   });
+  es.addEventListener("run_cancelling", () => {
+    const rp = document.getElementById("run-status-pill");
+    if (rp) { rp.textContent = "cancelling..."; rp.className = "badge badge-warn"; }
+  });
   es.addEventListener("run_finished", (ev) => {
     const d = JSON.parse(ev.data);
     const b = document.getElementById("canary-banner");
     if (b) b.style.display = "none";
+    const abortForm = document.getElementById("abort-run-form");
+    if (abortForm) abortForm.style.display = "none";
+    if (elapsedEl) elapsedEl.dataset.active = "0";
+    if (timerHandle) clearInterval(timerHandle);
     const rp = document.getElementById("run-status-pill");
     if (rp) {
       rp.textContent = d.status;
-      rp.className = "badge " + (d.status === "succeeded" ? "badge-ok" : (d.status === "failed" ? "badge-danger" : "badge-warn"));
+      const cls = d.status === "succeeded" ? "badge-ok" : ((d.status === "failed" || d.status === "interrupted") ? "badge-danger" : (d.status === "cancelled" ? "badge-muted" : (d.status === "pending_approval" ? "badge-info" : "badge-warn")));
+      rp.className = "badge " + cls;
     }
+    refreshStats();
     es.close();
   });
+  {% endif %}
 })();
 </script>
-{% endif %}
 {% endblock %}

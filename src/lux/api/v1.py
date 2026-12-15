@@ -24,7 +24,7 @@ from lux.db.models import (
 )
 from lux.notifications.dispatcher import notify_event
 from lux.security.auth import hash_token
-from lux.web.deps import get_runtime, record_audit
+from lux.web.deps import build_approval_payload, get_runtime, record_audit
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 
@@ -226,8 +226,20 @@ async def api_trigger_job(
     rt = get_runtime(request)
 
     if required_scope in (token.approval_scopes or []):
-        payload_dict = body.model_dump()
-        payload_dict["config"] = safe_config
+        tpl_obj = None
+        if body.template_name:
+            tpl_obj = (
+                await session.execute(select(JobTemplate).where(JobTemplate.name == body.template_name))
+            ).scalar_one_or_none()
+            if not tpl_obj:
+                raise HTTPException(status_code=404, detail=f"Job template '{body.template_name}' not found.")
+        payload_dict = await build_approval_payload(
+            session,
+            host_ids=body.host_ids,
+            job_type=body.job_type,
+            config=safe_config,
+            template=tpl_obj,
+        )
         approval = PendingApproval(
             token_name=token.name,
             action="run_job",
@@ -244,7 +256,7 @@ async def api_trigger_job(
             branding,
             event="approval_pending",
             title=f"Approval Needed: {token.name} requested {body.template_name or body.job_type}",
-            body=f"Approval ID: {approval.id}\nTargets: {', '.join(body.host_ids)}",
+            body=f"Approval ID: {approval.id}\nTargets: {', '.join(payload_dict.get('host_names') or body.host_ids)}",
         )
         await record_audit(
             session,

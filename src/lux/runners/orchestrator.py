@@ -103,6 +103,9 @@ class JobOrchestrator:
         self._subscribers: dict[str, list[asyncio.Queue[dict[str, Any]]]] = {}
         self._canary_gates: dict[str, asyncio.Event] = {}
         self._canary_cancelled: set[str] = set()
+        self._cancelled_runs: set[str] = set()
+        self._active_host_tasks: dict[str, set[asyncio.Task[Any]]] = {}
+        self._active_agent_results: dict[str, set[tuple[str, str]]] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
 
     def _lock_for_host(self, host_id: str) -> asyncio.Lock:
@@ -129,7 +132,7 @@ class JobOrchestrator:
                         select(JobRun).options(selectinload(JobRun.results)).where(JobRun.id == run_id)
                     )
                 ).scalar_one_or_none()
-                if run and run.status in ("succeeded", "failed", "partial", "cancelled"):
+                if run and run.status in ("succeeded", "failed", "partial", "cancelled", "interrupted", "pending_approval"):
                     for r in run.results:
                         if r.stdout_log:
                             ev = {"type": "log", "result_id": r.id, "stream": "stdout", "line": r.stdout_log}
@@ -172,12 +175,45 @@ class JobOrchestrator:
         return False
 
     def cancel_canary(self, run_id: str) -> bool:
-        self._canary_cancelled.add(run_id)
         gate = self._canary_gates.get(run_id)
-        if gate:
-            gate.set()
-            return True
-        return False
+        if not gate:
+            return False
+        self._canary_cancelled.add(run_id)
+        self._cancelled_runs.add(run_id)
+        gate.set()
+        return True
+
+    async def cancel_run(self, run_id: str) -> bool:
+        """Abort an in-progress or canary-paused run: skip queued hosts, cancel active SSH/agent jobs."""
+        active_tasks = list(self._active_host_tasks.get(run_id) or [])
+        active_agents = list(self._active_agent_results.get(run_id) or [])
+        has_gate = run_id in self._canary_gates
+
+        is_active_in_db = False
+        async with self._session_factory() as session:
+            run = await session.get(JobRun, run_id)
+            if run and run.status in ("running", "queued", "paused_canary"):
+                is_active_in_db = True
+
+        if not (active_tasks or active_agents or has_gate or is_active_in_db):
+            return False
+
+        self._cancelled_runs.add(run_id)
+        if has_gate:
+            self.cancel_canary(run_id)
+
+        for host_id, result_id in active_agents:
+            await self._agent_gateway.cancel_job(host_id, result_id, reason="Run cancelled by operator.")
+
+        for task in active_tasks:
+            if not task.done():
+                task.cancel()
+
+        await self.publish_event(
+            run_id,
+            {"type": "run_cancelling", "message": "Cancellation requested by operator..."},
+        )
+        return True
 
     async def create_and_start_run(
         self,
@@ -497,7 +533,12 @@ class JobOrchestrator:
                             run_id, rest, job_type, config, max_concurrency, snapshot_before_run, snapshot_retention
                         )
             elif rollout_strategy == "serial":
-                for res_id, host_id in result_map:
+                for idx, (res_id, host_id) in enumerate(result_map):
+                    if run_id in self._cancelled_runs:
+                        await self._mark_remaining_skipped(
+                            run_id, result_map[idx:], "Cancelled by operator before starting."
+                        )
+                        break
                     await self._run_single_host(
                         run_id, res_id, host_id, job_type, config, snapshot_before_run, snapshot_retention
                     )
@@ -521,12 +562,29 @@ class JobOrchestrator:
         sem = asyncio.Semaphore(max_concurrency)
 
         async def _worker(res_id: str, host_id: str) -> None:
+            if run_id in self._cancelled_runs:
+                await self._mark_remaining_skipped(
+                    run_id, [(res_id, host_id)], "Cancelled by operator before starting."
+                )
+                return
             async with sem:
+                if run_id in self._cancelled_runs:
+                    await self._mark_remaining_skipped(
+                        run_id, [(res_id, host_id)], "Cancelled by operator before starting."
+                    )
+                    return
                 await self._run_single_host(
                     run_id, res_id, host_id, job_type, config, snapshot_before_run, snapshot_retention
                 )
 
-        await asyncio.gather(*(_worker(r, h) for r, h in items))
+        tasks: list[asyncio.Task[Any]] = []
+        bucket = self._active_host_tasks.setdefault(run_id, set())
+        for r, h in items:
+            t = asyncio.create_task(_worker(r, h))
+            bucket.add(t)
+            t.add_done_callback(bucket.discard)
+            tasks.append(t)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _mark_remaining_skipped(self, run_id: str, items: list[tuple[str, str]], reason: str) -> None:
         async with self._session_factory() as session:
@@ -557,162 +615,212 @@ class JobOrchestrator:
         snapshot_before_run: bool,
         snapshot_retention: int,
     ) -> bool:
-        async with self._lock_for_host(host_id):
-            async with self._session_factory() as session:
-                host = await session.get(Host, host_id)
-                res = await session.get(HostRunResult, result_id)
-                if not host or not res:
+        if run_id in self._cancelled_runs:
+            await self._mark_remaining_skipped(
+                run_id, [(result_id, host_id)], "Cancelled by operator before starting."
+            )
+            return False
+        cur_task = asyncio.current_task()
+        bucket = self._active_host_tasks.setdefault(run_id, set())
+        if cur_task is not None:
+            bucket.add(cur_task)
+        try:
+            async with self._lock_for_host(host_id):
+                if run_id in self._cancelled_runs:
+                    await self._mark_remaining_skipped(
+                        run_id, [(result_id, host_id)], "Cancelled by operator before starting."
+                    )
                     return False
+                async with self._session_factory() as session:
+                    host = await session.get(Host, host_id)
+                    res = await session.get(HostRunResult, result_id)
+                    if not host or not res:
+                        return False
 
-                host_name = host.hostname
-                res.status = "running"
-                res.started_at = datetime.now(UTC)
-                await session.commit()
-                await self.publish_event(
-                    run_id,
-                    {"type": "host_started", "result_id": result_id, "hostname": host_name},
-                )
-
-                stdout_buf: list[str] = []
-                stderr_buf: list[str] = []
-
-                async def _append_out(line: str) -> None:
-                    stdout_buf.append(line)
-                    await self.publish_event(
-                        run_id, {"type": "log", "result_id": result_id, "stream": "stdout", "line": line}
-                    )
-
-                async def _append_err(line: str) -> None:
-                    stderr_buf.append(line)
-                    await self.publish_event(
-                        run_id, {"type": "log", "result_id": result_id, "stream": "stderr", "line": line}
-                    )
-
-                try:
-                    # 1. Optional Proxmox pre-patch VM snapshot
-                    if snapshot_before_run and host.proxmox_server_id and host.proxmox_node and host.proxmox_vmid:
-                        snap = await self._maybe_snapshot_vm(session, host, run_id, snapshot_retention, _append_out)
-                        res.snapshot_name = snap
-                        await session.commit()
-
-                    transport = self._pick_transport(host)
-                    res.transport_used = transport
-
-                    agent_rebooted = False
-                    if transport == "federation":
-                        exit_code = await self._run_via_federation(session, host, job_type, config, _append_out, _append_err)
-                    elif transport == "agent":
-                        res.credential_used = f"lux-agent ({host.agent_version or 'enrolled'})"
-                        exit_code, agent_rebooted = await self._run_via_agent(
-                            session, run_id, result_id, host, job_type, config, stdout_buf, stderr_buf, _append_out
-                        )
-                    else:
-                        exit_code = await self._run_via_ssh(
-                            session, run_id, host, res, job_type, config, _append_out, _append_err
-                        )
-
-                    full_out = "".join(stdout_buf)
-                    res.stdout_log = full_out
-                    res.stderr_log = "".join(stderr_buf)
-                    res.exit_code = exit_code
-                    res.rebooted = agent_rebooted or ("lux_reboot_initiated=true" in full_out.lower())
-
-                    # Post-reboot verification wait loop & automatic inventory re-scan (#27, #51)
-                    if (
-                        exit_code == 0
-                        and res.rebooted
-                        and bool(config.get("verify_after_reboot", True))
-                        and transport in ("ssh", "agent")
-                        and (
-                            job_type == "reboot"
-                            or (
-                                job_type in ("os_update", "package", "patch_chain")
-                                and str(config.get("reboot_policy", "never")) == "if_required"
-                            )
-                        )
-                    ):
-                        await self._post_reboot_verify(
-                            session, run_id, host, res, transport, config, _append_out, _append_err
-                        )
-                        res.stdout_log = "".join(stdout_buf)
-                        res.stderr_log = "".join(stderr_buf)
-
-                    res.status = "succeeded" if exit_code == 0 else "failed"
-                    if exit_code == 0 and job_type == "offboard":
-                        if bool(config.get("revoke_agent_on_success", False)) or bool(
-                            config.get("delete_host_on_success", False)
-                        ):
-                            host.agent_token_hash = None
-                            host.agent_online = False
-                            if host.transport_mode != "ssh":
-                                host.transport_mode = "ssh"
-                            await self._agent_gateway.disconnect(host_id)
-                        if bool(config.get("delete_host_on_success", False)):
-                            await _append_out(f"\n[lux] Removed host '{host_name}' from Lux inventory.\n")
-                            res.stdout_log = "".join(stdout_buf)
-                            res.host_id = None
-                            await session.delete(host)
-
-                    res.finished_at = datetime.now(UTC)
+                    host_name = host.hostname
+                    res.status = "running"
+                    res.started_at = datetime.now(UTC)
                     await session.commit()
                     await self.publish_event(
                         run_id,
-                        {
-                            "type": "host_finished",
-                            "result_id": result_id,
-                            "hostname": host_name,
-                            "status": res.status,
-                            "exit_code": exit_code,
-                        },
+                        {"type": "host_started", "result_id": result_id, "hostname": host_name},
                     )
-                    return exit_code == 0
 
-                except HostKeyMismatchError as exc:
-                    await session.rollback()
-                    res = await session.get(HostRunResult, result_id)
-                    if res:
-                        res.status = "failed"
-                        res.exit_code = 255
-                        res.stdout_log = "".join(stdout_buf)
-                        res.stderr_log = "".join(stderr_buf) + f"\n{exc}\n"
+                    stdout_buf: list[str] = []
+                    stderr_buf: list[str] = []
+
+                    async def _append_out(line: str) -> None:
+                        stdout_buf.append(line)
+                        await self.publish_event(
+                            run_id, {"type": "log", "result_id": result_id, "stream": "stdout", "line": line}
+                        )
+
+                    async def _append_err(line: str) -> None:
+                        stderr_buf.append(line)
+                        await self.publish_event(
+                            run_id, {"type": "log", "result_id": result_id, "stream": "stderr", "line": line}
+                        )
+
+                    try:
+                        # 1. Optional Proxmox pre-patch VM snapshot
+                        if snapshot_before_run and host.proxmox_server_id and host.proxmox_node and host.proxmox_vmid:
+                            snap = await self._maybe_snapshot_vm(session, host, run_id, snapshot_retention, _append_out)
+                            res.snapshot_name = snap
+                            await session.commit()
+
+                        transport = self._pick_transport(host)
+                        res.transport_used = transport
+
+                        agent_rebooted = False
+                        fed_pending_approval = False
+                        if transport == "federation":
+                            exit_code, fed_pending_approval = await self._run_via_federation(
+                                session, host, job_type, config, _append_out, _append_err
+                            )
+                        elif transport == "agent":
+                            res.credential_used = f"lux-agent ({host.agent_version or 'enrolled'})"
+                            exit_code, agent_rebooted = await self._run_via_agent(
+                                session, run_id, result_id, host, job_type, config, stdout_buf, stderr_buf, _append_out
+                            )
+                        else:
+                            exit_code = await self._run_via_ssh(
+                                session, run_id, host, res, job_type, config, _append_out, _append_err
+                            )
+
+                        full_out = "".join(stdout_buf)
+                        res.stdout_log = full_out
+                        res.stderr_log = "".join(stderr_buf)
+                        res.exit_code = None if fed_pending_approval else exit_code
+                        res.rebooted = agent_rebooted or ("lux_reboot_initiated=true" in full_out.lower())
+
+                        # Post-reboot verification wait loop & automatic inventory re-scan (#27, #51)
+                        if (
+                            not fed_pending_approval
+                            and exit_code == 0
+                            and res.rebooted
+                            and bool(config.get("verify_after_reboot", True))
+                            and transport in ("ssh", "agent")
+                            and (
+                                job_type == "reboot"
+                                or (
+                                    job_type in ("os_update", "package", "patch_chain")
+                                    and str(config.get("reboot_policy", "never")) == "if_required"
+                                )
+                            )
+                        ):
+                            await self._post_reboot_verify(
+                                session, run_id, host, res, transport, config, _append_out, _append_err
+                            )
+                            res.stdout_log = "".join(stdout_buf)
+                            res.stderr_log = "".join(stderr_buf)
+
+                        if fed_pending_approval:
+                            res.status = "pending_approval"
+                        elif run_id in self._cancelled_runs and exit_code != 0:
+                            res.status = "cancelled"
+                        else:
+                            res.status = "succeeded" if exit_code == 0 else "failed"
+
+                        if not fed_pending_approval and exit_code == 0 and job_type == "offboard":
+                            if bool(config.get("revoke_agent_on_success", False)) or bool(
+                                config.get("delete_host_on_success", False)
+                            ):
+                                host.agent_token_hash = None
+                                host.agent_online = False
+                                if host.transport_mode != "ssh":
+                                    host.transport_mode = "ssh"
+                                await self._agent_gateway.disconnect(host_id)
+                            if bool(config.get("delete_host_on_success", False)):
+                                await _append_out(f"\n[lux] Removed host '{host_name}' from Lux inventory.\n")
+                                res.stdout_log = "".join(stdout_buf)
+                                res.host_id = None
+                                await session.delete(host)
+
                         res.finished_at = datetime.now(UTC)
                         await session.commit()
-                    branding = await load_branding(session, self._settings)
-                    await notify_event(
-                        session,
-                        self._vault,
-                        branding,
-                        event="host_key_changed",
-                        title=f"SSH Host Key Mismatch: {host_name}",
-                        body=str(exc),
-                    )
-                    await self.publish_event(
-                        run_id,
-                        {"type": "host_finished", "result_id": result_id, "hostname": host_name, "status": "failed", "exit_code": 255},
-                    )
-                    return False
-                except Exception as exc:
-                    await session.rollback()
-                    res = await session.get(HostRunResult, result_id)
-                    if res:
-                        res.status = "failed"
-                        res.exit_code = 1
-                        res.stdout_log = "".join(stdout_buf)
-                        res.stderr_log = "".join(stderr_buf) + f"\nERROR: {exc}\n"
-                        res.finished_at = datetime.now(UTC)
-                        await session.commit()
-                    await self.publish_event(
-                        run_id,
-                        {
-                            "type": "host_finished",
-                            "result_id": result_id,
-                            "hostname": host_name,
-                            "status": "failed",
-                            "exit_code": 1,
-                            "error": str(exc),
-                        },
-                    )
-                    return False
+                        await self.publish_event(
+                            run_id,
+                            {
+                                "type": "host_finished",
+                                "result_id": result_id,
+                                "hostname": host_name,
+                                "status": res.status,
+                                "exit_code": res.exit_code,
+                            },
+                        )
+                        return res.status == "succeeded"
+
+                    except asyncio.CancelledError:
+                        await session.rollback()
+                        res = await session.get(HostRunResult, result_id)
+                        if res:
+                            res.status = "cancelled"
+                            res.exit_code = 130
+                            res.stdout_log = "".join(stdout_buf)
+                            res.stderr_log = "".join(stderr_buf) + "\nCancelled by operator.\n"
+                            res.finished_at = datetime.now(UTC)
+                            await session.commit()
+                        await self.publish_event(
+                            run_id,
+                            {
+                                "type": "host_finished",
+                                "result_id": result_id,
+                                "hostname": host_name,
+                                "status": "cancelled",
+                                "exit_code": 130,
+                            },
+                        )
+                        return False
+                    except HostKeyMismatchError as exc:
+                        await session.rollback()
+                        res = await session.get(HostRunResult, result_id)
+                        if res:
+                            res.status = "failed"
+                            res.exit_code = 255
+                            res.stdout_log = "".join(stdout_buf)
+                            res.stderr_log = "".join(stderr_buf) + f"\n{exc}\n"
+                            res.finished_at = datetime.now(UTC)
+                            await session.commit()
+                        branding = await load_branding(session, self._settings)
+                        await notify_event(
+                            session,
+                            self._vault,
+                            branding,
+                            event="host_key_changed",
+                            title=f"SSH Host Key Mismatch: {host_name}",
+                            body=str(exc),
+                        )
+                        await self.publish_event(
+                            run_id,
+                            {"type": "host_finished", "result_id": result_id, "hostname": host_name, "status": "failed", "exit_code": 255},
+                        )
+                        return False
+                    except Exception as exc:
+                        await session.rollback()
+                        res = await session.get(HostRunResult, result_id)
+                        if res:
+                            res.status = "failed"
+                            res.exit_code = 1
+                            res.stdout_log = "".join(stdout_buf)
+                            err_text = str(exc) or type(exc).__name__
+                            res.stderr_log = "".join(stderr_buf) + f"\nERROR: {err_text}\n"
+                            res.finished_at = datetime.now(UTC)
+                            await session.commit()
+                        await self.publish_event(
+                            run_id,
+                            {
+                                "type": "host_finished",
+                                "result_id": result_id,
+                                "hostname": host_name,
+                                "status": "failed",
+                                "exit_code": 1,
+                                "error": str(exc) or type(exc).__name__,
+                            },
+                        )
+                        return False
+        finally:
+            if cur_task is not None:
+                bucket.discard(cur_task)
 
     async def _maybe_snapshot_vm(
         self,
@@ -747,7 +855,7 @@ class JobOrchestrator:
         config: dict[str, Any],
         log_out,
         log_err,
-    ) -> int:
+    ) -> tuple[int, bool]:
         inst = await session.get(RemoteInstance, host.remote_instance_id)
         if not inst or not host.remote_host_id:
             raise RuntimeError("Invalid federated host reference.")
@@ -760,12 +868,15 @@ class JobOrchestrator:
             config=config,
         )
         if resp.get("status") == "pending_approval":
-            await log_out(f"[federation] Queued for approval on '{inst.name}' (approval_id={resp.get('approval_id')}).\n")
-            return 0
+            await log_out(
+                f"[federation] Queued for human approval on '{inst.name}' "
+                f"(approval_id={resp.get('approval_id')}). Approve on the remote instance to execute.\n"
+            )
+            return 0, True
         remote_run_id = str(resp.get("run_id") or "")
         await log_out(f"[federation] Remote run started: {remote_run_id or 'ok'}\n")
         if not remote_run_id:
-            return 0
+            return 0, False
 
         # Poll remote run until completion and proxy stdout/stderr logs back into Hub console (#20)
         seen_out_len = 0
@@ -781,7 +892,7 @@ class JobOrchestrator:
                 poll_errors += 1
                 await log_err(f"[federation] Error polling remote run (attempt {poll_errors}/3): {exc}\n")
                 if poll_errors >= 3:
-                    return 1
+                    return 1, False
                 continue
             results = rinfo.get("results") or []
             if results:
@@ -794,13 +905,13 @@ class JobOrchestrator:
                     await log_err(err_text[seen_err_len:])
                     seen_err_len = len(err_text)
             st = str(rinfo.get("status") or "")
-            if st in ("succeeded", "failed", "partial", "cancelled"):
+            if st in ("succeeded", "failed", "partial", "cancelled", "interrupted"):
                 await log_out(f"[federation] Remote run finished: {st}\n")
                 if results and results[0].get("exit_code") is not None:
-                    return int(results[0]["exit_code"])
-                return 0 if st == "succeeded" else 1
+                    return int(results[0]["exit_code"]), False
+                return (0 if st == "succeeded" else 1), False
         await log_err("[federation] Timed out waiting for remote run status.\n")
-        return 124
+        return 124, False
 
     async def _post_reboot_verify(
         self,
@@ -1034,6 +1145,8 @@ class JobOrchestrator:
             payload["script"] = str(config.get("script") or "")
             payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
 
+        timeout_s = max(30, min(int(config.get("timeout", 1800)), 7200))
+        payload["timeout_s"] = timeout_s
         job = PendingAgentJob(result_id=result_id, run_id=run_id, host_id=host.id, payload=payload)
         sent_now = await self._agent_gateway.dispatch_job(job)
         if not sent_now:
@@ -1041,14 +1154,31 @@ class JobOrchestrator:
         else:
             await log_out("[agent] Dispatched directly over live agent SSE stream.\n")
 
-        timeout_s = int(config.get("timeout", 1800))
+        agent_bucket = self._active_agent_results.setdefault(run_id, set())
+        agent_key = (host.id, result_id)
+        agent_bucket.add(agent_key)
+        timed_out = False
         try:
             await asyncio.wait_for(job.done_event.wait(), timeout=timeout_s)
+        except TimeoutError:
+            timed_out = True
+            await self._agent_gateway.cancel_job(
+                host.id,
+                result_id,
+                reason=f"Timed out after {timeout_s}s waiting for agent response.",
+            )
+            stderr_buf.append(
+                f"ERROR: Timed out waiting for compiled agent response after {timeout_s}s "
+                "(agent may have disconnected or the remote command hung).\n"
+            )
         finally:
+            agent_bucket.discard(agent_key)
             # Logs were already streamed live to SSE via agent_api.py; persist into DB buffers only
             stdout_buf.extend(job.stdout_chunks)
             stderr_buf.extend(job.stderr_chunks)
             self._agent_gateway.clear_job(result_id)
+        if timed_out:
+            return 124, False
         return int(job.exit_code if job.exit_code is not None else 1), bool(job.rebooted)
 
     async def _run_via_ssh(
@@ -1481,6 +1611,13 @@ class JobOrchestrator:
                 await log_out(f"[probe:{p_slug}] warning: {exc}\n")
 
     async def _finalize_run(self, run_id: str) -> None:
+        was_cancelled = run_id in self._cancelled_runs
+        self._cancelled_runs.discard(run_id)
+        self._canary_cancelled.discard(run_id)
+        self._canary_gates.pop(run_id, None)
+        self._active_host_tasks.pop(run_id, None)
+        self._active_agent_results.pop(run_id, None)
+
         async with self._session_factory() as session:
             run = (
                 await session.execute(
@@ -1492,14 +1629,27 @@ class JobOrchestrator:
             ok = sum(1 for r in run.results if r.status == "succeeded")
             failed = sum(1 for r in run.results if r.status == "failed")
             skipped = sum(1 for r in run.results if r.status == "skipped")
+            cancelled = sum(1 for r in run.results if r.status == "cancelled")
+            pending_appr = sum(1 for r in run.results if r.status == "pending_approval")
             total = len(run.results)
-            if total > 0 and ok == total:
+            if was_cancelled or cancelled > 0 or (total > 0 and skipped == total):
+                run.status = "cancelled"
+            elif pending_appr > 0 and failed == 0 and ok + pending_appr == total:
+                run.status = "pending_approval"
+            elif total > 0 and ok == total:
                 run.status = "succeeded"
             elif ok == 0 and (failed > 0 or skipped < total):
                 run.status = "failed"
             else:
                 run.status = "partial"
-            run.summary = {"total": total, "succeeded": ok, "failed": failed, "skipped": skipped}
+            run.summary = {
+                "total": total,
+                "succeeded": ok,
+                "failed": failed,
+                "skipped": skipped,
+                "cancelled": cancelled,
+                "pending_approval": pending_appr,
+            }
             run.finished_at = datetime.now(UTC)
             await session.commit()
 
@@ -1514,6 +1664,8 @@ class JobOrchestrator:
                 body=(
                     f"Run ID: {run.id}\nType: {run.job_type}\n"
                     f"Succeeded: {ok} | Failed: {failed} | Skipped: {skipped}"
+                    + (f" | Cancelled: {cancelled}" if cancelled else "")
+                    + (f" | Pending Approval: {pending_appr}" if pending_appr else "")
                 ),
             )
         await self.publish_event(run_id, {"type": "run_finished", "status": run.status})

@@ -40,14 +40,14 @@
             <td data-label="Strategy"><span class="badge badge-muted">{{ t.rollout_strategy }}</span></td>
             <td class="cell-actions" style="text-align:right;white-space:nowrap;">
               {% if user_role in ('admin', 'operator') %}
-              <form method="post" action="/jobs/templates/{{ t.id }}/run" style="display:inline-flex;gap:5px;align-items:center;">
+              <form id="run-form-{{ t.id }}" method="post" action="/jobs/templates/{{ t.id }}/run" style="display:inline-flex;gap:5px;align-items:center;">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                <select name="network_id" id="run-net-{{ t.id }}" style="width:115px;padding:5px 6px;font-size:12px;">
+                <select name="network_id" id="run-net-{{ t.id }}" aria-label="Target network for {{ t.name }}" style="width:115px;padding:5px 6px;font-size:12px;">
                   <option value="">All active</option>
                   {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
                 </select>
-                <button type="button" class="btn btn-sm" onclick="luxPreviewTemplate('{{ t.id }}', '{{ csrf_token }}')">Preview</button>
-                <button type="submit" class="btn btn-primary btn-sm">Run</button>
+                <button type="button" class="btn btn-sm" onclick="luxPreviewTemplate('{{ t.id }}', '{{ csrf_token }}', false)">Preview</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="luxPreviewTemplate('{{ t.id }}', '{{ csrf_token }}', true)">Run...</button>
               </form>
               <button
                 type="button"
@@ -111,7 +111,7 @@
         </select>
         <select name="run_status" style="width:145px;">
           <option value="">All Statuses</option>
-          {% for st in ('succeeded', 'failed', 'partial', 'running', 'queued', 'paused_canary', 'cancelled') %}
+          {% for st in ('succeeded', 'failed', 'partial', 'running', 'queued', 'paused_canary', 'cancelled', 'interrupted', 'pending_approval') %}
           <option value="{{ st }}" {% if run_status == st %}selected{% endif %}>{{ st }}</option>
           {% endfor %}
         </select>
@@ -444,13 +444,17 @@
   </form>
 </dialog>
 
-<!-- Dry-Run Preview Modal -->
+<!-- Dry-Run Preview & Confirmation Modal (#91) -->
 <dialog id="preview-modal" class="modal modal-lg">
   <div class="card-header">
     <h3 class="card-title" id="preview-title">Pre-Flight Dry-Run Preview</h3>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()">&#10005;</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
   </div>
   <div id="preview-body" class="card-body"></div>
+  <div id="preview-footer" class="card-body" style="display:none;border-top:1px solid var(--border-subtle);padding-top:12px;justify-content:flex-end;gap:8px;align-items:center;">
+    <button type="button" class="btn btn-sm" onclick="document.getElementById('preview-modal').close()">Cancel</button>
+    <button type="button" id="preview-confirm-run" class="btn btn-primary btn-sm">Confirm &amp; Run</button>
+  </div>
 </dialog>
 
 <!-- Edit Job Template Modal -->
@@ -552,11 +556,14 @@ function luxOpenEditTemplate(t) {
   dlg.showModal();
 }
 
-async function luxPreviewTemplate(tplId, csrf) {
+async function luxPreviewTemplate(tplId, csrf, confirmMode) {
   const dlg = document.getElementById("preview-modal");
   const body = document.getElementById("preview-body");
   const title = document.getElementById("preview-title");
+  const footer = document.getElementById("preview-footer");
+  const confirmBtn = document.getElementById("preview-confirm-run");
   body.innerHTML = '<div class="subtext">Resolving targets and credentials...</div>';
+  if (footer) footer.style.display = "none";
   dlg.showModal();
   const netSel = document.getElementById("run-net-" + tplId);
   const fd = new FormData();
@@ -566,7 +573,8 @@ async function luxPreviewTemplate(tplId, csrf) {
     const resp = await fetch("/jobs/templates/" + tplId + "/preview", { method: "POST", body: fd });
     const data = await resp.json();
     if (!resp.ok) { body.textContent = data.error || "Preview failed."; return; }
-    title.textContent = "Dry-Run Preview: " + (data.template_name || "") + " (" + data.total + " host(s))";
+    const prefix = confirmMode ? "Confirm Run: " : "Dry-Run Preview: ";
+    title.textContent = prefix + (data.template_name || "") + " (" + data.total + " host(s))";
     if (!data.targets || !data.targets.length) {
       body.innerHTML = '<div class="subtext">No active hosts match this template and network filter.</div>';
       return;
@@ -589,6 +597,15 @@ async function luxPreviewTemplate(tplId, csrf) {
     tbl.appendChild(tb);
     body.innerHTML = "";
     body.appendChild(tbl);
+    if (footer && confirmBtn) {
+      footer.style.display = "flex";
+      confirmBtn.textContent = "Confirm & Run (" + data.total + " host" + (data.total === 1 ? "" : "s") + ")";
+      confirmBtn.onclick = () => {
+        const form = document.getElementById("run-form-" + tplId);
+        dlg.close();
+        if (form) form.submit();
+      };
+    }
   } catch (err) {
     body.textContent = "Preview error: " + err;
   }

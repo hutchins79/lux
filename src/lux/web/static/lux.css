@@ -715,9 +715,21 @@ details.action-menu > summary::-webkit-details-marker { display: none; }
 
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .dot-ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
-.dot-warn { background: var(--warn); }
-.dot-danger { background: var(--danger); }
+.dot-warn { background: var(--warn); border-radius: 2px; transform: rotate(45deg); }
+.dot-danger { background: var(--danger); border-radius: 2px; }
 .dot-muted { background: var(--text-muted); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* ---- Data Tables ---- */
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -801,8 +813,42 @@ tbody tr:hover td { background: var(--bg-hover); }
   margin-bottom: 18px;
   overflow-x: auto;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 20px;
+  -webkit-mask-image: linear-gradient(to right, #000 90%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 90%, transparent 100%);
 }
 .tabs::-webkit-scrollbar { display: none; }
+
+/* ---- Run Console Summary & Filter Bar (#92) ---- */
+.run-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.run-stat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.run-host-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.run-host-card.is-collapsed .run-host-body { display: none; }
+.run-host-card .run-host-toggle { cursor: pointer; user-select: none; }
+.run-host-card.is-collapsed .run-chevron { transform: rotate(-90deg); }
+.run-chevron { display: inline-block; transition: transform 0.15s ease; font-size: 11px; color: var(--text-muted); }
 
 .tab {
   padding: 10px 14px;

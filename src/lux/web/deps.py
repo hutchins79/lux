@@ -9,6 +9,7 @@ import os
 import secrets
 import socket
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -82,8 +83,26 @@ def _human_uptime(sec: int | None) -> str:
     return f"{mins}m"
 
 
+def _human_ago(dt: datetime | None) -> str:
+    if not dt:
+        return "never"
+    ref = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    secs = max(0, int((datetime.now(UTC) - ref).total_seconds()))
+    if secs < 60:
+        return "just now"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins}m ago"
+    hours = mins // 60
+    if hours < 24:
+        return f"{hours}h ago"
+    days = hours // 24
+    return f"{days}d ago"
+
+
 templates.env.filters["human_bytes"] = _human_bytes
 templates.env.filters["human_uptime"] = _human_uptime
+templates.env.filters["human_ago"] = _human_ago
 
 
 @dataclass
@@ -489,3 +508,40 @@ async def render_page(
     }
     base_ctx.update(context)
     return templates.TemplateResponse(request=request, name=template_name, context=base_ctx)
+
+
+async def build_approval_payload(
+    session: AsyncSession,
+    *,
+    host_ids: list[str],
+    job_type: str = "",
+    config: dict[str, Any] | None = None,
+    template: JobTemplate | None = None,
+) -> dict[str, Any]:
+    """Snapshot target hostnames and exact template/config parameters at approval-request time (B9)."""
+    rows = (
+        await session.execute(select(Host.id, Host.hostname).where(Host.id.in_(host_ids)))
+    ).all() if host_ids else []
+    name_map = {hid: hname for hid, hname in rows}
+    host_names = [name_map.get(hid, hid[:8]) for hid in host_ids]
+    payload: dict[str, Any] = {
+        "host_ids": list(host_ids),
+        "host_names": host_names,
+        "job_type": template.job_type if template else (job_type or "inventory"),
+        "config": dict(template.config or {}) if template else dict(config or {}),
+    }
+    if template is not None:
+        payload["template_name"] = template.name
+        payload["template_snapshot"] = {
+            "id": template.id,
+            "name": template.name,
+            "job_type": template.job_type,
+            "os_filter": template.os_filter,
+            "rollout_strategy": template.rollout_strategy,
+            "max_concurrency": template.max_concurrency,
+            "snapshot_before_run": bool(template.snapshot_before_run),
+            "snapshot_retention": int(template.snapshot_retention or 2),
+            "config": dict(template.config or {}),
+            "captured_at": datetime.now(UTC).isoformat(),
+        }
+    return payload
