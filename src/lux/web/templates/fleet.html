@@ -18,14 +18,14 @@
 {% block content %}
 <!-- Multi-Instance Federation Switcher -->
 <div class="pill-bar">
-  <a href="/assets?instance=all&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
+  <a href="/assets?instance=all&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
     All Instances
   </a>
-  <a href="/assets?instance=local&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
+  <a href="/assets?instance=local&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
     <span class="dot dot-ok"></span> {{ branding.instance_name }} (Local)
   </a>
   {% for inst in remote_instances %}
-  <a href="/assets?instance={{ inst.slug }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
+  <a href="/assets?instance={{ inst.slug }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
     <span class="dot {% if inst.status == 'online' %}dot-ok{% elif inst.status == 'stale' %}dot-warn{% else %}dot-danger{% endif %}"></span>
     {{ inst.name }}
   </a>
@@ -39,9 +39,9 @@
 {% if all_tags %}
 <div class="pill-bar" style="margin-top:-6px;">
   <span class="subtext" style="margin-right:4px;">Tags:</span>
-  <a href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if not filter_tag %}active{% endif %}" style="padding:3px 10px;font-size:12px;">All</a>
+  <a href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if not filter_tag %}active{% endif %}" style="padding:3px 10px;font-size:12px;">All</a>
   {% for t in all_tags %}
-  <a href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ t | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_tag == t %}active{% endif %}" style="padding:3px 10px;font-size:12px;">#{{ t }}</a>
+  <a href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ t | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_tag == t %}active{% endif %}" style="padding:3px 10px;font-size:12px;">#{{ t }}</a>
   {% endfor %}
 </div>
 {% endif %}
@@ -91,17 +91,23 @@
       <input type="hidden" name="instance" value="{{ filter_instance }}" />
       <input type="hidden" name="tag" value="{{ filter_tag }}" />
       <input id="fleet-search" class="filter-search-input" type="text" name="q" value="{{ filter_q }}" placeholder="Search hostname, IP, OS, serial, tag, owner... (/)" />
-      <select name="os_filter" style="width:auto;min-width:115px;" onchange="this.form.submit()">
+      <select name="os_filter" style="width:auto;min-width:110px;" onchange="this.form.submit()">
         <option value="all" {% if filter_os == 'all' %}selected{% endif %}>All OS</option>
         <option value="windows" {% if filter_os == 'windows' %}selected{% endif %}>Windows</option>
         <option value="linux" {% if filter_os == 'linux' %}selected{% endif %}>Linux</option>
+      </select>
+      <select name="server_type" style="width:auto;min-width:130px;" onchange="this.form.submit()">
+        <option value="all" {% if filter_type == 'all' %}selected{% endif %}>All Types</option>
+        {% for st_key, st_label in server_types %}
+        <option value="{{ st_key }}" {% if filter_type == st_key %}selected{% endif %}>{{ st_label }}</option>
+        {% endfor %}
       </select>
       <label class="check-label">
         <input type="checkbox" name="attention" value="1" {% if filter_attention == '1' %}checked{% endif %} onchange="this.form.submit()" />
         Needs attention
       </label>
       <button type="submit" class="btn btn-sm">Filter</button>
-      {% if filter_q or filter_os != 'all' or filter_attention == '1' or filter_tag %}
+      {% if filter_q or filter_os != 'all' or filter_type != 'all' or filter_attention == '1' or filter_tag %}
         <a href="/assets?instance={{ filter_instance }}" class="btn btn-ghost btn-sm">Reset</a>
       {% endif %}
       {% if hosts %}
@@ -119,12 +125,12 @@
           {% if user_role in ('admin', 'operator') %}
           <th style="width:32px;"><input type="checkbox" aria-label="Select all hosts" onchange="luxToggleAllHosts(this)" /></th>
           {% endif %}
-          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=hostname&order={{ next_ord if sort_by == 'hostname' else 'asc' }}">Host {% if sort_by == 'hostname' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=hostname&order={{ next_ord if sort_by == 'hostname' else 'asc' }}">Host {% if sort_by == 'hostname' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           <th>Site / Transport</th>
-          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=os&order={{ next_ord if sort_by == 'os' else 'asc' }}">OS &amp; Build {% if sort_by == 'os' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
-          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=updates&order={{ next_ord if sort_by == 'updates' else 'desc' }}">Updates {% if sort_by == 'updates' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=os&order={{ next_ord if sort_by == 'os' else 'asc' }}">OS &amp; Build {% if sort_by == 'os' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=updates&order={{ next_ord if sort_by == 'updates' else 'desc' }}">Updates {% if sort_by == 'updates' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           <th>Facts &amp; Apps</th>
-          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=disk&order={{ next_ord if sort_by == 'disk' else 'desc' }}">Disk {% if sort_by == 'disk' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=disk&order={{ next_ord if sort_by == 'disk' else 'desc' }}">Disk {% if sort_by == 'disk' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           <th style="text-align:right;">Actions</th>
         </tr>
       </thead>
@@ -139,7 +145,8 @@
               <span class="dot {% if h.status == 'offline' %}dot-danger{% elif h.reboot_required %}dot-warn{% else %}dot-ok{% endif %}"></span>
               <div style="min-width:0;">
                 <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
-                {% if h.maintenance_mode %}<span class="badge badge-muted" style="margin-left:4px;">Maint</span>{% endif %}
+                <span class="badge badge-muted" style="margin-left:4px;">{{ server_type_labels.get(h.server_type or 'server', 'Server') }}</span>
+                {% if h.maintenance_mode %}<span class="badge badge-warn" style="margin-left:4px;">Maint</span>{% endif %}
                 <div class="subtext mono truncate">{{ h.address }}{% if h.asset_tag %} &middot; {{ h.asset_tag }}{% elif h.domain_or_workgroup %} &middot; {{ h.domain_or_workgroup }}{% endif %}</div>
               </div>
             </div>
@@ -225,6 +232,7 @@
                 "address": h.address,
                 "ssh_port": h.ssh_port,
                 "os_family": h.os_family,
+                "server_type": h.server_type or "server",
                 "transport_mode": h.transport_mode,
                 "network_id": h.network_id or "",
                 "credential_id": h.credential_id or "",
@@ -298,18 +306,18 @@
     </div>
     <div class="form-row">
       <div class="field">
+        <label class="field-label">Server / Asset Type</label>
+        <select name="server_type">
+          {% for st_key, st_label in server_types %}
+          <option value="{{ st_key }}">{{ st_label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
         <label class="field-label">OS Family</label>
         <select name="os_family">
           <option value="windows">Windows</option>
           <option value="linux">Linux</option>
-        </select>
-      </div>
-      <div class="field">
-        <label class="field-label">Transport Mode</label>
-        <select name="transport_mode">
-          <option value="ssh">Agentless OpenSSH</option>
-          <option value="hybrid">Hybrid (Agent + SSH)</option>
-          <option value="agent">Compiled Agent Only</option>
         </select>
       </div>
       <div class="field">
@@ -319,6 +327,14 @@
     </div>
     <div class="form-row">
       <div class="field">
+        <label class="field-label">Transport Mode</label>
+        <select name="transport_mode">
+          <option value="ssh">Agentless OpenSSH</option>
+          <option value="hybrid">Hybrid (Agent + SSH)</option>
+          <option value="agent">Compiled Agent Only</option>
+        </select>
+      </div>
+      <div class="field">
         <label class="field-label">Network / Zone</label>
         <select name="network_id">
           <option value="">— None (Global Default) —</option>
@@ -326,28 +342,11 @@
         </select>
       </div>
       <div class="field">
-        <label class="field-label">Explicit Credential Override</label>
+        <label class="field-label">Credential Override</label>
         <select name="credential_id">
           <option value="">— Inherit Network / Global —</option>
           {% for c in credentials %}<option value="{{ c.id }}">{{ c.name }} ({{ c.kind }})</option>{% endfor %}
         </select>
-      </div>
-    </div>
-    <div class="form-row">
-      <div class="field">
-        <label class="field-label">Proxmox Server (Optional)</label>
-        <select name="proxmox_server_id">
-          <option value="">— Bare Metal / None —</option>
-          {% for p in proxmox_servers %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
-        </select>
-      </div>
-      <div class="field">
-        <label class="field-label">Proxmox Node</label>
-        <input type="text" name="proxmox_node" placeholder="pve1" />
-      </div>
-      <div class="field">
-        <label class="field-label">VMID</label>
-        <input type="text" name="proxmox_vmid" placeholder="105" />
       </div>
     </div>
     <div class="field">
@@ -382,6 +381,14 @@
       <div class="field"><label class="field-label">SSH Port</label><input type="number" id="eh-port" name="ssh_port" value="22" /></div>
     </div>
     <div class="form-row">
+      <div class="field">
+        <label class="field-label">Server / Asset Type</label>
+        <select id="eh-type" name="server_type">
+          {% for st_key, st_label in server_types %}
+          <option value="{{ st_key }}">{{ st_label }}</option>
+          {% endfor %}
+        </select>
+      </div>
       <div class="field">
         <label class="field-label">OS Family</label>
         <select id="eh-os" name="os_family">
@@ -442,6 +449,7 @@ function luxOpenQuickEditHost(h) {
   document.getElementById("eh-address").value = h.address || "";
   document.getElementById("eh-port").value = h.ssh_port || 22;
   document.getElementById("eh-os").value = h.os_family === "linux" ? "linux" : "windows";
+  document.getElementById("eh-type").value = h.server_type || "server";
   document.getElementById("eh-transport").value = h.transport_mode || "ssh";
   document.getElementById("eh-net").value = h.network_id || "";
   document.getElementById("eh-cred").value = h.credential_id || "";

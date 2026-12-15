@@ -36,6 +36,19 @@ from lux.transport.agent_hub import AgentGateway
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 
+SERVER_TYPES: list[tuple[str, str]] = [
+    ("server", "General Server"),
+    ("workstation", "Workstation / PC"),
+    ("vm", "Virtual Machine"),
+    ("docker", "Docker Host"),
+    ("proxmox", "Proxmox VE"),
+    ("nas", "NAS / Storage"),
+    ("network", "Network / Appliance"),
+    ("database", "Database Server"),
+    ("web", "Web / App Server"),
+]
+SERVER_TYPE_LABELS: dict[str, str] = dict(SERVER_TYPES)
+
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
@@ -313,6 +326,8 @@ async def render_page(
         "version": __version__,
         "branding": branding,
         "theme_presets": THEME_PRESETS,
+        "server_types": SERVER_TYPES,
+        "server_type_labels": SERVER_TYPE_LABELS,
         "active_nav": active_nav,
         "username": username,
         "user_role": get_current_role(request) if username else "",

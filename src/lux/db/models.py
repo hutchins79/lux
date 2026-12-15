@@ -131,6 +131,7 @@ class AgentEnrollment(Base):
     label: Mapped[str] = mapped_column(String(128))
     token_prefix: Mapped[str] = mapped_column(String(24))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    encrypted_token: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     network_id: Mapped[str | None] = mapped_column(
         String(32), ForeignKey("networks.id", ondelete="SET NULL"), nullable=True
     )
@@ -164,6 +165,7 @@ class Host(Base):
     agent_online: Mapped[bool] = mapped_column(Boolean, default=False)
 
     os_family: Mapped[str] = mapped_column(String(32), default="unknown")  # windows | linux | unknown
+    server_type: Mapped[str] = mapped_column(String(32), default="server", index=True)
     os_version_summary: Mapped[str] = mapped_column(String(256), default="")
     domain_or_workgroup: Mapped[str] = mapped_column(String(128), default="")
 

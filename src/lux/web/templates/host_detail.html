@@ -77,6 +77,7 @@
       </div>
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      <span class="badge badge-info">{{ server_type_labels.get(host.server_type or 'server', 'Server') }}</span>
       {% if host.maintenance_mode %}<span class="badge badge-warn">Maintenance Mode</span>{% endif %}
       {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
       {% if host.pending_updates_count > 0 %}
@@ -176,6 +177,60 @@
           {% endif %}
         </div>
       </div>
+
+      {% set docker_fact = (host.facts | selectattr('probe_slug', 'equalto', 'docker') | list | first) %}
+      {% if docker_fact %}
+      {% set ddata = docker_fact.data or {} %}
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Docker &amp; Stacks</h3>
+            <div class="card-subtitle mono">{{ ddata.get('version') or 'Docker Engine' }}</div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            {% if ddata.get('dockge') %}<span class="badge badge-info">Dockge</span>{% endif %}
+            <span class="badge {% if docker_fact.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ docker_fact.summary_badge }}</span>
+          </div>
+        </div>
+        <div class="card-body">
+          {% if ddata.get('error') %}
+            <div class="flash flash-err" style="margin-bottom:0;">
+              <span>{{ ddata.get('error') }} &mdash; ensure the scan user is in the <code>docker</code> group or has passwordless <code>sudo</code>.</span>
+            </div>
+          {% else %}
+            {% if ddata.get('stacks') %}
+            <div style="margin-bottom:12px;">
+              <div class="field-label">Compose / Dockge Stacks ({{ ddata.get('stacks')|length }})</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                {% for st in ddata.get('stacks', []) %}
+                <span class="badge {% if st.running %}badge-ok{% else %}badge-muted{% endif %}">{{ st.name }} ({{ st.status or (st.running ~ '/' ~ st.total) }})</span>
+                {% endfor %}
+              </div>
+            </div>
+            {% endif %}
+            {% if ddata.get('containers') %}
+            <div class="table-wrap" style="max-height:280px;overflow-y:auto;">
+              <table class="responsive-table">
+                <thead><tr><th>Container</th><th>Stack</th><th>Image</th><th>Status</th></tr></thead>
+                <tbody>
+                  {% for c in ddata.get('containers', []) %}
+                  <tr>
+                    <td class="cell-primary mono" style="font-weight:600;">{{ c.name }}</td>
+                    <td data-label="Stack" class="subtext">{{ c.stack or '—' }}</td>
+                    <td data-label="Image" class="mono subtext">{{ c.image }}</td>
+                    <td data-label="Status"><span class="badge {% if c.state == 'running' %}badge-ok{% else %}badge-muted{% endif %}">{{ c.status or c.state }}</span></td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+            {% else %}
+              <div class="subtext">No containers found on this Docker host.</div>
+            {% endif %}
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
 
       {% if host.facts %}
       <div class="card">
@@ -417,6 +472,14 @@
       </div>
       <div class="form-row">
         <div class="field">
+          <label class="field-label">Server / Asset Type</label>
+          <select name="server_type">
+            {% for st_key, st_label in server_types %}
+            <option value="{{ st_key }}" {% if (host.server_type or 'server') == st_key %}selected{% endif %}>{{ st_label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
           <label class="field-label">OS Family</label>
           <select name="os_family">
             <option value="windows" {% if host.os_family == 'windows' %}selected{% endif %}>Windows</option>
@@ -448,17 +511,22 @@
           </select>
         </div>
       </div>
-      <div class="form-row">
-        <div class="field">
-          <label class="field-label">Proxmox Server</label>
-          <select name="proxmox_server_id">
-            <option value="">— None —</option>
-            {% for p in proxmox_servers %}<option value="{{ p.id }}" {% if host.proxmox_server_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
-          </select>
+      {% if proxmox_servers or host.proxmox_server_id %}
+      <details style="margin-bottom:14px;">
+        <summary class="subtext" style="cursor:pointer;">Hypervisor VM Mapping (Optional)</summary>
+        <div class="form-row" style="margin-top:8px;">
+          <div class="field">
+            <label class="field-label">Proxmox Server</label>
+            <select name="proxmox_server_id">
+              <option value="">— None —</option>
+              {% for p in proxmox_servers %}<option value="{{ p.id }}" {% if host.proxmox_server_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="field"><label class="field-label">Node</label><input type="text" name="proxmox_node" value="{{ host.proxmox_node or '' }}" /></div>
+          <div class="field"><label class="field-label">VMID</label><input type="text" name="proxmox_vmid" value="{{ host.proxmox_vmid or '' }}" /></div>
         </div>
-        <div class="field"><label class="field-label">Node</label><input type="text" name="proxmox_node" value="{{ host.proxmox_node or '' }}" /></div>
-        <div class="field"><label class="field-label">VMID</label><input type="text" name="proxmox_vmid" value="{{ host.proxmox_vmid or '' }}" /></div>
-      </div>
+      </details>
+      {% endif %}
       <div class="form-row">
         <div class="field"><label class="field-label">Asset Tag</label><input type="text" name="asset_tag" value="{{ host.asset_tag or '' }}" placeholder="AT-1042" /></div>
         <div class="field"><label class="field-label">Owner / Assignee</label><input type="text" name="owner" value="{{ host.owner or '' }}" placeholder="Operations" /></div>

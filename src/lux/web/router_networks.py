@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -269,23 +269,67 @@ async def create_enrollment_token(
     full_tok, prefix, tok_hash = generate_prefixed_token("lux_enr")
     exp = datetime.now(UTC) + timedelta(hours=int(expires_hours)) if expires_hours.strip().isdigit() else None
     async with rt.session_factory() as session:
-        session.add(
-            AgentEnrollment(
-                label=label.strip(),
-                token_prefix=prefix,
-                token_hash=tok_hash,
-                network_id=network_id or None,
-                default_tags=[t.strip() for t in default_tags.split(",") if t.strip()],
-                max_uses=int(max_uses) if max_uses.strip().isdigit() else None,
-                expires_at=exp,
-                is_active=True,
-            )
+        row = AgentEnrollment(
+            label=label.strip(),
+            token_prefix=prefix,
+            token_hash=tok_hash,
+            network_id=network_id or None,
+            default_tags=[t.strip() for t in default_tags.split(",") if t.strip()],
+            max_uses=int(max_uses) if max_uses.strip().isdigit() else None,
+            expires_at=exp,
+            is_active=True,
         )
+        session.add(row)
+        await session.flush()
+        row.encrypted_token = rt.vault.encrypt_json({"token": full_tok}, aad=f"agent_enrollment:{row.id}")
         await session.commit()
         await record_audit(session, actor=auth, action="agent_enrollment_created", target=label.strip())
 
     reveal_key = rt.one_time_secrets.put({"kind": "enrollment", "label": label.strip(), "token": full_tok}, owner=auth)
-    return RedirectResponse(url=f"/networks?reveal={reveal_key}&ok={quote_plus('Agent enrollment token created.')}", status_code=303)
+    return RedirectResponse(
+        url=f"/networks?reveal={reveal_key}&ok={quote_plus('Agent enrollment token created.')}#net-agents",
+        status_code=303,
+    )
+
+
+@router.get("/agents/enrollments/{enrollment_id}/commands")
+async def get_enrollment_commands(request: Request, enrollment_id: str):
+    """Decrypt a stored active enrollment token and return copyable Windows & Linux installer commands."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return JSONResponse({"error": "Authentication required."}, status_code=401)
+    require_role(request, ("admin", "operator"))
+    rt = get_runtime(request)
+
+    async with rt.session_factory() as session:
+        row = await session.get(AgentEnrollment, enrollment_id)
+        if not row:
+            return JSONResponse({"error": "Enrollment token not found."}, status_code=404)
+        if not row.is_active:
+            return JSONResponse({"error": "Enrollment token has been revoked."}, status_code=400)
+        if not row.encrypted_token:
+            return JSONResponse(
+                {"error": "This token was created before command reveal support. Generate a new token to re-view commands."},
+                status_code=400,
+            )
+        try:
+            payload = rt.vault.decrypt_json(row.encrypted_token, aad=f"agent_enrollment:{row.id}")
+            raw_token = str(payload["token"])
+        except Exception:
+            return JSONResponse({"error": "Could not decrypt stored enrollment token."}, status_code=500)
+        branding = await load_branding(session, rt.settings)
+        win_cmd = build_agent_install_windows(rt.settings.public_url, raw_token, branding)
+        linux_cmd = build_agent_install_linux(rt.settings.public_url, raw_token, branding)
+        return JSONResponse(
+            {
+                "id": row.id,
+                "label": row.label,
+                "token_prefix": row.token_prefix,
+                "expires_at": row.expires_at.strftime("%Y-%m-%d %H:%M UTC") if row.expires_at else "Never",
+                "win_cmd": win_cmd,
+                "linux_cmd": linux_cmd,
+            }
+        )
 
 
 @router.post("/agents/enrollments/{enrollment_id}/revoke")
@@ -300,8 +344,9 @@ async def revoke_enrollment_token(request: Request, enrollment_id: str, csrf_tok
         row = await session.get(AgentEnrollment, enrollment_id)
         if row:
             row.is_active = False
+            row.encrypted_token = None
             await session.commit()
-    return RedirectResponse(url=f"/networks?ok={quote_plus('Enrollment token revoked.')}", status_code=303)
+    return RedirectResponse(url=f"/networks?ok={quote_plus('Enrollment token revoked.')}#net-agents", status_code=303)
 
 
 @router.post("/proxmox/add")

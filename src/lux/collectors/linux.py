@@ -15,6 +15,13 @@ def run(cmd):
     except Exception:
         return ""
 
+def run_rc(cmd):
+    try:
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=25)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+    except Exception as exc:
+        return 1, "", str(exc)
+
 os_rel = {}
 if os.path.exists("/etc/os-release"):
     for line in open("/etc/os-release", encoding="utf-8", errors="ignore"):
@@ -111,13 +118,151 @@ elif shutil.which("rpm"):
 facts = []
 if shutil.which("docker"):
     dver = run("docker --version")
-    dcount = run("docker ps -q 2>/dev/null | wc -l")
+    docker_cmd = "docker"
+    rc, ps_out, ps_err = run_rc("docker ps -a --format '{{json .}}'")
+    if rc != 0 and shutil.which("sudo"):
+        rc2, ps_out2, ps_err2 = run_rc("sudo -n docker ps -a --format '{{json .}}'")
+        if rc2 == 0:
+            docker_cmd = "sudo -n docker"
+            rc, ps_out, ps_err = rc2, ps_out2, ps_err2
+    if rc != 0:
+        err_low = (ps_err or "").lower()
+        if "permission denied" in err_low:
+            badge = "Docker (no socket access)"
+        elif "cannot connect" in err_low or "is the docker daemon running" in err_low:
+            badge = "Docker (daemon down)"
+        else:
+            badge = "Docker (query error)"
+        facts.append({
+            "probe_slug": "docker",
+            "summary_badge": badge,
+            "status": "warning",
+            "data": {"version": dver, "running_containers": 0, "total_containers": 0, "error": (ps_err or "docker ps failed")[:240]},
+        })
+    else:
+        containers = []
+        stack_map = {}
+        running_cnt = 0
+        stopped_cnt = 0
+        for line in ps_out.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                c = json.loads(line)
+            except Exception:
+                continue
+            cname = str(c.get("Names") or "")
+            cimg = str(c.get("Image") or "")
+            cstate = str(c.get("State") or "").lower()
+            cstatus = str(c.get("Status") or "")
+            labels_raw = str(c.get("Labels") or "")
+            stack_name = ""
+            for pair in labels_raw.split(","):
+                if pair.startswith("com.docker.compose.project="):
+                    stack_name = pair.split("=", 1)[1].strip()
+                    break
+            is_up = cstate == "running" or cstatus.lower().startswith("up")
+            if is_up:
+                running_cnt += 1
+            else:
+                stopped_cnt += 1
+            if stack_name:
+                st_entry = stack_map.setdefault(stack_name, {"name": stack_name, "running": 0, "total": 0, "status": ""})
+                st_entry["total"] += 1
+                if is_up:
+                    st_entry["running"] += 1
+            containers.append({
+                "name": cname,
+                "image": cimg,
+                "state": cstate or ("running" if is_up else "exited"),
+                "status": cstatus,
+                "stack": stack_name,
+            })
+
+        rc_comp, comp_out, _ = run_rc(f"{docker_cmd} compose ls --all --format json")
+        if rc_comp == 0 and comp_out:
+            try:
+                comp_list = json.loads(comp_out)
+                if isinstance(comp_list, list):
+                    for item in comp_list:
+                        if not isinstance(item, dict):
+                            continue
+                        sname = str(item.get("Name") or "").strip()
+                        if not sname:
+                            continue
+                        st_entry = stack_map.setdefault(sname, {"name": sname, "running": 0, "total": 0, "status": ""})
+                        st_entry["status"] = str(item.get("Status") or st_entry["status"])
+                        if item.get("ConfigFiles"):
+                            st_entry["config_files"] = str(item.get("ConfigFiles"))
+            except Exception:
+                pass
+
+        stacks = sorted(stack_map.values(), key=lambda x: x["name"].lower())
+        for st_entry in stacks:
+            if not st_entry["status"]:
+                st_entry["status"] = f"running({st_entry['running']})" if st_entry["running"] else "exited"
+
+        dockge_detected = (
+            os.path.isdir("/opt/dockge")
+            or os.path.isdir("/docker/dockge")
+            or any("dockge" in (c["name"] + " " + c["image"] + " " + c["stack"]).lower() for c in containers)
+        )
+        total_cnt = running_cnt + stopped_cnt
+        count_part = f"{running_cnt} up" if stopped_cnt == 0 else f"{running_cnt}/{total_cnt} up"
+        stack_part = f" · {len(stacks)} stack{'s' if len(stacks) != 1 else ''}" if stacks else ""
+        facts.append({
+            "probe_slug": "docker",
+            "summary_badge": f"Docker ({count_part}{stack_part})",
+            "status": "ok",
+            "data": {
+                "version": dver,
+                "dockge": dockge_detected,
+                "running_containers": running_cnt,
+                "stopped_containers": stopped_cnt,
+                "total_containers": total_cnt,
+                "stacks": stacks[:50],
+                "containers": containers[:100],
+            },
+        })
+
+if shutil.which("pveversion"):
+    pve_ver = run("pveversion 2>/dev/null")
+    qm_rc, qm_out, _ = run_rc("qm list 2>/dev/null")
+    if qm_rc != 0 and shutil.which("sudo"):
+        qm_rc, qm_out, _ = run_rc("sudo -n qm list 2>/dev/null")
+    pct_rc, pct_out, _ = run_rc("pct list 2>/dev/null")
+    if pct_rc != 0 and shutil.which("sudo"):
+        pct_rc, pct_out, _ = run_rc("sudo -n pct list 2>/dev/null")
+    vms_up = sum(1 for ln in qm_out.splitlines()[1:] if " running " in f" {ln} ") if qm_rc == 0 else 0
+    lxc_up = sum(1 for ln in pct_out.splitlines()[1:] if " running " in f" {ln} ") if pct_rc == 0 else 0
     facts.append({
-        "probe_slug": "docker",
-        "summary_badge": f"Docker ({dcount or '0'} up)",
+        "probe_slug": "proxmox",
+        "summary_badge": f"PVE ({vms_up} VM · {lxc_up} LXC)",
         "status": "ok",
-        "data": {"version": dver, "running_containers": int(dcount) if dcount.isdigit() else 0},
+        "data": {"version": pve_ver, "running_vms": vms_up, "running_lxc": lxc_up},
     })
+
+if shutil.which("zpool"):
+    zp_rc, zp_out, _ = run_rc("zpool list -H -o name,size,alloc,free,cap,health 2>/dev/null")
+    if zp_rc != 0 and shutil.which("sudo"):
+        zp_rc, zp_out, _ = run_rc("sudo -n zpool list -H -o name,size,alloc,free,cap,health 2>/dev/null")
+    if zp_rc == 0 and zp_out:
+        pools = []
+        degraded = False
+        for ln in zp_out.splitlines():
+            p = ln.split("\t")
+            if len(p) >= 6:
+                if p[5].upper() != "ONLINE":
+                    degraded = True
+                pools.append({"name": p[0], "size": p[1], "alloc": p[2], "free": p[3], "cap": p[4], "health": p[5]})
+        if pools:
+            facts.append({
+                "probe_slug": "zfs",
+                "summary_badge": f"ZFS ({len(pools)} pool{'s' if len(pools) != 1 else ''} · {'DEGRADED' if degraded else 'ONLINE'})",
+                "status": "warning" if degraded else "ok",
+                "data": {"pools": pools},
+            })
 
 def read_first(path):
     try:

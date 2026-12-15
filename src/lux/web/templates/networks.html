@@ -8,9 +8,9 @@
   <div class="card-header">
     <div>
       <h3 class="card-title">Agent Enrollment Token Created: {{ revealed.label }}</h3>
-      <div class="card-subtitle">Shown once — copy the 1-line installer for Windows or Linux below.</div>
+      <div class="card-subtitle">Copy the 1-line installer for Windows or Linux below &mdash; you can also reveal these commands anytime from the token list.</div>
     </div>
-    <span class="badge badge-warn">One-Time Secret</span>
+    <span class="badge badge-ok">Ready to Deploy</span>
   </div>
   <div class="card-body">
     <div class="field">
@@ -36,7 +36,6 @@
     Networks &amp; Discovery {% if discovered %}<span class="nav-badge" style="margin-left:5px;">{{ discovered|length }}</span>{% endif %}
   </button>
   <button type="button" class="tab" role="tab" data-tab-group="net" data-tab-target="net-agents" onclick="luxSelectTab('net','net-agents')">Compiled Agents</button>
-  <button type="button" class="tab" role="tab" data-tab-group="net" data-tab-target="net-proxmox" onclick="luxSelectTab('net','net-proxmox')">Proxmox VE ({{ proxmox_servers|length }})</button>
 </div>
 
 <!-- TAB 1: NETWORKS & DISCOVERY -->
@@ -237,9 +236,14 @@
               <td data-label="Prefix" class="mono subtext">{{ e.token_prefix }}...</td>
               <td data-label="Uses" class="mono subtext">{{ e.use_count }}{% if e.max_uses %}/{{ e.max_uses }}{% endif %}</td>
               <td data-label="Status"><span class="badge {% if e.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if e.is_active else 'Revoked' }}</span></td>
-              <td class="cell-actions" style="text-align:right;">
+              <td class="cell-actions" style="text-align:right;white-space:nowrap;">
                 {% if e.is_active and user_role in ('admin', 'operator') %}
-                <form method="post" action="/agents/enrollments/{{ e.id }}/revoke" data-confirm="Revoke enrollment token {{ e.label }}?">
+                  {% if e.encrypted_token %}
+                  <button type="button" class="btn btn-sm" onclick="luxRevealEnrollmentCommands('{{ e.id }}')">Show Commands</button>
+                  {% else %}
+                  <span class="subtext" style="margin-right:6px;" title="Created before command reveal support — generate a new token to re-view commands">Legacy token</span>
+                  {% endif %}
+                <form method="post" action="/agents/enrollments/{{ e.id }}/revoke" style="display:inline;" data-confirm="Revoke enrollment token {{ e.label }}?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                   <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
                 </form>
@@ -257,73 +261,78 @@
   </div>
 </section>
 
-<!-- TAB 3: PROXMOX VE -->
-<section id="net-proxmox" class="tab-panel" data-panel-group="net">
-  <div class="card">
-    <div class="card-header">
-      <div>
-        <h3 class="card-title">Proxmox VE Hypervisors</h3>
-        <div class="card-subtitle">Automated pre-patch VM snapshots, power controls, and break-glass qm guest exec recovery.</div>
-      </div>
+<!-- Reveal Compiled Agent Commands Modal -->
+<dialog id="agent-cmd-modal" class="modal" style="max-width:720px;width:94vw;">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title" id="acm-title">Compiled Agent Install Commands</h3>
+      <div class="card-subtitle mono" id="acm-meta"></div>
     </div>
-    <div class="card-body">
-      {% if user_role in ('admin', 'operator') %}
-      <form method="post" action="/proxmox/add" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-        <div class="form-row">
-          <div class="field"><label class="field-label">Cluster / Node Name</label><input type="text" name="name" placeholder="pve-cluster" required /></div>
-          <div class="field"><label class="field-label">API URL</label><input type="url" name="api_url" placeholder="https://192.0.2.5:8006" required /></div>
-          <div class="field">
-            <label class="field-label">Proxmox API Token Credential</label>
-            <select name="credential_id" required>
-              <option value="">— Add Proxmox token in Settings first —</option>
-              {% for c in proxmox_creds %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
-            </select>
-          </div>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
+  </div>
+  <div class="card-body">
+    <div id="acm-error" class="flash flash-err" style="display:none;margin-bottom:12px;"></div>
+    <div id="acm-body">
+      <div class="field">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <label class="field-label" style="margin:0;">Windows PowerShell (Run as Administrator)</label>
+          <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-win-cmd')">Copy PowerShell</button>
         </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
-          <label class="check-label"><input type="checkbox" name="verify_tls" value="1" /> Verify TLS cert</label>
-          <button type="submit" class="btn btn-primary btn-sm">Add Proxmox Server</button>
-        </div>
-      </form>
-      {% endif %}
-
-      {% if proxmox_servers %}
-      <div class="table-wrap">
-        <table class="responsive-table">
-          <thead><tr><th>Server</th><th>Endpoint</th><th style="text-align:right;">Actions</th></tr></thead>
-          <tbody>
-            {% for p in proxmox_servers %}
-            <tr>
-              <td class="cell-primary" style="font-weight:600;">{{ p.name }}{% if p.last_error %}<div class="subtext" style="color:var(--danger);">{{ p.last_error[:80] }}</div>{% endif %}</td>
-              <td data-label="Endpoint" class="mono subtext">{{ p.api_url }}</td>
-              <td class="cell-actions" style="text-align:right;white-space:nowrap;">
-                {% if user_role in ('admin', 'operator') %}
-                <form method="post" action="/proxmox/{{ p.id }}/sync" style="display:inline;">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                  <button type="submit" class="btn btn-sm">Sync VMs</button>
-                </form>
-                <form method="post" action="/proxmox/{{ p.id }}/delete" style="display:inline;" data-confirm="Remove Proxmox server {{ p.name }}?">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-                  <button type="submit" class="btn btn-danger btn-sm">Remove</button>
-                </form>
-                {% else %}
-                <span class="subtext">Read-only</span>
-                {% endif %}
-              </td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+        <div id="acm-win-cmd" class="code-box">Loading...</div>
       </div>
-      {% else %}
-        <div class="subtext">No Proxmox VE servers configured yet.</div>
-      {% endif %}
+      <div class="field" style="margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
+          <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-lnx-cmd')">Copy Bash</button>
+        </div>
+        <div id="acm-lnx-cmd" class="code-box">Loading...</div>
+      </div>
     </div>
   </div>
-</section>
+</dialog>
 
 <script>
+async function luxRevealEnrollmentCommands(enrId) {
+  const dlg = document.getElementById("agent-cmd-modal");
+  const title = document.getElementById("acm-title");
+  const meta = document.getElementById("acm-meta");
+  const errEl = document.getElementById("acm-error");
+  const bodyEl = document.getElementById("acm-body");
+  const winEl = document.getElementById("acm-win-cmd");
+  const lnxEl = document.getElementById("acm-lnx-cmd");
+  if (!dlg) return;
+  title.textContent = "Compiled Agent Install Commands";
+  meta.textContent = "Fetching encrypted token...";
+  errEl.style.display = "none";
+  bodyEl.style.display = "block";
+  winEl.textContent = "Loading...";
+  lnxEl.textContent = "Loading...";
+  if (!dlg.dataset.backdropBound) {
+    dlg.dataset.backdropBound = "1";
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  }
+  dlg.showModal();
+  try {
+    const resp = await fetch("/agents/enrollments/" + encodeURIComponent(enrId) + "/commands");
+    const data = await resp.json();
+    if (!resp.ok) {
+      errEl.textContent = data.error || "Could not load install commands.";
+      errEl.style.display = "flex";
+      bodyEl.style.display = "none";
+      meta.textContent = "";
+      return;
+    }
+    title.textContent = "Install Commands: " + (data.label || "Agent Enrollment");
+    meta.textContent = "Prefix: " + (data.token_prefix || "") + "... · Expires: " + (data.expires_at || "Never");
+    winEl.textContent = data.win_cmd || "";
+    lnxEl.textContent = data.linux_cmd || "";
+  } catch (err) {
+    errEl.textContent = "Network error: " + err;
+    errEl.style.display = "flex";
+    bodyEl.style.display = "none";
+  }
+}
+
 function luxEditNetwork(n) {
   document.getElementById("net-id").value = n.id || "";
   document.getElementById("net-name").value = n.name || "";

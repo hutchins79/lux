@@ -34,6 +34,7 @@ from lux.security.auth import verify_password
 from lux.transport.proxmox import ProxmoxClient, validate_proxmox_node
 from lux.transport.wol import send_wake_on_lan
 from lux.web.deps import (
+    SERVER_TYPE_LABELS,
     get_current_admin,
     get_current_role,
     get_runtime,
@@ -314,6 +315,7 @@ async def asset_inventory(
     request: Request,
     instance: str = "all",
     os_filter: str = "all",
+    server_type: str = "all",
     q: str = "",
     tag: str = "",
     attention: str = "",
@@ -358,6 +360,9 @@ async def asset_inventory(
         if os_filter in ("windows", "linux"):
             filtered = [h for h in filtered if h.os_family == os_filter]
 
+        if server_type != "all" and server_type in SERVER_TYPE_LABELS:
+            filtered = [h for h in filtered if (h.server_type or "server") == server_type]
+
         if tag.strip():
             filtered = [h for h in filtered if tag.strip() in (h.tags or [])]
 
@@ -380,6 +385,8 @@ async def asset_inventory(
                 if needle in h.hostname.lower()
                 or needle in h.address.lower()
                 or needle in (h.os_version_summary or "").lower()
+                or needle in (h.server_type or "").lower()
+                or needle in SERVER_TYPE_LABELS.get(h.server_type or "server", "").lower()
                 or needle in (h.serial_number or "").lower()
                 or needle in (h.asset_tag or "").lower()
                 or needle in (h.owner or "").lower()
@@ -416,6 +423,7 @@ async def asset_inventory(
                 "job_templates": job_templates,
                 "filter_instance": instance,
                 "filter_os": os_filter,
+                "filter_type": server_type,
                 "filter_q": q,
                 "filter_tag": tag,
                 "filter_attention": attention,
@@ -445,7 +453,7 @@ async def export_hosts_csv(request: Request):
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "Instance", "Network", "Hostname", "Address", "OS", "OS Summary", "Status", "Transport",
+        "Instance", "Network", "Hostname", "Address", "Type", "OS", "OS Summary", "Status", "Transport",
         "Pending Updates", "Reboot Required", "Max Disk %", "Manufacturer", "Model", "Serial Number",
         "MAC Address", "Asset Tag", "Owner", "Location", "Warranty Expires", "Tags",
     ])
@@ -453,7 +461,8 @@ async def export_hosts_csv(request: Request):
         writer.writerow([
             h.remote_instance.name if h.remote_instance else "Local",
             h.network.name if h.network else "",
-            h.hostname, h.address, h.os_family, h.os_version_summary, h.status, h.transport_mode,
+            h.hostname, h.address, SERVER_TYPE_LABELS.get(h.server_type or "server", h.server_type or "server"),
+            h.os_family, h.os_version_summary, h.status, h.transport_mode,
             h.pending_updates_count, h.reboot_required, h.disk_max_used_pct if h.disk_max_used_pct is not None else "",
             h.manufacturer, h.model, h.serial_number, h.mac_address, h.asset_tag, h.owner, h.location,
             h.warranty_expires, ", ".join(h.tags or []),
@@ -488,6 +497,7 @@ async def export_hosts_json(request: Request):
             "network": h.network.name if h.network else "",
             "hostname": h.hostname,
             "address": h.address,
+            "server_type": h.server_type or "server",
             "os_family": h.os_family,
             "os_version_summary": h.os_version_summary,
             "status": h.status,
@@ -624,7 +634,7 @@ async def command_palette_search(request: Request, q: str = ""):
         {"group": "Navigate", "title": "Jobs & Artifact Vault", "sub": "Templates, patch chains, ad-hoc runs", "url": "/jobs"},
         {"group": "Navigate", "title": "Schedules", "sub": "Cron maintenance windows", "url": "/schedules"},
         {"group": "Navigate", "title": "Software Audit", "sub": "Fleet-wide installed software search", "url": "/software"},
-        {"group": "Navigate", "title": "Networks & Agents", "sub": "CIDR discovery, compiled agents, Proxmox", "url": "/networks"},
+        {"group": "Navigate", "title": "Networks & Agents", "sub": "CIDR discovery & compiled agents", "url": "/networks"},
     ]
     if get_current_role(request) == "admin":
         static_nav.extend(
@@ -698,6 +708,7 @@ async def add_host(
     address: str = Form(...),
     ssh_port: int = Form(22),
     os_family: str = Form("windows"),
+    server_type: str = Form("server"),
     transport_mode: str = Form("ssh"),
     network_id: str = Form(""),
     credential_id: str = Form(""),
@@ -727,6 +738,7 @@ async def add_host(
             address=address.strip(),
             ssh_port=ssh_port or 22,
             os_family=os_family if os_family in ("windows", "linux") else "unknown",
+            server_type=server_type if server_type in SERVER_TYPE_LABELS else "server",
             transport_mode=transport_mode if transport_mode in ("ssh", "agent", "hybrid") else "ssh",
             network_id=network_id or None,
             credential_id=credential_id or None,
@@ -891,6 +903,7 @@ async def edit_host(
     address: str = Form(...),
     ssh_port: int = Form(22),
     os_family: str = Form("windows"),
+    server_type: str = Form(""),
     transport_mode: str = Form("ssh"),
     network_id: str = Form(""),
     credential_id: str = Form(""),
@@ -949,6 +962,8 @@ async def edit_host(
         host.address = address.strip()
         host.ssh_port = ssh_port or 22
         host.os_family = os_family if os_family in ("windows", "linux") else host.os_family
+        if server_type and server_type in SERVER_TYPE_LABELS:
+            host.server_type = server_type
         host.transport_mode = transport_mode if transport_mode in ("ssh", "agent", "hybrid") else host.transport_mode
         host.network_id = network_id or None
         host.credential_id = credential_id or None

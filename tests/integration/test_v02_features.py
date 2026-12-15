@@ -449,7 +449,7 @@ async def test_responsive_display_switcher_and_decluttered_workspaces(tmp_path: 
 
         nets = await client.get("/networks")
         assert nets.status_code == 200
-        assert 'data-tab-target="net-agents"' in nets.text and 'data-tab-target="net-proxmox"' in nets.text
+        assert 'data-tab-target="net-agents"' in nets.text and 'data-tab-target="net-proxmox"' not in nets.text
 
         scheds = await client.get("/schedules")
         assert scheds.status_code == 200

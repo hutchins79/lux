@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -314,6 +315,11 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 		"pending_updates":     pending,
 	}
 
+	facts := collectLinuxFacts(tctx)
+	if len(facts) > 0 {
+		payload["facts"] = facts
+	}
+
 	// Only include installed_software when we successfully queried dpkg or rpm (never wipe server DB on empty)
 	if _, err := exec.LookPath("dpkg-query"); err == nil {
 		if out, err := exec.CommandContext(tctx, "/bin/sh", "-c", "dpkg-query -W -f='${Package}\t${Version}\t${Maintainer}\n' 2>/dev/null | head -n 1500").Output(); err == nil {
@@ -348,4 +354,216 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 	}
 
 	return payload, nil
+}
+
+func collectLinuxFacts(ctx context.Context) []map[string]any {
+	var facts []map[string]any
+	if _, err := exec.LookPath("docker"); err == nil {
+		verOut, _ := exec.CommandContext(ctx, "docker", "--version").Output()
+		dver := strings.TrimSpace(string(verOut))
+
+		psCmd := exec.CommandContext(ctx, "docker", "ps", "-a", "--format", "{{json .}}")
+		var psOut, psErr bytes.Buffer
+		psCmd.Stdout = &psOut
+		psCmd.Stderr = &psErr
+		err := psCmd.Run()
+		usedSudo := false
+		if err != nil {
+			if _, serr := exec.LookPath("sudo"); serr == nil {
+				psCmd2 := exec.CommandContext(ctx, "sudo", "-n", "docker", "ps", "-a", "--format", "{{json .}}")
+				var psOut2, psErr2 bytes.Buffer
+				psCmd2.Stdout = &psOut2
+				psCmd2.Stderr = &psErr2
+				if err2 := psCmd2.Run(); err2 == nil {
+					err = nil
+					psOut = psOut2
+					psErr = psErr2
+					usedSudo = true
+				}
+			}
+		}
+
+		if err != nil {
+			errStr := strings.TrimSpace(psErr.String())
+			errLow := strings.ToLower(errStr)
+			badge := "Docker (query error)"
+			if strings.Contains(errLow, "permission denied") {
+				badge = "Docker (no socket access)"
+			} else if strings.Contains(errLow, "cannot connect") || strings.Contains(errLow, "is the docker daemon running") {
+				badge = "Docker (daemon down)"
+			}
+			if len(errStr) > 240 {
+				errStr = errStr[:240]
+			}
+			facts = append(facts, map[string]any{
+				"probe_slug":    "docker",
+				"summary_badge": badge,
+				"status":        "warning",
+				"data": map[string]any{
+					"version":            dver,
+					"running_containers": 0,
+					"total_containers":   0,
+					"error":              errStr,
+				},
+			})
+		} else {
+			type stackEntry struct {
+				Name    string
+				Running int
+				Total   int
+				Status  string
+			}
+			containers := []map[string]any{}
+			stackMap := map[string]*stackEntry{}
+			runningCnt := 0
+			stoppedCnt := 0
+			dockgeDetected := false
+
+			if st, e := os.Stat("/opt/dockge"); e == nil && st.IsDir() {
+				dockgeDetected = true
+			}
+			if st, e := os.Stat("/docker/dockge"); e == nil && st.IsDir() {
+				dockgeDetected = true
+			}
+
+			for _, line := range strings.Split(strings.TrimSpace(psOut.String()), "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				var raw map[string]any
+				if json.Unmarshal([]byte(line), &raw) != nil {
+					continue
+				}
+				cname, _ := raw["Names"].(string)
+				cimg, _ := raw["Image"].(string)
+				cstate, _ := raw["State"].(string)
+				cstatus, _ := raw["Status"].(string)
+				labelsRaw, _ := raw["Labels"].(string)
+				stackName := ""
+				for _, pair := range strings.Split(labelsRaw, ",") {
+					if strings.HasPrefix(pair, "com.docker.compose.project=") {
+						stackName = strings.TrimSpace(strings.TrimPrefix(pair, "com.docker.compose.project="))
+						break
+					}
+				}
+				isUp := strings.EqualFold(cstate, "running") || strings.HasPrefix(strings.ToLower(cstatus), "up")
+				if isUp {
+					runningCnt++
+				} else {
+					stoppedCnt++
+				}
+				if stackName != "" {
+					se, ok := stackMap[stackName]
+					if !ok {
+						se = &stackEntry{Name: stackName}
+						stackMap[stackName] = se
+					}
+					se.Total++
+					if isUp {
+						se.Running++
+					}
+				}
+				if strings.Contains(strings.ToLower(cname+" "+cimg+" "+stackName), "dockge") {
+					dockgeDetected = true
+				}
+				if len(containers) < 100 {
+					stateVal := strings.ToLower(cstate)
+					if stateVal == "" {
+						if isUp {
+							stateVal = "running"
+						} else {
+							stateVal = "exited"
+						}
+					}
+					containers = append(containers, map[string]any{
+						"name":   cname,
+						"image":  cimg,
+						"state":  stateVal,
+						"status": cstatus,
+						"stack":  stackName,
+					})
+				}
+			}
+
+			var compCmd *exec.Cmd
+			if usedSudo {
+				compCmd = exec.CommandContext(ctx, "sudo", "-n", "docker", "compose", "ls", "--all", "--format", "json")
+			} else {
+				compCmd = exec.CommandContext(ctx, "docker", "compose", "ls", "--all", "--format", "json")
+			}
+			if compOut, cerr := compCmd.Output(); cerr == nil {
+				var compList []map[string]any
+				if json.Unmarshal(compOut, &compList) == nil {
+					for _, item := range compList {
+						sname, _ := item["Name"].(string)
+						sname = strings.TrimSpace(sname)
+						if sname == "" {
+							continue
+						}
+						se, ok := stackMap[sname]
+						if !ok {
+							se = &stackEntry{Name: sname}
+							stackMap[sname] = se
+						}
+						if st, ok := item["Status"].(string); ok && st != "" {
+							se.Status = st
+						}
+					}
+				}
+			}
+
+			stackNames := make([]string, 0, len(stackMap))
+			for k := range stackMap {
+				stackNames = append(stackNames, k)
+			}
+			sort.Strings(stackNames)
+			stacks := make([]map[string]any, 0, len(stackNames))
+			for _, k := range stackNames {
+				se := stackMap[k]
+				st := se.Status
+				if st == "" {
+					if se.Running > 0 {
+						st = fmt.Sprintf("running(%d)", se.Running)
+					} else {
+						st = "exited"
+					}
+				}
+				stacks = append(stacks, map[string]any{
+					"name":    se.Name,
+					"running": se.Running,
+					"total":   se.Total,
+					"status":  st,
+				})
+			}
+
+			totalCnt := runningCnt + stoppedCnt
+			countPart := fmt.Sprintf("%d up", runningCnt)
+			if stoppedCnt > 0 {
+				countPart = fmt.Sprintf("%d/%d up", runningCnt, totalCnt)
+			}
+			stackPart := ""
+			if len(stacks) == 1 {
+				stackPart = " · 1 stack"
+			} else if len(stacks) > 1 {
+				stackPart = fmt.Sprintf(" · %d stacks", len(stacks))
+			}
+
+			facts = append(facts, map[string]any{
+				"probe_slug":    "docker",
+				"summary_badge": fmt.Sprintf("Docker (%s%s)", countPart, stackPart),
+				"status":        "ok",
+				"data": map[string]any{
+					"version":            dver,
+					"dockge":             dockgeDetected,
+					"running_containers": runningCnt,
+					"stopped_containers": stoppedCnt,
+					"total_containers":   totalCnt,
+					"stacks":             stacks,
+					"containers":         containers,
+				},
+			})
+		}
+	}
+	return facts
 }

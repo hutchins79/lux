@@ -647,4 +647,126 @@ async def test_v024_separate_dashboard_home_and_asset_inventory(tmp_path: Path) 
         assert urls.get("Asset Inventory") == "/assets"
 
 
+@pytest.mark.asyncio
+async def test_v025_agent_reveal_server_types_and_docker_collector(tmp_path: Path) -> None:
+    """#58, #59, #60: Reveal agent commands after creation, server_type selection/filtering, no Proxmox tab, Docker/Dockge."""
+    from lux.collectors.ingest import ingest_host_inventory
+    from lux.collectors.linux import LINUX_INVENTORY_SH
+    from lux.db.models import AgentEnrollment
+
+    # #60: Linux collector falls back to sudo -n docker and inspects Compose/Dockge stacks instead of silent 0 up
+    assert "sudo -n docker ps -a --format '{{json .}}'" in LINUX_INVENTORY_SH
+    assert "compose ls --all --format json" in LINUX_INVENTORY_SH
+    assert "Docker (no socket access)" in LINUX_INVENTORY_SH
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        nets = await client.get("/networks")
+        assert nets.status_code == 200
+        assert 'data-tab-target="net-proxmox"' not in nets.text
+        csrf = _extract_csrf(nets.text)
+
+        # #58: Create enrollment token, navigate back later, and reveal install commands via JSON endpoint
+        r_enr = await client.post(
+            "/agents/enrollments/create",
+            data={"csrf_token": csrf, "label": "Office Linux & Windows", "expires_hours": "72"},
+        )
+        assert r_enr.status_code == 303 and "#net-agents" in r_enr.headers["location"]
+
+        async with app.state.runtime.session_factory() as session:
+            enr = (await session.execute(select(AgentEnrollment).where(AgentEnrollment.label == "Office Linux & Windows"))).scalar_one()
+            assert enr.encrypted_token is not None
+            enr_id = enr.id
+
+        nets_after = await client.get("/networks")
+        assert f"luxRevealEnrollmentCommands('{enr_id}')" in nets_after.text
+
+        cmd_resp = await client.get(f"/agents/enrollments/{enr_id}/commands")
+        assert cmd_resp.status_code == 200
+        cdata = cmd_resp.json()
+        assert cdata["label"] == "Office Linux & Windows"
+        assert "lux_enr_" in cdata["win_cmd"] and "powershell" in cdata["win_cmd"].lower() or "irm " in cdata["win_cmd"].lower() or "Invoke-WebRequest" in cdata["win_cmd"]
+        assert "lux_enr_" in cdata["linux_cmd"] and "curl " in cdata["linux_cmd"]
+
+        # Revoking clears encrypted_token and blocks future reveal
+        r_rev = await client.post(f"/agents/enrollments/{enr_id}/revoke", data={"csrf_token": csrf})
+        assert r_rev.status_code == 303
+        assert (await client.get(f"/agents/enrollments/{enr_id}/commands")).status_code == 400
+
+        # #59: Selectable server_type on Add Host, Edit Host, and Asset Inventory filter; no Proxmox clutter in Add Host
+        assets = await client.get("/assets")
+        assert "Proxmox Server (Optional)" not in assets.text
+        assert 'name="server_type"' in assets.text
+
+        await client.post(
+            "/hosts/add",
+            data={
+                "csrf_token": csrf,
+                "hostname": "dockge-01",
+                "address": "192.0.2.50",
+                "os_family": "linux",
+                "server_type": "docker",
+            },
+        )
+        await client.post(
+            "/hosts/add",
+            data={
+                "csrf_token": csrf,
+                "hostname": "truenas-01",
+                "address": "192.0.2.51",
+                "os_family": "linux",
+                "server_type": "nas",
+            },
+        )
+
+        docker_only = await client.get("/assets?server_type=docker")
+        assert docker_only.status_code == 200
+        assert "dockge-01" in docker_only.text and "Docker Host" in docker_only.text
+        assert "truenas-01" not in docker_only.text
+
+        # #60: Ingest rich Docker/Dockge fact and verify Host Detail renders Docker & Stacks card cleanly
+        async with app.state.runtime.session_factory() as session:
+            dh = (await session.execute(select(Host).where(Host.hostname == "dockge-01"))).scalar_one()
+            dh_id = dh.id
+            await ingest_host_inventory(
+                session,
+                dh,
+                {
+                    "os_family": "linux",
+                    "os_version_summary": "Ubuntu 24.04 LTS",
+                    "facts": [
+                        {
+                            "probe_slug": "docker",
+                            "summary_badge": "Docker (3 up · 2 stacks)",
+                            "status": "ok",
+                            "data": {
+                                "version": "Docker version 27.3.1",
+                                "dockge": True,
+                                "running_containers": 3,
+                                "stopped_containers": 0,
+                                "total_containers": 3,
+                                "stacks": [
+                                    {"name": "dockge", "running": 1, "total": 1, "status": "running(1)"},
+                                    {"name": "lux", "running": 2, "total": 2, "status": "running(2)"},
+                                ],
+                                "containers": [
+                                    {"name": "dockge", "image": "louislam/dockge:1", "state": "running", "status": "Up 5 days", "stack": "dockge"},
+                                    {"name": "lux", "image": "ghcr.io/hutchins79/lux:latest", "state": "running", "status": "Up 2 hours", "stack": "lux"},
+                                ],
+                            },
+                        }
+                    ],
+                },
+            )
+            await session.commit()
+
+        detail = await client.get(f"/hosts/{dh_id}")
+        assert detail.status_code == 200
+        assert "Docker &amp; Stacks" in detail.text
+        assert "Dockge" in detail.text
+        assert "Docker (3 up · 2 stacks)" in detail.text
+        assert "louislam/dockge:1" in detail.text
+
+
+
 
