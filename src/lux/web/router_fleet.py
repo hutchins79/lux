@@ -31,6 +31,7 @@ from lux.db.models import (
     Schedule,
     User,
 )
+from lux.runners.maintenance import SAFE_STACK_NAME_RE
 from lux.security.auth import verify_password
 from lux.transport.proxmox import ProxmoxClient, validate_proxmox_node
 from lux.transport.wol import send_wake_on_lan
@@ -1443,6 +1444,114 @@ async def docker_container_action(
             triggered_by=auth,
         )
         await record_audit(session, actor=auth, action=f"docker_{act}", target=host.hostname, summary=cname)
+    return await _host_run_response(request, rt, run_id, host_id, label)
+
+
+@router.post("/hosts/{host_id}/docker/update-stack")
+async def docker_update_stack(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    stack_name: str = Form(""),
+    prune_dangling: str = Form(""),
+):
+    """Pull latest images and recreate one Docker Compose/Dockge stack or all stacks on a host."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    clean_stack = stack_name.strip()
+    if clean_stack and not SAFE_STACK_NAME_RE.match(clean_stack):
+        return _host_err_response(request, f"/hosts/{host_id}", "Invalid Docker stack name.")
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or host.remote_instance_id is not None:
+            return _host_err_response(request, f"/hosts/{host_id}", "Host not found or remote.")
+        if host.os_family != "linux":
+            return _host_err_response(request, f"/hosts/{host_id}", "Docker Compose stack updates are supported on Linux hosts.")
+        label = f"Docker Update Stack: {clean_stack}" if clean_stack else "Docker Update All Stacks"
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="docker_update",
+            job_name=label,
+            config={
+                "stack_name": clean_stack,
+                "skip_self_lux": not bool(clean_stack),
+                "ignore_buildable": True,
+                "remove_orphans": True,
+                "prune_dangling_after": prune_dangling == "1",
+                "rescan_after": True,
+            },
+            triggered_by=auth,
+        )
+        await record_audit(
+            session,
+            actor=auth,
+            action="docker_update_stack",
+            target=host.hostname,
+            summary=clean_stack or "all stacks",
+        )
+    return await _host_run_response(request, rt, run_id, host_id, label)
+
+
+@router.post("/hosts/{host_id}/cleanup")
+async def trigger_host_cleanup(
+    request: Request,
+    host_id: str,
+    csrf_token: str = Form(...),
+    docker_prune: str = Form(""),
+    docker_prune_all: str = Form(""),
+    docker_prune_volumes: str = Form(""),
+    kernel_cleanup: str = Form(""),
+    journal_vacuum: str = Form(""),
+    journal_max_size: str = Form("300M"),
+    journal_max_age: str = Form("21d"),
+):
+    """Run hardened Linux system, Docker, kernel & journal cleanup on a single host."""
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    require_role(request, ("admin", "operator"))
+    require_csrf(request, csrf_token, auth)
+    rt = get_runtime(request)
+    async with rt.session_factory() as session:
+        host = await session.get(Host, host_id)
+        if not host or host.remote_instance_id is not None:
+            return _host_err_response(request, f"/hosts/{host_id}", "Host not found or remote.")
+        if host.os_family != "linux":
+            return _host_err_response(request, f"/hosts/{host_id}", "Hardened system cleanup is supported on Linux hosts.")
+        cfg = {
+            "docker_prune": docker_prune == "1",
+            "docker_prune_all": docker_prune == "1" and docker_prune_all == "1",
+            "docker_prune_volumes": docker_prune == "1" and docker_prune_volumes == "1",
+            "kernel_cleanup": kernel_cleanup == "1",
+            "journal_vacuum": journal_vacuum == "1",
+            "journal_max_size": journal_max_size.strip() or "300M",
+            "journal_max_age": journal_max_age.strip() or "21d",
+            "rescan_after": True,
+        }
+        if not (cfg["docker_prune"] or cfg["kernel_cleanup"] or cfg["journal_vacuum"]):
+            return _host_err_response(request, f"/hosts/{host_id}", "Enable at least one cleanup step.")
+        label = "Hardened System Cleanup"
+        run_id = await rt.orchestrator.create_and_start_run(
+            host_ids=[host_id],
+            job_type="system_cleanup",
+            job_name=label,
+            config=cfg,
+            triggered_by=auth,
+        )
+        await record_audit(
+            session,
+            actor=auth,
+            action="host_system_cleanup",
+            target=host.hostname,
+            summary=(
+                f"docker={cfg['docker_prune']}(all={cfg['docker_prune_all']},vol={cfg['docker_prune_volumes']}) "
+                f"kernel={cfg['kernel_cleanup']} journal={cfg['journal_vacuum']}"
+            ),
+        )
     return await _host_run_response(request, rt, run_id, host_id, label)
 
 

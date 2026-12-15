@@ -117,7 +117,7 @@
         </select>
         <select name="run_type" style="width:145px;">
           <option value="">All Types</option>
-          {% for jt in ('inventory', 'os_update', 'reboot', 'package', 'patch_chain', 'script', 'self_update') %}
+          {% for jt in ('inventory', 'os_update', 'docker_update', 'system_cleanup', 'reboot', 'package', 'patch_chain', 'script', 'self_update') %}
           <option value="{{ jt }}" {% if run_type == jt %}selected{% endif %}>{{ jt }}</option>
           {% endfor %}
         </select>
@@ -355,7 +355,13 @@
       <div class="form-row">
         <div class="field">
           <label class="field-label">Action</label>
-          <select name="job_type"><option value="script">Run Script</option><option value="inventory">Inventory Scan</option><option value="os_update">OS Updates</option></select>
+          <select name="job_type">
+            <option value="script">Run Script</option>
+            <option value="inventory">Inventory Scan</option>
+            <option value="os_update">OS Updates</option>
+            <option value="docker_update">Update Docker Stacks (Linux)</option>
+            <option value="system_cleanup">Hardened System Cleanup (Linux)</option>
+          </select>
         </div>
         <div class="field">
           <label class="field-label">Strategy</label>
@@ -382,12 +388,15 @@
   </div>
   <form method="post" action="/jobs/templates/create" class="card-body">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <input type="hidden" name="maint_opts_present" value="1" />
     <div class="form-row">
       <div class="field"><label class="field-label">Template Name</label><input type="text" name="name" placeholder="Monthly Windows Updates" required /></div>
       <div class="field">
         <label class="field-label">Job Type</label>
         <select name="job_type">
           <option value="os_update">OS Update (Win Trampoline / Linux)</option>
+          <option value="docker_update">Update Docker Compose Stacks (Linux)</option>
+          <option value="system_cleanup">Hardened System &amp; Kernel Cleanup (Linux)</option>
           <option value="patch_chain">Ordered Patch Chain (e.g. QBD MSP)</option>
           <option value="package">Single Package (MSI/MSP/EXE/DEB/RPM)</option>
           <option value="script">Custom Script (PowerShell / Bash)</option>
@@ -406,10 +415,22 @@
     </div>
     <div class="field"><label class="field-label">Silent Install Args (optional)</label><input type="text" name="install_args" placeholder="/qn /norestart" /></div>
     <div class="field"><label class="field-label">Script Body (optional)</label><textarea name="script" rows="2" placeholder="Write-Output 'Hello from Lux'"></textarea></div>
-    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px;">
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px;">
       <label class="check-label"><input type="checkbox" name="uso_refresh" value="1" checked /> USO UI refresh</label>
       <label class="check-label"><input type="checkbox" name="snapshot_before_run" value="1" /> Proxmox pre-patch snapshot</label>
     </div>
+    <details style="margin-bottom:14px;">
+      <summary class="subtext" style="cursor:pointer;">Docker Update &amp; Cleanup Options (Linux)</summary>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;">
+        <label class="check-label"><input type="checkbox" name="skip_self_lux" value="1" checked /> Skip Lux stack on Update All</label>
+        <label class="check-label"><input type="checkbox" name="prune_dangling_after" value="1" /> Prune dangling images after update</label>
+        <label class="check-label"><input type="checkbox" name="docker_prune" value="1" checked /> Cleanup: Docker prune (safe)</label>
+        <label class="check-label"><input type="checkbox" name="docker_prune_all" value="1" /> Cleanup: Docker prune -a</label>
+        <label class="check-label"><input type="checkbox" name="docker_prune_volumes" value="1" /> Cleanup: Anonymous volumes</label>
+        <label class="check-label"><input type="checkbox" name="kernel_cleanup" value="1" checked /> Cleanup: Old kernels + bootloader</label>
+        <label class="check-label"><input type="checkbox" name="journal_vacuum" value="1" checked /> Cleanup: Journal vacuum (300M/21d)</label>
+      </div>
+    </details>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
       <button type="submit" class="btn btn-primary btn-sm">Save Template</button>
@@ -434,12 +455,15 @@
   </div>
   <form id="edit-tpl-form" method="post" action="" class="card-body">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <input type="hidden" name="maint_opts_present" value="1" />
     <div class="form-row">
       <div class="field"><label class="field-label">Template Name</label><input type="text" id="et-name" name="name" required /></div>
       <div class="field">
         <label class="field-label">Job Type</label>
         <select id="et-type" name="job_type">
           <option value="os_update">OS Update</option>
+          <option value="docker_update">Update Docker Compose Stacks (Linux)</option>
+          <option value="system_cleanup">Hardened System &amp; Kernel Cleanup (Linux)</option>
           <option value="patch_chain">Ordered Patch Chain</option>
           <option value="package">Single Package</option>
           <option value="script">Custom Script</option>
@@ -463,12 +487,24 @@
     </div>
     <div class="field"><label class="field-label">Silent Install Args</label><input type="text" id="et-args" name="install_args" /></div>
     <div class="field"><label class="field-label">Script Body</label><textarea id="et-script" name="script" rows="3"></textarea></div>
-    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:12px;">
+    <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:10px;">
       <label class="check-label"><input type="checkbox" id="et-uso" name="uso_refresh" value="1" /> USO UI refresh</label>
       <label class="check-label"><input type="checkbox" id="et-sec" name="security_only" value="1" /> Security-only (Linux)</label>
       <label class="check-label"><input type="checkbox" id="et-ver" name="verify_after_reboot" value="1" /> Post-reboot auto-rescan</label>
       <label class="check-label"><input type="checkbox" id="et-snap" name="snapshot_before_run" value="1" /> Proxmox snapshot</label>
     </div>
+    <details id="et-maint-details" style="margin-bottom:14px;">
+      <summary class="subtext" style="cursor:pointer;">Docker Update &amp; Cleanup Options (Linux)</summary>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;">
+        <label class="check-label"><input type="checkbox" id="et-skip-lux" name="skip_self_lux" value="1" /> Skip Lux stack on Update All</label>
+        <label class="check-label"><input type="checkbox" id="et-prune-dang" name="prune_dangling_after" value="1" /> Prune dangling images after update</label>
+        <label class="check-label"><input type="checkbox" id="et-dprune" name="docker_prune" value="1" /> Cleanup: Docker prune (safe)</label>
+        <label class="check-label"><input type="checkbox" id="et-dprune-a" name="docker_prune_all" value="1" /> Cleanup: Docker prune -a</label>
+        <label class="check-label"><input type="checkbox" id="et-dprune-v" name="docker_prune_volumes" value="1" /> Cleanup: Anonymous volumes</label>
+        <label class="check-label"><input type="checkbox" id="et-kclean" name="kernel_cleanup" value="1" /> Cleanup: Old kernels + bootloader</label>
+        <label class="check-label"><input type="checkbox" id="et-jvac" name="journal_vacuum" value="1" /> Cleanup: Journal vacuum (300M/21d)</label>
+      </div>
+    </details>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
       <button type="submit" class="btn btn-primary btn-sm">Update Template</button>
@@ -498,6 +534,15 @@ function luxOpenEditTemplate(t) {
   document.getElementById("et-sec").checked = !!cfg.security_only;
   document.getElementById("et-ver").checked = cfg.verify_after_reboot !== false;
   document.getElementById("et-snap").checked = !!t.snapshot_before_run;
+  document.getElementById("et-skip-lux").checked = cfg.skip_self_lux !== false;
+  document.getElementById("et-prune-dang").checked = !!cfg.prune_dangling_after;
+  document.getElementById("et-dprune").checked = cfg.docker_prune !== false;
+  document.getElementById("et-dprune-a").checked = !!cfg.docker_prune_all;
+  document.getElementById("et-dprune-v").checked = !!cfg.docker_prune_volumes;
+  document.getElementById("et-kclean").checked = cfg.kernel_cleanup !== false;
+  document.getElementById("et-jvac").checked = cfg.journal_vacuum !== false;
+  const maintDet = document.getElementById("et-maint-details");
+  if (maintDet) maintDet.open = (t.job_type === "docker_update" || t.job_type === "system_cleanup");
   dlg.showModal();
 }
 

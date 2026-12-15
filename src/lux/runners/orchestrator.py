@@ -35,6 +35,7 @@ from lux.db.models import (
 )
 from lux.notifications.dispatcher import notify_event
 from lux.runners.linux_update import build_linux_update_script
+from lux.runners.maintenance import build_docker_update_script, build_linux_cleanup_script
 from lux.runners.patch_chain import (
     build_package_install_command,
     build_qbd_post_hook_ps1,
@@ -855,6 +856,34 @@ class JobOrchestrator:
         elif job_type == "reboot":
             payload["script"] = _build_reboot_script(host.os_family, use_sudo=False)
             payload["shell"] = "powershell" if host.os_family == "windows" else "sh"
+        elif job_type == "docker_update":
+            if host.os_family != "linux":
+                await log_out(f"[lux] Skipping docker_update on non-Linux host '{host.hostname}'.\n")
+                return 0, False
+            payload["script"] = build_docker_update_script(
+                stack_name=str(config.get("stack_name") or ""),
+                skip_self_lux=bool(config.get("skip_self_lux", True)),
+                ignore_buildable=bool(config.get("ignore_buildable", True)),
+                remove_orphans=bool(config.get("remove_orphans", True)),
+                prune_dangling_after=bool(config.get("prune_dangling_after", False)),
+                use_sudo=False,
+            )
+            payload["shell"] = "sh"
+        elif job_type == "system_cleanup":
+            if host.os_family != "linux":
+                await log_out(f"[lux] Skipping system_cleanup on non-Linux host '{host.hostname}'.\n")
+                return 0, False
+            payload["script"] = build_linux_cleanup_script(
+                docker_prune=bool(config.get("docker_prune", True)),
+                docker_prune_all=bool(config.get("docker_prune_all", False)),
+                docker_prune_volumes=bool(config.get("docker_prune_volumes", False)),
+                kernel_cleanup=bool(config.get("kernel_cleanup", True)),
+                journal_vacuum=bool(config.get("journal_vacuum", True)),
+                journal_max_size=str(config.get("journal_max_size") or "300M"),
+                journal_max_age=str(config.get("journal_max_age") or "21d"),
+                use_sudo=False,
+            )
+            payload["shell"] = "sh"
         elif job_type == "package":
             artifact_id = str(config.get("artifact_id") or "")
             art = await session.get(Artifact, artifact_id)
@@ -1076,6 +1105,70 @@ class JobOrchestrator:
                 jump_cred=jump_cred,
             )
             await _pin_if_needed(cmd_res)
+            return cmd_res.exit_code
+
+        if job_type == "docker_update":
+            if host.os_family != "linux":
+                await log_out(f"[lux] Skipping docker_update on non-Linux host '{host.hostname}'.\n")
+                return 0
+            cmd = build_docker_update_script(
+                stack_name=str(config.get("stack_name") or ""),
+                skip_self_lux=bool(config.get("skip_self_lux", True)),
+                ignore_buildable=bool(config.get("ignore_buildable", True)),
+                remove_orphans=bool(config.get("remove_orphans", True)),
+                prune_dangling_after=bool(config.get("prune_dangling_after", False)),
+                use_sudo=True,
+            )
+            cmd_res = await self._ssh.run_command(
+                host,
+                cred,
+                cmd,
+                timeout=int(config.get("timeout", 1800)),
+                on_stdout=log_out,
+                on_stderr=log_err,
+                jump_host=jump_host,
+                jump_cred=jump_cred,
+            )
+            await _pin_if_needed(cmd_res)
+            if cmd_res.exit_code == 0 and bool(config.get("rescan_after", True)):
+                await log_out("\n[lux] Refreshing host inventory after Docker stack update...\n")
+                try:
+                    await self._run_via_ssh(session, run_id, host, res, "inventory", {}, log_out, log_err)
+                except Exception as exc:
+                    await log_err(f"[lux] Post-update inventory refresh warning: {exc}\n")
+            return cmd_res.exit_code
+
+        if job_type == "system_cleanup":
+            if host.os_family != "linux":
+                await log_out(f"[lux] Skipping system_cleanup on non-Linux host '{host.hostname}'.\n")
+                return 0
+            cmd = build_linux_cleanup_script(
+                docker_prune=bool(config.get("docker_prune", True)),
+                docker_prune_all=bool(config.get("docker_prune_all", False)),
+                docker_prune_volumes=bool(config.get("docker_prune_volumes", False)),
+                kernel_cleanup=bool(config.get("kernel_cleanup", True)),
+                journal_vacuum=bool(config.get("journal_vacuum", True)),
+                journal_max_size=str(config.get("journal_max_size") or "300M"),
+                journal_max_age=str(config.get("journal_max_age") or "21d"),
+                use_sudo=True,
+            )
+            cmd_res = await self._ssh.run_command(
+                host,
+                cred,
+                cmd,
+                timeout=int(config.get("timeout", 1800)),
+                on_stdout=log_out,
+                on_stderr=log_err,
+                jump_host=jump_host,
+                jump_cred=jump_cred,
+            )
+            await _pin_if_needed(cmd_res)
+            if cmd_res.exit_code == 0 and bool(config.get("rescan_after", True)):
+                await log_out("\n[lux] Refreshing host inventory to record reclaimed disk space...\n")
+                try:
+                    await self._run_via_ssh(session, run_id, host, res, "inventory", {}, log_out, log_err)
+                except Exception as exc:
+                    await log_err(f"[lux] Post-cleanup inventory refresh warning: {exc}\n")
             return cmd_res.exit_code
 
         if job_type == "package":

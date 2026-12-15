@@ -160,6 +160,14 @@ async def create_job_template(
     install_args: str = Form(""),
     chain_id: str = Form(""),
     script: str = Form(""),
+    maint_opts_present: str = Form(""),
+    skip_self_lux: str = Form(""),
+    prune_dangling_after: str = Form(""),
+    docker_prune: str = Form(""),
+    docker_prune_all: str = Form(""),
+    docker_prune_volumes: str = Form(""),
+    kernel_cleanup: str = Form(""),
+    journal_vacuum: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -172,6 +180,7 @@ async def create_job_template(
     if job_type == "package" and not resolved_install_args and script.strip():
         resolved_install_args = script.strip()
 
+    has_maint = maint_opts_present == "1"
     cfg = {
         "reboot_policy": reboot_policy,
         "uso_refresh": uso_refresh == "1",
@@ -180,6 +189,16 @@ async def create_job_template(
         "install_args": resolved_install_args,
         "chain_id": chain_id,
         "script": script,
+        "skip_self_lux": (skip_self_lux == "1") if has_maint else True,
+        "ignore_buildable": True,
+        "remove_orphans": True,
+        "prune_dangling_after": prune_dangling_after == "1",
+        "docker_prune": (docker_prune == "1") if has_maint else True,
+        "docker_prune_all": docker_prune_all == "1",
+        "docker_prune_volumes": docker_prune_volumes == "1",
+        "kernel_cleanup": (kernel_cleanup == "1") if has_maint else True,
+        "journal_vacuum": (journal_vacuum == "1") if has_maint else True,
+        "rescan_after": True,
     }
     async with rt.session_factory() as session:
         session.add(
@@ -225,6 +244,14 @@ async def edit_job_template(
     install_args: str = Form(""),
     chain_id: str = Form(""),
     script: str = Form(""),
+    maint_opts_present: str = Form(""),
+    skip_self_lux: str = Form(""),
+    prune_dangling_after: str = Form(""),
+    docker_prune: str = Form(""),
+    docker_prune_all: str = Form(""),
+    docker_prune_volumes: str = Form(""),
+    kernel_cleanup: str = Form(""),
+    journal_vacuum: str = Form(""),
 ):
     auth = require_admin_or_redirect(request)
     if isinstance(auth, RedirectResponse):
@@ -244,6 +271,8 @@ async def edit_job_template(
         tpl.max_concurrency = max(1, max_concurrency)
         tpl.snapshot_before_run = snapshot_before_run == "1"
         tpl.snapshot_retention = max(1, snapshot_retention)
+        prev_cfg = tpl.config or {}
+        has_maint = maint_opts_present == "1"
         tpl.config = {
             "reboot_policy": reboot_policy,
             "uso_refresh": uso_refresh == "1",
@@ -253,6 +282,22 @@ async def edit_job_template(
             "install_args": install_args.strip(),
             "chain_id": chain_id,
             "script": script,
+            "skip_self_lux": (skip_self_lux == "1") if has_maint else bool(prev_cfg.get("skip_self_lux", True)),
+            "ignore_buildable": bool(prev_cfg.get("ignore_buildable", True)),
+            "remove_orphans": bool(prev_cfg.get("remove_orphans", True)),
+            "prune_dangling_after": (
+                (prune_dangling_after == "1") if has_maint else bool(prev_cfg.get("prune_dangling_after", False))
+            ),
+            "docker_prune": (docker_prune == "1") if has_maint else bool(prev_cfg.get("docker_prune", True)),
+            "docker_prune_all": (
+                (docker_prune_all == "1") if has_maint else bool(prev_cfg.get("docker_prune_all", False))
+            ),
+            "docker_prune_volumes": (
+                (docker_prune_volumes == "1") if has_maint else bool(prev_cfg.get("docker_prune_volumes", False))
+            ),
+            "kernel_cleanup": (kernel_cleanup == "1") if has_maint else bool(prev_cfg.get("kernel_cleanup", True)),
+            "journal_vacuum": (journal_vacuum == "1") if has_maint else bool(prev_cfg.get("journal_vacuum", True)),
+            "rescan_after": True,
         }
         try:
             await session.commit()

@@ -1268,6 +1268,222 @@ async def test_v029_posix_linux_fallback_and_in_page_host_actions(tmp_path: Path
             assert bad.status_code == 400 and bad.json()["ok"] is False
 
 
+@pytest.mark.asyncio
+async def test_v030_docker_stack_updates_and_hardened_cleanup(tmp_path: Path) -> None:
+    """#74, #75: Docker Compose stack updates (with self-Lux skip) and hardened Linux/Docker/kernel cleanup."""
+    from lux.collectors.ingest import ingest_host_inventory
+    from lux.db.models import AppSetting, JobTemplate
+    from lux.runners.maintenance import build_docker_update_script, build_linux_cleanup_script
+    from lux.web.deps import ensure_starter_templates
+
+    # #74: Unit-verify Docker stack update script generator
+    all_script = build_docker_update_script(skip_self_lux=True, ignore_buildable=True, remove_orphans=True)
+    assert "SKIP_SELF_LUX='1'" in all_script
+    assert "TARGET_STACK=''" in all_script
+    assert "--ignore-buildable" in all_script
+    assert "--remove-orphans" in all_script
+    assert "Skipping Lux's own stack" in all_script
+    assert "docker compose ls --all" in all_script or "$DOCKER_CMD compose ls --all" in all_script
+    assert "com.docker.compose.project.config_files" in all_script
+
+    one_script = build_docker_update_script(stack_name="dockge", skip_self_lux=True, prune_dangling_after=True)
+    assert "TARGET_STACK='dockge'" in one_script
+    assert "SKIP_SELF_LUX='0'" in one_script  # Explicit single-stack target is never auto-skipped
+    assert "PRUNE_DANGLING='1'" in one_script
+
+    with pytest.raises(ValueError):
+        build_docker_update_script(stack_name="bad;rm -rf /")
+
+    # #75: Unit-verify hardened Linux cleanup script guardrails
+    safe_cleanup = build_linux_cleanup_script()
+    assert "sudo -n bash -s <<'LUX_HARDENED_CLEANUP_EOF'" in safe_cleanup
+    assert "DEBIAN_FRONTEND=noninteractive" in safe_cleanup
+    assert "PATH=\"$PATH:/usr/sbin:/sbin:/usr/local/sbin\"" in safe_cleanup
+    assert "DO_DOCKER_PRUNE='1'" in safe_cleanup
+    assert "CLEANUP_DOCKER_A='0'" in safe_cleanup
+    assert "CLEANUP_DOCKER_VOLUMES='0'" in safe_cleanup
+    assert "CURRENT_IS_PROTECTED=false" in safe_cleanup
+    assert 'grep -vF "$CURRENT_KERNEL"' in safe_cleanup
+    assert "running kernel appeared in purge list" in safe_cleanup
+    assert "apt-mark manual" in safe_cleanup
+    assert "proxmox-boot-tool refresh" in safe_cleanup
+    assert "update-grub" in safe_cleanup
+    assert "JOURNAL_MAX_SIZE='300M'" in safe_cleanup
+    assert "JOURNAL_MAX_AGE='21d'" in safe_cleanup
+    assert "CLEANUP SUMMARY REPORT" in safe_cleanup
+
+    aggressive_cleanup = build_linux_cleanup_script(
+        docker_prune=True,
+        docker_prune_all=True,
+        docker_prune_volumes=True,
+        kernel_cleanup=False,
+        journal_vacuum=True,
+        journal_max_size="bad;id",
+        journal_max_age="bad;id",
+        use_sudo=False,
+    )
+    assert "sudo -n bash" not in aggressive_cleanup
+    assert "CLEANUP_DOCKER_A='1'" in aggressive_cleanup
+    assert "CLEANUP_DOCKER_VOLUMES='1'" in aggressive_cleanup
+    assert "DO_KERNEL_CLEANUP='0'" in aggressive_cleanup
+    assert "JOURNAL_MAX_SIZE='300M'" in aggressive_cleanup  # Sanitized fallback
+    assert "JOURNAL_MAX_AGE='21d'" in aggressive_cleanup
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+
+        # Starter templates seeded on startup (including both new v0.3.0 templates)
+        async with app.state.runtime.session_factory() as session:
+            tpl_names = {n for (n,) in (await session.execute(select(JobTemplate.name))).all()}
+            assert "Update Docker Compose Stacks" in tpl_names
+            assert "Hardened Linux & Kernel Cleanup" in tpl_names
+
+            # Simulate upgrading an older DB that had starter_templates_seeded=true but no v030 marker
+            v030_tpls = (
+                await session.execute(
+                    select(JobTemplate).where(
+                        JobTemplate.name.in_(("Update Docker Compose Stacks", "Hardened Linux & Kernel Cleanup"))
+                    )
+                )
+            ).scalars().all()
+            for t in v030_tpls:
+                await session.delete(t)
+            m = await session.get(AppSetting, "starter_templates_v030_seeded")
+            if m:
+                await session.delete(m)
+            await session.commit()
+            await ensure_starter_templates(session)
+            tpl_names_after = {n for (n,) in (await session.execute(select(JobTemplate.name))).all()}
+            assert "Update Docker Compose Stacks" in tpl_names_after
+            assert "Hardened Linux & Kernel Cleanup" in tpl_names_after
+
+        # Jobs page exposes docker_update and system_cleanup in filters, templates, and ad-hoc
+        jobs_pg = await client.get("/jobs")
+        assert jobs_pg.status_code == 200
+        assert 'value="docker_update"' in jobs_pg.text
+        assert 'value="system_cleanup"' in jobs_pg.text
+        assert "Update Docker Compose Stacks" in jobs_pg.text
+        assert "Hardened Linux &amp; Kernel Cleanup" in jobs_pg.text
+        csrf = _extract_csrf(jobs_pg.text)
+
+        # Add a Linux Docker host and a Windows host
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "dock-01", "address": "192.0.2.91", "os_family": "linux", "server_type": "docker"},
+        )
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "win-01", "address": "192.0.2.92", "os_family": "windows", "server_type": "workstation"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            dh = (await session.execute(select(Host).where(Host.hostname == "dock-01"))).scalar_one()
+            wh = (await session.execute(select(Host).where(Host.hostname == "win-01"))).scalar_one()
+            dh_id, wh_id = dh.id, wh.id
+            await ingest_host_inventory(
+                session,
+                dh,
+                {
+                    "os_family": "linux",
+                    "facts": [
+                        {
+                            "probe_slug": "docker",
+                            "summary_badge": "Docker (2/2 up · 2 stacks)",
+                            "status": "ok",
+                            "data": {
+                                "version": "27.5.1",
+                                "dockge": True,
+                                "stacks": [
+                                    {"name": "dockge", "status": "running(1)", "running": 1, "total": 1},
+                                    {"name": "caddy", "status": "running(1)", "running": 1, "total": 1},
+                                ],
+                                "containers": [
+                                    {"name": "dockge", "image": "louislam/dockge:1", "state": "running", "status": "Up 2d", "stack": "dockge"},
+                                    {"name": "caddy", "image": "caddy:2", "state": "running", "status": "Up 2d", "stack": "caddy"},
+                                ],
+                            },
+                        }
+                    ],
+                },
+            )
+            await session.commit()
+
+        # Host Detail renders Update All Stacks, per-stack Update, and Run Cleanup modal for Linux Docker host
+        detail = await client.get(f"/hosts/{dh_id}")
+        assert detail.status_code == 200
+        assert "Update All Stacks" in detail.text
+        assert f'/hosts/{dh_id}/docker/update-stack' in detail.text
+        assert "Run Cleanup..." in detail.text
+        assert 'id="host-cleanup-modal"' in detail.text
+        assert f'/hosts/{dh_id}/cleanup' in detail.text
+
+        started: list[dict] = []
+
+        async def _fake_start(**kwargs):
+            started.append(kwargs)
+            return "maint-run-300"
+
+        hdrs = {"Accept": "application/json", "X-Requested-With": "XMLHttpRequest"}
+        with patch.object(app.state.runtime.orchestrator, "create_and_start_run", side_effect=_fake_start):
+            # Update all stacks returns live modal JSON and skips Lux stack
+            r_all = await client.post(
+                f"/hosts/{dh_id}/docker/update-stack",
+                data={"csrf_token": csrf, "stack_name": ""},
+                headers=hdrs,
+            )
+            assert r_all.status_code == 200 and r_all.json()["ok"] is True
+            assert started[-1]["job_type"] == "docker_update"
+            assert started[-1]["config"]["stack_name"] == ""
+            assert started[-1]["config"]["skip_self_lux"] is True
+
+            # Update single stack targets exact stack
+            r_one = await client.post(
+                f"/hosts/{dh_id}/docker/update-stack",
+                data={"csrf_token": csrf, "stack_name": "caddy"},
+                headers=hdrs,
+            )
+            assert r_one.status_code == 200 and r_one.json()["ok"] is True
+            assert started[-1]["config"]["stack_name"] == "caddy"
+            assert started[-1]["config"]["skip_self_lux"] is False
+
+            # Unsafe stack name rejected
+            r_bad_st = await client.post(
+                f"/hosts/{dh_id}/docker/update-stack",
+                data={"csrf_token": csrf, "stack_name": "caddy;id"},
+                headers=hdrs,
+            )
+            assert r_bad_st.status_code == 400 and r_bad_st.json()["ok"] is False
+
+            # Hardened cleanup with safe defaults
+            r_clean = await client.post(
+                f"/hosts/{dh_id}/cleanup",
+                data={"csrf_token": csrf, "docker_prune": "1", "kernel_cleanup": "1", "journal_vacuum": "1"},
+                headers=hdrs,
+            )
+            assert r_clean.status_code == 200 and r_clean.json()["ok"] is True
+            assert started[-1]["job_type"] == "system_cleanup"
+            assert started[-1]["config"]["docker_prune"] is True
+            assert started[-1]["config"]["docker_prune_all"] is False
+            assert started[-1]["config"]["docker_prune_volumes"] is False
+            assert started[-1]["config"]["kernel_cleanup"] is True
+            assert started[-1]["config"]["journal_vacuum"] is True
+
+            # Reject empty cleanup selection & reject Windows host
+            r_empty = await client.post(
+                f"/hosts/{dh_id}/cleanup",
+                data={"csrf_token": csrf},
+                headers=hdrs,
+            )
+            assert r_empty.status_code == 400 and r_empty.json()["ok"] is False
+
+            r_win = await client.post(
+                f"/hosts/{wh_id}/cleanup",
+                data={"csrf_token": csrf, "kernel_cleanup": "1"},
+                headers=hdrs,
+            )
+            assert r_win.status_code == 400 and r_win.json()["ok"] is False
+
+
+
 
 
 

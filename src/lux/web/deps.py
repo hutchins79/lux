@@ -198,21 +198,71 @@ STARTER_TEMPLATES: list[dict[str, Any]] = [
     },
 ]
 
+STARTER_TEMPLATES_V030: list[dict[str, Any]] = [
+    {
+        "name": "Update Docker Compose Stacks",
+        "description": "Pull latest images (--ignore-buildable) and recreate Compose/Dockge stacks (auto-skips Lux's own stack).",
+        "job_type": "docker_update",
+        "os_filter": "linux",
+        "rollout_strategy": "serial",
+        "max_concurrency": 2,
+        "snapshot_before_run": False,
+        "config": {
+            "skip_self_lux": True,
+            "ignore_buildable": True,
+            "remove_orphans": True,
+            "prune_dangling_after": False,
+            "rescan_after": True,
+        },
+    },
+    {
+        "name": "Hardened Linux & Kernel Cleanup",
+        "description": "Safe Docker prune (no -a), keep running + 2 newest kernels, protect metapackages, refresh bootloader, vacuum journals.",
+        "job_type": "system_cleanup",
+        "os_filter": "linux",
+        "rollout_strategy": "parallel",
+        "max_concurrency": 4,
+        "snapshot_before_run": False,
+        "config": {
+            "docker_prune": True,
+            "docker_prune_all": False,
+            "docker_prune_volumes": False,
+            "kernel_cleanup": True,
+            "journal_vacuum": True,
+            "journal_max_size": "300M",
+            "journal_max_age": "21d",
+            "rescan_after": True,
+        },
+    },
+]
+
 
 async def ensure_starter_templates(session: AsyncSession) -> None:
-    """Seed helpful built-in job templates once on first boot without re-adding user-deleted ones."""
-    marker = await session.get(AppSetting, "starter_templates_seeded")
-    if marker and marker.value == "true":
-        return
-    existing_names = {n for (n,) in (await session.execute(select(JobTemplate.name))).all()}
-    for tpl in STARTER_TEMPLATES:
-        if tpl["name"] not in existing_names:
-            session.add(JobTemplate(**tpl))
-    if marker:
-        marker.value = "true"
-    else:
-        session.add(AppSetting(key="starter_templates_seeded", value="true"))
-    await session.commit()
+    """Seed helpful built-in job templates once per release without re-adding user-deleted ones."""
+    existing_names: set[str] | None = None
+    changed = False
+
+    for marker_key, batch in (
+        ("starter_templates_seeded", STARTER_TEMPLATES),
+        ("starter_templates_v030_seeded", STARTER_TEMPLATES_V030),
+    ):
+        marker = await session.get(AppSetting, marker_key)
+        if marker and marker.value == "true":
+            continue
+        if existing_names is None:
+            existing_names = {n for (n,) in (await session.execute(select(JobTemplate.name))).all()}
+        for tpl in batch:
+            if tpl["name"] not in existing_names:
+                session.add(JobTemplate(**tpl))
+                existing_names.add(tpl["name"])
+        if marker:
+            marker.value = "true"
+        else:
+            session.add(AppSetting(key=marker_key, value="true"))
+        changed = True
+
+    if changed:
+        await session.commit()
 
 
 _BLOCKED_OUTBOUND_HOSTS = frozenset({"169.254.169.254", "metadata.google.internal", "169.254.170.2"})

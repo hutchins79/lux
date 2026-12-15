@@ -25,6 +25,9 @@
     <summary class="btn btn-sm btn-icon" aria-label="More host actions" title="More actions">&#8943;</summary>
     <div class="action-menu-list">
       <button type="button" class="action-menu-item" onclick="this.closest('details').removeAttribute('open'); document.getElementById('host-cmd-modal').showModal();">Run Command...</button>
+      {% if host.os_family == 'linux' and not host.remote_instance_id %}
+      <button type="button" class="action-menu-item" onclick="this.closest('details').removeAttribute('open'); document.getElementById('host-cleanup-modal').showModal();">Run Cleanup...</button>
+      {% endif %}
       <form method="post" action="/hosts/{{ host.id }}/reboot" data-host-action="1" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Reboot Host</button>
@@ -192,6 +195,13 @@
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             {% if ddata.get('dockge') %}<span class="badge badge-info">Dockge</span>{% endif %}
             <span class="badge {% if docker_fact.status == 'ok' %}badge-ok{% else %}badge-warn{% endif %}">{{ docker_fact.summary_badge }}</span>
+            {% if user_role in ('admin', 'operator') and not host.remote_instance_id and host.os_family == 'linux' and not ddata.get('error') and ddata.get('stacks') %}
+            <form method="post" action="/hosts/{{ host.id }}/docker/update-stack" data-host-action="1" style="display:inline;" data-confirm="{% if is_self_host %}Pull latest images and update all Compose stacks on {{ host.hostname }}? Lux's own stack will be skipped automatically so this run is not interrupted.{% else %}Pull latest images and update all Compose stacks on {{ host.hostname }}?{% endif %}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+              <input type="hidden" name="stack_name" value="" />
+              <button type="submit" class="btn btn-primary btn-sm">Update All Stacks</button>
+            </form>
+            {% endif %}
           </div>
         </div>
         <div class="card-body">
@@ -203,9 +213,18 @@
             {% if ddata.get('stacks') %}
             <div style="margin-bottom:12px;">
               <div class="field-label">Compose / Dockge Stacks ({{ ddata.get('stacks')|length }})</div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 {% for st in ddata.get('stacks', []) %}
-                <span class="badge {% if st.running %}badge-ok{% else %}badge-muted{% endif %}">{{ st.name }} ({{ st.status or (st.running ~ '/' ~ st.total) }})</span>
+                <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:var(--radius-sm);background:var(--bg-elevated);border:1px solid var(--border-subtle);">
+                  <span class="badge {% if st.running %}badge-ok{% else %}badge-muted{% endif %}">{{ st.name }} ({{ st.status or (st.running ~ '/' ~ st.total) }})</span>
+                  {% if user_role in ('admin', 'operator') and not host.remote_instance_id and host.os_family == 'linux' %}
+                  <form method="post" action="/hosts/{{ host.id }}/docker/update-stack" data-host-action="1" style="display:inline;" data-confirm="{% if is_self_host and st.name == 'lux' %}WARNING: '{{ st.name }}' is running Lux itself! Updating it will recreate Lux and briefly disconnect the web UI. Proceed?{% else %}Pull latest images and update stack '{{ st.name }}' on {{ host.hostname }}?{% endif %}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <input type="hidden" name="stack_name" value="{{ st.name }}" />
+                    <button type="submit" class="btn btn-ghost btn-sm" style="padding:2px 7px;min-height:auto;font-size:11.5px;" title="Pull &amp; recreate {{ st.name }}">Update</button>
+                  </form>
+                  {% endif %}
+                </div>
                 {% endfor %}
               </div>
             </div>
@@ -732,6 +751,48 @@
     </div>
   </form>
 </dialog>
+
+{% if host.os_family == 'linux' and not host.remote_instance_id %}
+<!-- Hardened Linux System, Docker & Kernel Cleanup Modal -->
+<dialog id="host-cleanup-modal" class="modal" style="max-width:600px;width:94vw;">
+  <div class="card-header">
+    <div>
+      <h3 class="card-title">Hardened System Cleanup &mdash; {{ host.hostname }}</h3>
+      <div class="card-subtitle">Safe guardrails enabled by default: protects running + 2 newest kernels and keeps build-from-source Docker images.</div>
+    </div>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
+  </div>
+  <form method="post" action="/hosts/{{ host.id }}/cleanup" data-host-action="1" class="card-body">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+    <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
+      <label class="check-label">
+        <input type="checkbox" name="docker_prune" value="1" checked />
+        <span><strong>Docker cleanup (safe)</strong> &mdash; prune stopped containers, dangling images, unused networks &amp; build cache (no <code>-a</code>)</span>
+      </label>
+      <label class="check-label" style="padding-left:22px;">
+        <input type="checkbox" name="docker_prune_all" value="1" />
+        <span class="subtext">Include <code>-a</code> (removes <em>all</em> unused images, including stopped stacks &amp; local builds)</span>
+      </label>
+      <label class="check-label" style="padding-left:22px;">
+        <input type="checkbox" name="docker_prune_volumes" value="1" />
+        <span class="subtext">Also prune anonymous Docker volumes (<code>docker volume prune -f</code>; named volumes are kept)</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="kernel_cleanup" value="1" checked />
+        <span><strong>Kernel &amp; dependency cleanup</strong> &mdash; keeps running + newest 2 kernels, marks metapackages manual, runs <code>autoremove</code> &amp; refreshes bootloader</span>
+      </label>
+      <label class="check-label">
+        <input type="checkbox" name="journal_vacuum" value="1" checked />
+        <span><strong>Vacuum systemd journals</strong> &mdash; cap at <code>300M</code> / <code>21d</code></span>
+      </label>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button type="button" class="btn btn-sm" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="btn btn-primary btn-sm">Run Cleanup</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 {% endif %}
 
 <!-- In-Page Host Job History Output Modal -->
@@ -847,6 +908,8 @@ function _luxAttachRunStream(runId, resultId) {
 
 window.luxHandleHostActionSubmit = async function (e, form) {
   e.preventDefault();
+  const parentDlg = form.closest("dialog");
+  if (parentDlg && parentDlg.open) parentDlg.close();
   const cmdDlg = document.getElementById("host-cmd-modal");
   if (cmdDlg && cmdDlg.open) cmdDlg.close();
   document.querySelectorAll("details.action-menu[open]").forEach((m) => m.removeAttribute("open"));
