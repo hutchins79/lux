@@ -171,9 +171,9 @@ async def test_starter_templates_dry_run_edit_and_bulk_actions(tmp_path: Path) -
             data={"csrf_token": csrf, "action": "add_tag", "tag_value": "prod", "host_ids": host_ids},
         )
         assert r_bulk.status_code == 303
-        dash = await client.get("/?tag=prod&sort=hostname&order=desc")
-        assert dash.status_code == 200
-        assert "srv-alpha" in dash.text and "ws-beta" in dash.text
+        assets = await client.get("/assets?tag=prod&sort=hostname&order=desc")
+        assert assets.status_code == 200
+        assert "srv-alpha" in assets.text and "ws-beta" in assets.text
 
         csv_r = await client.get("/hosts/export.csv")
         assert csv_r.status_code == 200 and "srv-alpha" in csv_r.text and "Serial Number" in csv_r.text

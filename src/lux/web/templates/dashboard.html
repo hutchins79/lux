@@ -1,0 +1,279 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block heading %}Dashboard{% endblock %}
+
+{% block topbar_actions %}
+  <a href="/assets" class="btn btn-sm">Asset Inventory</a>
+  {% if user_role in ('admin', 'operator') %}
+  <a href="/jobs#jobs-adhoc" class="btn btn-primary btn-sm">Quick Run</a>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+<!-- Top Executive KPI Cards -->
+<div class="kpi-grid">
+  <a href="/assets" class="kpi-card">
+    <div class="kpi-label">Managed Hosts</div>
+    <div class="kpi-value">{{ kpis.total }}</div>
+    <div class="kpi-sub">{{ kpis.windows }} Windows &middot; {{ kpis.linux }} Linux{% if kpis.offline > 0 %} &middot; <span style="color:var(--danger);">{{ kpis.offline }} offline</span>{% endif %}</div>
+  </a>
+  <a href="/assets?attention=1" class="kpi-card">
+    <div class="kpi-label">Patch Compliance</div>
+    <div class="kpi-value" style="color:{% if kpis.compliance_pct >= 90 %}var(--ok){% elif kpis.compliance_pct >= 70 %}var(--warn){% else %}var(--danger){% endif %};">{{ kpis.compliance_pct }}%</div>
+    <div class="kpi-sub">{{ kpis.pending_total }} pending across {{ kpis.pending_hosts }} host(s)</div>
+  </a>
+  <a href="/assets?attention=1" class="kpi-card">
+    <div class="kpi-label">Reboot Required</div>
+    <div class="kpi-value" style="color:{% if kpis.reboot_required > 0 %}var(--danger){% else %}var(--ok){% endif %};">{{ kpis.reboot_required }}</div>
+    <div class="kpi-sub">{% if kpis.attention_count > 0 %}{{ kpis.attention_count }} host(s) need attention{% else %}All hosts healthy{% endif %}</div>
+  </a>
+  <a href="/networks" class="kpi-card">
+    <div class="kpi-label">Compiled Agents Online</div>
+    <div class="kpi-value">{{ kpis.agents_online }}</div>
+    <div class="kpi-sub">{% if discovered_count > 0 %}{{ discovered_count }} unmanaged discovered{% else %}live push/pull stream{% endif %}</div>
+  </a>
+</div>
+
+<!-- Row 2: Compliance Trend + Fleet Breakdown -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Fleet Patch Compliance Trend</h3>
+        <div class="card-subtitle">Historical compliance across active managed hosts.</div>
+      </div>
+      <span class="badge {% if kpis.compliance_pct >= 90 %}badge-ok{% elif kpis.compliance_pct >= 70 %}badge-warn{% else %}badge-danger{% endif %}">{{ kpis.compliance_pct }}% now</span>
+    </div>
+    <div class="card-body">
+      {% if compliance_points|length > 1 %}
+      <div class="subtext mono" style="margin-bottom:8px;">{{ compliance_points[0].label }} &rarr; {{ compliance_points[-1].label }}</div>
+      <svg class="chart-svg" viewBox="0 0 600 100" preserveAspectRatio="none" aria-label="Compliance trend chart">
+        {% set n = compliance_points|length %}
+        <polyline
+          fill="none"
+          stroke="var(--accent)"
+          stroke-width="2.5"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+          points="{% for pt in compliance_points %}{{ ((loop.index0 * 580) / (n - 1) + 10)|round(1) }},{{ (88 - (pt.pct * 0.76))|round(1) }} {% endfor %}"
+        />
+        {% for pt in compliance_points %}
+          <circle cx="{{ ((loop.index0 * 580) / (n - 1) + 10)|round(1) }}" cy="{{ (88 - (pt.pct * 0.76))|round(1) }}" r="3" fill="var(--accent)">
+            <title>{{ pt.label }}: {{ pt.pct }}%</title>
+          </circle>
+        {% endfor %}
+      </svg>
+      {% else %}
+      <div style="padding:10px 0;">
+        <div class="subtext" style="margin-bottom:10px;">
+          Trend chart populates automatically as periodic inventory snapshots are recorded.
+          Currently <strong>{{ kpis.compliant }}</strong> of <strong>{{ kpis.total }}</strong> host(s) are fully patched and online.
+        </div>
+        <a href="/assets" class="btn btn-sm">Open Asset Inventory</a>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Fleet Health &amp; Coverage</h3>
+        <div class="card-subtitle">Reachability, OS mix, and transport distribution.</div>
+      </div>
+      <a href="/assets" class="btn btn-sm">Manage Assets</a>
+    </div>
+    <div class="card-body">
+      {% set denom = kpis.total if kpis.total > 0 else 1 %}
+      <div class="dash-bar-row">
+        <div class="dash-bar-head">
+          <span>Online Reachability</span>
+          <span class="mono subtext">{{ kpis.online }}/{{ kpis.total }} online</span>
+        </div>
+        <div class="dash-bar-track">
+          <div class="dash-bar-fill" style="width:{{ ((kpis.online * 100) / denom)|round|int }}%;background:var(--ok);"></div>
+        </div>
+      </div>
+      <div class="dash-bar-row">
+        <div class="dash-bar-head">
+          <span>OS Distribution</span>
+          <span class="mono subtext">{{ kpis.windows }} Windows &middot; {{ kpis.linux }} Linux</span>
+        </div>
+        <div class="dash-bar-track">
+          <div class="dash-bar-fill" style="width:{{ ((kpis.windows * 100) / denom)|round|int }}%;"></div>
+        </div>
+      </div>
+      <div class="dash-bar-row">
+        <div class="dash-bar-head">
+          <span>Compiled Agent Coverage</span>
+          <span class="mono subtext">{{ kpis.agent_hosts }} agent &middot; {{ kpis.ssh_hosts }} SSH</span>
+        </div>
+        <div class="dash-bar-track">
+          <div class="dash-bar-fill" style="width:{{ ((kpis.agent_hosts * 100) / denom)|round|int }}%;background:var(--info);"></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+        <a href="/jobs" class="badge badge-muted" style="text-decoration:none;">{{ templates_count }} Template(s)</a>
+        <a href="/schedules" class="badge badge-muted" style="text-decoration:none;">{{ active_schedules_count }} Active Schedule(s)</a>
+        {% if user_role == 'admin' and pending_approvals_count > 0 %}
+        <a href="/settings?tab=ai" class="badge badge-warn" style="text-decoration:none;">{{ pending_approvals_count }} Pending Approval(s)</a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Row 3: Hosts Needing Attention + Recent Job Runs -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Hosts Needing Attention</h3>
+        <div class="card-subtitle">Pending reboots, offline hosts, missing patches, high disk, or drift.</div>
+      </div>
+      <a href="/assets?attention=1" class="btn btn-sm">View All</a>
+    </div>
+    {% if attention_hosts %}
+    <div class="table-wrap">
+      <table class="responsive-table">
+        <thead><tr><th>Host</th><th>Alerts</th><th style="text-align:right;">Action</th></tr></thead>
+        <tbody>
+          {% for item in attention_hosts %}
+          {% set h = item.host %}
+          <tr>
+            <td class="cell-primary">
+              <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
+              <div class="subtext mono">{{ h.address }} &middot; {{ h.os_family|title }}</div>
+            </td>
+            <td data-label="Alerts">
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                {% for badge in item.badges %}
+                <span class="badge {{ badge.cls }}">{{ badge.text }}</span>
+                {% endfor %}
+              </div>
+            </td>
+            <td class="cell-actions" style="text-align:right;">
+              <a href="/hosts/{{ h.id }}" class="btn btn-sm">Inspect</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="empty-state">
+        <p style="color:var(--ok);font-weight:550;margin-bottom:4px;">All managed hosts are healthy and compliant.</p>
+        <div class="subtext">{% if kpis.total == 0 %}Add your first host in <a href="/assets" class="host-link">Asset Inventory</a> or discover a subnet in <a href="/networks" class="host-link">Networks &amp; Agents</a>.{% else %}No pending updates, reboots, offline alerts, or high disk warnings.{% endif %}</div>
+      </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Recent Job Runs</h3>
+        <div class="card-subtitle">Latest inventory scans, patch rollouts, reboots, and scripts.</div>
+      </div>
+      <a href="/jobs?tab=runs#jobs-runs" class="btn btn-sm">All Runs</a>
+    </div>
+    {% if recent_runs %}
+    <div class="table-wrap">
+      <table class="responsive-table">
+        <thead><tr><th>Job</th><th>Status</th><th>Summary</th><th>When</th></tr></thead>
+        <tbody>
+          {% for r in recent_runs %}
+          <tr>
+            <td class="cell-primary">
+              <a href="/runs/{{ r.id }}" class="host-link">{{ r.job_name }}</a>
+              <div class="subtext mono">{{ r.job_type }} &middot; {{ r.triggered_by }}</div>
+            </td>
+            <td data-label="Status">
+              <span class="badge {% if r.status == 'succeeded' %}badge-ok{% elif r.status == 'failed' %}badge-danger{% elif r.status == 'paused_canary' %}badge-info{% else %}badge-warn{% endif %}">{{ r.status }}</span>
+            </td>
+            <td data-label="Summary" class="subtext mono">{{ r.summary.get('succeeded', 0) }}/{{ r.summary.get('total', r.results|length) }} OK</td>
+            <td data-label="When" class="subtext mono">
+              <div>{{ r.started_at.strftime('%m-%d %H:%M') if r.started_at else '—' }}</div>
+              <div style="font-size:11px;opacity:0.8;">{{ run_durations.get(r.id, '—') }}</div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="empty-state">
+        <p style="margin-bottom:10px;">No job runs recorded yet.</p>
+        <a href="/jobs" class="btn btn-sm">Open Jobs &amp; Vault</a>
+      </div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Row 4: Upcoming Schedules & Connected Sites -->
+<div class="grid-2">
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Upcoming Schedules</h3>
+        <div class="card-subtitle">Automated maintenance windows and recurring scans.</div>
+      </div>
+      <a href="/schedules" class="btn btn-sm">Manage</a>
+    </div>
+    {% if upcoming_schedules %}
+    <div class="table-wrap">
+      <table class="responsive-table">
+        <thead><tr><th>Schedule</th><th>Cron</th><th>Next Run</th></tr></thead>
+        <tbody>
+          {% for s in upcoming_schedules %}
+          <tr>
+            <td class="cell-primary">
+              <div style="font-weight:600;">{{ s.name }}</div>
+              <div class="subtext">{{ s.job_template.name if s.job_template else 'Template' }}</div>
+            </td>
+            <td data-label="Cron" class="mono subtext">{{ s.cron_expr }}</td>
+            <td data-label="Next Run" class="mono subtext">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else 'Pending' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <div class="card-body subtext">No enabled schedules yet. Configure automated patch windows in <a href="/schedules" class="host-link">Schedules</a>.</div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3 class="card-title">Sites &amp; Discovery</h3>
+        <div class="card-subtitle">Local and federated sites plus unmanaged network discovery.</div>
+      </div>
+      <a href="/networks" class="btn btn-sm">Networks</a>
+    </div>
+    <div class="card-body">
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <a href="/assets?instance=local" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);text-decoration:none;color:inherit;">
+          <span style="display:flex;align-items:center;gap:8px;font-weight:550;">
+            <span class="dot dot-ok"></span> {{ branding.instance_name }} (Local)
+          </span>
+          <span class="badge badge-muted">{{ local_host_count }} host(s)</span>
+        </a>
+        {% for inst in remote_instances %}
+        <a href="/assets?instance={{ inst.slug }}" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:var(--radius-sm);background:var(--bg-elevated);text-decoration:none;color:inherit;">
+          <span style="display:flex;align-items:center;gap:8px;font-weight:550;">
+            <span class="dot {% if inst.status == 'online' %}dot-ok{% elif inst.status == 'stale' %}dot-warn{% else %}dot-danger{% endif %}"></span> {{ inst.name }}
+          </span>
+          <span class="badge badge-muted">{{ remote_host_counts.get(inst.id, 0) }} host(s)</span>
+        </a>
+        {% endfor %}
+        {% if discovered_count > 0 %}
+        <a href="/networks" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-radius:var(--radius-sm);border:1px dashed rgba(var(--accent-rgb),0.5);text-decoration:none;color:inherit;">
+          <span style="font-weight:550;">Unmanaged Hosts Discovered</span>
+          <span class="badge badge-info">{{ discovered_count }} ready to onboard</span>
+        </a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

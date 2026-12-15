@@ -231,9 +231,9 @@ async def test_compiled_agent_enrollment_checkin_and_qbd_facts(tmp_path: Path):
     )
     assert ci_resp.status_code == 200
 
-    dash = await client.get("/")
-    assert "ws-accounting-01" in dash.text
-    assert "QBD 34.0 R22" in dash.text
+    assets = await client.get("/assets")
+    assert "ws-accounting-01" in assets.text
+    assert "QBD 34.0 R22" in assets.text
 
     sw = await client.get("/software?q=QuickBooks")
     assert "QuickBooks Desktop Premier 2024" in sw.text

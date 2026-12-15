@@ -90,12 +90,13 @@ async def test_fleet_html_no_nested_forms_and_css_cascade(tmp_path: Path) -> Non
             "/hosts/add",
             data={"csrf_token": csrf, "hostname": "web-01", "address": "192.0.2.15", "os_family": "linux"},
         )
-        dash2 = await client.get("/")
-        assert dash2.status_code == 200
-        detector = _NestedFormDetector()
-        detector.feed(dash2.text)
-        assert detector.max_depth == 1, f"Nested <form> detected on '/': max_depth={detector.max_depth}"
-        assert detector.depth == 0, "Unclosed <form> detected on '/'"
+        for path in ("/", "/assets"):
+            page = await client.get(path)
+            assert page.status_code == 200
+            detector = _NestedFormDetector()
+            detector.feed(page.text)
+            assert detector.max_depth <= 1, f"Nested <form> detected on '{path}': max_depth={detector.max_depth}"
+            assert detector.depth == 0, f"Unclosed <form> detected on '{path}'"
 
         # Verify Desktop Mobile Preview rules appear AFTER data-viewport="mobile" and use overflow: clip
         css = (await client.get("/static/lux.css")).text
@@ -385,9 +386,9 @@ async def test_v022_reboot_detection_reboot_action_and_desktop_drawer_css(tmp_pa
 
     async with _make_client(tmp_path) as (client, app):
         await _login(client)
-        dash = await client.get("/")
-        csrf = _extract_csrf(dash.text)
-        assert "luxSubmitBulk('reboot')" in dash.text
+        assets = await client.get("/assets")
+        csrf = _extract_csrf(assets.text)
+        assert "luxSubmitBulk('reboot')" in assets.text
 
         # Drawer icons must be hidden on Desktop via .btn.drawer-* specificity
         css = (await client.get("/static/lux.css")).text
@@ -426,10 +427,10 @@ async def test_v023_host_edit_job_modal_and_filtered_runs(tmp_path: Path) -> Non
 
     async with _make_client(tmp_path) as (client, app):
         await _login(client)
-        dash = await client.get("/")
-        assert dash.status_code == 200
-        assert 'id="edit-host-modal"' in dash.text
-        csrf = _extract_csrf(dash.text)
+        assets = await client.get("/assets")
+        assert assets.status_code == 200
+        assert 'id="edit-host-modal"' in assets.text
+        csrf = _extract_csrf(assets.text)
 
         # Create two local hosts
         await client.post(
@@ -474,19 +475,19 @@ async def test_v023_host_edit_job_modal_and_filtered_runs(tmp_path: Path) -> Non
         )
         assert r_dup.status_code == 303 and "err=" in r_dup.headers["location"]
 
-        # Quick edit with next_url="/" redirects to Asset Inventory, while external URL is rejected
+        # Quick edit with next_url="/assets" redirects to Asset Inventory, while external URL is rejected
         r_quick = await client.post(
             f"/hosts/{h1_id}/edit",
             data={
                 "csrf_token": csrf,
-                "next_url": "/",
+                "next_url": "/assets",
                 "hostname": "alpha-renamed",
                 "address": "192.0.2.12",
                 "os_family": "linux",
                 "tags": "prod, edge",
             },
         )
-        assert r_quick.status_code == 303 and r_quick.headers["location"].startswith("/?ok=")
+        assert r_quick.status_code == 303 and r_quick.headers["location"].startswith("/assets?ok=")
 
         r_open_redir = await client.post(
             f"/hosts/{h1_id}/edit",
@@ -597,5 +598,53 @@ async def test_v023_host_edit_job_modal_and_filtered_runs(tmp_path: Path) -> Non
         assert 'id="jobs-runs" class="tab-panel active"' in jobs_filtered.text
         assert "Alpha Inventory Failure" in jobs_filtered.text
         assert "Beta Patch Success" not in jobs_filtered.text
+
+
+@pytest.mark.asyncio
+async def test_v024_separate_dashboard_home_and_asset_inventory(tmp_path: Path) -> None:
+    """#57: Dedicated Dashboard (/) home page separate from Asset Inventory (/assets)."""
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        dash = await client.get("/")
+        assert dash.status_code == 200
+        assert "<title>Dashboard" in dash.text
+        assert "Hosts Needing Attention" in dash.text
+        assert "Recent Job Runs" in dash.text
+        assert "Upcoming Schedules" in dash.text
+        assert "Sites &amp; Discovery" in dash.text
+        assert 'href="/assets"' in dash.text
+        assert 'id="bulk-action-form"' not in dash.text
+
+        assets = await client.get("/assets")
+        assert assets.status_code == 200
+        assert "<title>Asset Inventory" in assets.text
+        assert 'id="bulk-action-form"' in assets.text
+        assert 'class="kpi-grid"' not in assets.text
+
+        # Add a host needing attention and verify it surfaces on Dashboard & in Asset Inventory
+        csrf = _extract_csrf(assets.text)
+        r_add = await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "srv-reboot", "address": "192.0.2.44", "os_family": "windows"},
+        )
+        assert r_add.status_code == 303 and r_add.headers["location"].startswith("/assets?ok=")
+
+        async with app.state.runtime.session_factory() as session:
+            h = (await session.execute(select(Host).where(Host.hostname == "srv-reboot"))).scalar_one()
+            h.reboot_required = True
+            h.pending_updates_count = 3
+            await session.commit()
+
+        dash_after = await client.get("/")
+        assert "srv-reboot" in dash_after.text
+        assert "3 updates" in dash_after.text
+        assert "Reboot" in dash_after.text
+
+        # Command palette includes both Dashboard (/) and Asset Inventory (/assets)
+        pal = (await client.get("/search/palette")).json()["items"]
+        urls = {item["title"]: item["url"] for item in pal}
+        assert urls.get("Dashboard") == "/"
+        assert urls.get("Asset Inventory") == "/assets"
+
 
 

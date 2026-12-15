@@ -27,6 +27,7 @@ from lux.db.models import (
     JobTemplate,
     Network,
     ProxmoxServer,
+    Schedule,
     User,
 )
 from lux.security.auth import verify_password
@@ -168,8 +169,148 @@ async def download_compiled_agent(filename: str, request: Request):
     return FileResponse(target, filename=safe_name)
 
 
+def _format_duration(started_at, finished_at) -> str:
+    if not started_at or not finished_at:
+        return "—"
+    s = started_at.replace(tzinfo=None)
+    e = finished_at.replace(tzinfo=None)
+    secs = max(0, int((e - s).total_seconds()))
+    if secs < 60:
+        return f"{secs}s"
+    mins, rem = divmod(secs, 60)
+    if mins < 60:
+        return f"{mins}m {rem}s"
+    hrs, mins = divmod(mins, 60)
+    return f"{hrs}h {mins}m"
+
+
 @router.get("/")
-async def fleet_dashboard(
+async def dashboard_home(request: Request):
+    auth = require_admin_or_redirect(request)
+    if isinstance(auth, RedirectResponse):
+        return auth
+    rt = get_runtime(request)
+
+    async with rt.session_factory() as session:
+        all_hosts = (
+            await session.execute(
+                select(Host)
+                .options(selectinload(Host.facts), selectinload(Host.remote_instance))
+                .where(Host.status.in_(("active", "offline")))
+                .order_by(Host.hostname)
+            )
+        ).scalars().all()
+        metric_samples = (
+            await session.execute(
+                select(FleetMetricSample).order_by(FleetMetricSample.sampled_at.desc()).limit(24)
+            )
+        ).scalars().all()
+        metric_samples = list(reversed(metric_samples))
+        recent_runs = (
+            await session.execute(
+                select(JobRun)
+                .options(selectinload(JobRun.results))
+                .order_by(JobRun.started_at.desc())
+                .limit(8)
+            )
+        ).scalars().all()
+        enabled_schedules = (
+            await session.execute(
+                select(Schedule)
+                .options(selectinload(Schedule.job_template))
+                .where(Schedule.is_enabled.is_(True))
+                .order_by(Schedule.next_run_at.asc())
+            )
+        ).scalars().all()
+        templates_count = len((await session.execute(select(JobTemplate.id))).all())
+
+        total_cnt = len(all_hosts)
+        offline_cnt = sum(1 for h in all_hosts if h.status == "offline")
+        online_cnt = total_cnt - offline_cnt
+        compliant_cnt = sum(
+            1 for h in all_hosts if h.pending_updates_count == 0 and not h.reboot_required and h.status != "offline"
+        )
+        agent_hosts_cnt = sum(1 for h in all_hosts if h.transport_mode in ("agent", "hybrid"))
+        ssh_hosts_cnt = total_cnt - agent_hosts_cnt
+
+        attention_items: list[dict[str, object]] = []
+        for h in all_hosts:
+            badges: list[dict[str, str]] = []
+            severity = 0
+            if h.status == "offline":
+                badges.append({"text": "Offline", "cls": "badge-danger"})
+                severity += 100
+            if h.reboot_required:
+                badges.append({"text": "Reboot", "cls": "badge-danger"})
+                severity += 80
+            if h.pending_updates_count > 0:
+                badges.append({"text": f"{h.pending_updates_count} updates", "cls": "badge-warn"})
+                severity += min(50, h.pending_updates_count * 5)
+            if h.disk_max_used_pct is not None and h.disk_max_used_pct >= 85:
+                badges.append({"text": f"Disk {int(h.disk_max_used_pct)}%", "cls": "badge-danger"})
+                severity += 60
+            if any(f.status in ("warning", "drift", "error") for f in h.facts):
+                badges.append({"text": "Drift / Probe", "cls": "badge-warn"})
+                severity += 30
+            if badges:
+                attention_items.append({"host": h, "badges": badges, "severity": severity})
+        attention_items.sort(key=lambda item: (-int(item["severity"]), item["host"].hostname.lower()))
+
+        kpis = {
+            "total": total_cnt,
+            "online": online_cnt,
+            "offline": offline_cnt,
+            "compliant": compliant_cnt,
+            "windows": sum(1 for h in all_hosts if h.os_family == "windows"),
+            "linux": sum(1 for h in all_hosts if h.os_family == "linux"),
+            "pending_hosts": sum(1 for h in all_hosts if h.pending_updates_count > 0),
+            "pending_total": sum(h.pending_updates_count for h in all_hosts),
+            "reboot_required": sum(1 for h in all_hosts if h.reboot_required),
+            "agents_online": sum(1 for h in all_hosts if h.agent_online),
+            "agent_hosts": agent_hosts_cnt,
+            "ssh_hosts": ssh_hosts_cnt,
+            "attention_count": len(attention_items),
+            "compliance_pct": int(round((compliant_cnt / total_cnt) * 100)) if total_cnt else 100,
+        }
+
+        compliance_points = [
+            {"label": m.sampled_at.strftime("%m/%d %H:%M"), "pct": m.compliance_pct}
+            for m in metric_samples
+        ]
+        if not compliance_points:
+            compliance_points = [{"label": "Now", "pct": kpis["compliance_pct"]}]
+
+        local_host_count = sum(1 for h in all_hosts if h.remote_instance_id is None)
+        remote_host_counts: dict[str, int] = {}
+        for h in all_hosts:
+            if h.remote_instance_id:
+                remote_host_counts[h.remote_instance_id] = remote_host_counts.get(h.remote_instance_id, 0) + 1
+
+        run_durations = {r.id: _format_duration(r.started_at, r.finished_at) for r in recent_runs}
+
+        return await render_page(
+            request,
+            session,
+            "dashboard.html",
+            {
+                "kpis": kpis,
+                "compliance_points": compliance_points,
+                "attention_hosts": attention_items[:8],
+                "recent_runs": recent_runs,
+                "run_durations": run_durations,
+                "upcoming_schedules": enabled_schedules[:5],
+                "active_schedules_count": len(enabled_schedules),
+                "templates_count": templates_count,
+                "local_host_count": local_host_count,
+                "remote_host_counts": remote_host_counts,
+            },
+            active_nav="dashboard",
+            username=auth,
+        )
+
+
+@router.get("/assets")
+async def asset_inventory(
     request: Request,
     instance: str = "all",
     os_filter: str = "all",
@@ -205,36 +346,8 @@ async def fleet_dashboard(
         ).scalars().all()
         proxmox_servers = (await session.execute(select(ProxmoxServer).order_by(ProxmoxServer.name))).scalars().all()
         job_templates = (await session.execute(select(JobTemplate).order_by(JobTemplate.name))).scalars().all()
-        metric_samples = (
-            await session.execute(
-                select(FleetMetricSample).order_by(FleetMetricSample.sampled_at.desc()).limit(24)
-            )
-        ).scalars().all()
-        metric_samples = list(reversed(metric_samples))
 
         all_tags = sorted({t for h in all_hosts for t in (h.tags or []) if t})
-
-        total_cnt = len(all_hosts)
-        compliant_cnt = sum(
-            1 for h in all_hosts if h.pending_updates_count == 0 and not h.reboot_required and h.status != "offline"
-        )
-        kpis = {
-            "total": total_cnt,
-            "windows": sum(1 for h in all_hosts if h.os_family == "windows"),
-            "linux": sum(1 for h in all_hosts if h.os_family == "linux"),
-            "pending_hosts": sum(1 for h in all_hosts if h.pending_updates_count > 0),
-            "pending_total": sum(h.pending_updates_count for h in all_hosts),
-            "reboot_required": sum(1 for h in all_hosts if h.reboot_required),
-            "agents_online": sum(1 for h in all_hosts if h.agent_online),
-            "compliance_pct": int(round((compliant_cnt / total_cnt) * 100)) if total_cnt else 100,
-        }
-
-        compliance_points = [
-            {"label": m.sampled_at.strftime("%m/%d %H:%M"), "pct": m.compliance_pct}
-            for m in metric_samples
-        ]
-        if not compliance_points:
-            compliance_points = [{"label": "Now", "pct": kpis["compliance_pct"]}]
 
         filtered = list(all_hosts)
         if instance == "local":
@@ -295,13 +408,12 @@ async def fleet_dashboard(
             "fleet.html",
             {
                 "hosts": filtered,
-                "kpis": kpis,
+                "total_hosts_count": len(all_hosts),
                 "all_tags": all_tags,
                 "networks": networks,
                 "credentials": credentials,
                 "proxmox_servers": proxmox_servers,
                 "job_templates": job_templates,
-                "compliance_points": compliance_points,
                 "filter_instance": instance,
                 "filter_os": os_filter,
                 "filter_q": q,
@@ -421,7 +533,7 @@ async def bulk_host_action(
     require_role(request, ("admin", "operator"))
     require_csrf(request, csrf_token, auth)
     if not host_ids:
-        return RedirectResponse(url=f"/?err={quote_plus('Select at least one host first.')}", status_code=303)
+        return RedirectResponse(url=f"/assets?err={quote_plus('Select at least one host first.')}", status_code=303)
     rt = get_runtime(request)
 
     if action == "scan":
@@ -454,7 +566,7 @@ async def bulk_host_action(
             )
             return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
         except Exception as exc:
-            return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+            return RedirectResponse(url=f"/assets?err={quote_plus(str(exc))}", status_code=303)
 
     async with rt.session_factory() as session:
         hosts = (await session.execute(select(Host).where(Host.id.in_(host_ids)))).scalars().all()
@@ -491,9 +603,9 @@ async def bulk_host_action(
             await session.commit()
             msg = f"Deleted {len(hosts)} host(s)."
         else:
-            return RedirectResponse(url=f"/?err={quote_plus('Invalid bulk action or missing parameter.')}", status_code=303)
+            return RedirectResponse(url=f"/assets?err={quote_plus('Invalid bulk action or missing parameter.')}", status_code=303)
         await record_audit(session, actor=auth, action=f"bulk_{action}", summary=f"{len(hosts)} host(s)")
-    return RedirectResponse(url=f"/?ok={quote_plus(msg)}", status_code=303)
+    return RedirectResponse(url=f"/assets?ok={quote_plus(msg)}", status_code=303)
 
 
 @router.get("/search/palette")
@@ -507,7 +619,8 @@ async def command_palette_search(request: Request, q: str = ""):
     items: list[dict[str, str]] = []
 
     static_nav = [
-        {"group": "Navigate", "title": "Asset Inventory", "sub": "Main fleet dashboard", "url": "/"},
+        {"group": "Navigate", "title": "Dashboard", "sub": "Fleet health overview, KPIs & recent runs", "url": "/"},
+        {"group": "Navigate", "title": "Asset Inventory", "sub": "Manage hosts, filters, tags & bulk actions", "url": "/assets"},
         {"group": "Navigate", "title": "Jobs & Artifact Vault", "sub": "Templates, patch chains, ad-hoc runs", "url": "/jobs"},
         {"group": "Navigate", "title": "Schedules", "sub": "Cron maintenance windows", "url": "/schedules"},
         {"group": "Navigate", "title": "Software Audit", "sub": "Fleet-wide installed software search", "url": "/software"},
@@ -605,7 +718,7 @@ async def add_host(
         try:
             clean_pve_node = validate_proxmox_node(proxmox_node)
         except ValueError as exc:
-            return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+            return RedirectResponse(url=f"/assets?err={quote_plus(str(exc))}", status_code=303)
 
     async with rt.session_factory() as session:
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
@@ -628,9 +741,9 @@ async def add_host(
             await session.commit()
         except Exception as exc:
             await session.rollback()
-            return RedirectResponse(url=f"/?err={quote_plus(f'Could not add host: {exc}')}", status_code=303)
+            return RedirectResponse(url=f"/assets?err={quote_plus(f'Could not add host: {exc}')}", status_code=303)
         await record_audit(session, actor=auth, action="host_added", target=host.hostname)
-    return RedirectResponse(url=f"/?ok={quote_plus(f'Host {hostname.strip()} added.')}", status_code=303)
+    return RedirectResponse(url=f"/assets?ok={quote_plus(f'Host {hostname.strip()} added.')}", status_code=303)
 
 
 @router.get("/hosts/{host_id}")
@@ -1057,7 +1170,7 @@ async def trigger_host_scan(request: Request, host_id: str, csrf_token: str = Fo
             host_ids=[host_id], job_type="inventory", job_name="Inventory Scan", triggered_by=auth
         )
     except ValueError as exc:
-        return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+        return RedirectResponse(url=f"/assets?err={quote_plus(str(exc))}", status_code=303)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
@@ -1085,7 +1198,7 @@ async def trigger_host_update(
             snapshot_before_run=snapshot_before_run == "1",
         )
     except ValueError as exc:
-        return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+        return RedirectResponse(url=f"/assets?err={quote_plus(str(exc))}", status_code=303)
     return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
 
@@ -1201,7 +1314,7 @@ async def delete_host(request: Request, host_id: str, csrf_token: str = Form(...
             await session.delete(host)
             await session.commit()
             await record_audit(session, actor=auth, action="host_deleted", target=name)
-    return RedirectResponse(url=f"/?ok={quote_plus('Host removed.')}", status_code=303)
+    return RedirectResponse(url=f"/assets?ok={quote_plus('Host removed.')}", status_code=303)
 
 
 @router.get("/software")

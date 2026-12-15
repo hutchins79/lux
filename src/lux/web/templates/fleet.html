@@ -16,64 +16,16 @@
 {% endblock %}
 
 {% block content %}
-<div class="kpi-grid">
-  <div class="kpi-card">
-    <div class="kpi-label">Managed Hosts</div>
-    <div class="kpi-value">{{ kpis.total }}</div>
-    <div class="kpi-sub">{{ kpis.windows }} Windows &middot; {{ kpis.linux }} Linux</div>
-  </div>
-  <div class="kpi-card">
-    <div class="kpi-label">Patch Compliance</div>
-    <div class="kpi-value" style="color:{% if kpis.compliance_pct >= 90 %}var(--ok){% elif kpis.compliance_pct >= 70 %}var(--warn){% else %}var(--danger){% endif %};">{{ kpis.compliance_pct }}%</div>
-    <div class="kpi-sub">{{ kpis.pending_total }} pending across {{ kpis.pending_hosts }} host(s)</div>
-  </div>
-  <div class="kpi-card">
-    <div class="kpi-label">Reboot Required</div>
-    <div class="kpi-value" style="color:{% if kpis.reboot_required > 0 %}var(--danger){% else %}var(--ok){% endif %};">{{ kpis.reboot_required }}</div>
-    <div class="kpi-sub">pending restart</div>
-  </div>
-  <div class="kpi-card">
-    <div class="kpi-label">Compiled Agents Online</div>
-    <div class="kpi-value">{{ kpis.agents_online }}</div>
-    <div class="kpi-sub">live push/pull stream</div>
-  </div>
-</div>
-
-{% if compliance_points|length > 1 %}
-<div class="card" style="padding:14px 18px;margin-bottom:16px;">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-    <span class="field-label" style="margin:0;">Fleet Patch Compliance Trend</span>
-    <span class="subtext mono">{{ compliance_points[0].label }} &rarr; {{ compliance_points[-1].label }} ({{ compliance_points[-1].pct }}%)</span>
-  </div>
-  <svg class="chart-svg" viewBox="0 0 600 90" preserveAspectRatio="none" aria-label="Compliance trend chart">
-    {% set n = compliance_points|length %}
-    <polyline
-      fill="none"
-      stroke="var(--accent)"
-      stroke-width="2.5"
-      stroke-linejoin="round"
-      stroke-linecap="round"
-      points="{% for pt in compliance_points %}{{ ((loop.index0 * 580) / (n - 1) + 10)|round(1) }},{{ (80 - (pt.pct * 0.7))|round(1) }} {% endfor %}"
-    />
-    {% for pt in compliance_points %}
-      <circle cx="{{ ((loop.index0 * 580) / (n - 1) + 10)|round(1) }}" cy="{{ (80 - (pt.pct * 0.7))|round(1) }}" r="3" fill="var(--accent)">
-        <title>{{ pt.label }}: {{ pt.pct }}%</title>
-      </circle>
-    {% endfor %}
-  </svg>
-</div>
-{% endif %}
-
 <!-- Multi-Instance Federation Switcher -->
 <div class="pill-bar">
-  <a href="/?instance=all&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
+  <a href="/assets?instance=all&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'all' %}active{% endif %}">
     All Instances
   </a>
-  <a href="/?instance=local&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
+  <a href="/assets?instance=local&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == 'local' %}active{% endif %}">
     <span class="dot dot-ok"></span> {{ branding.instance_name }} (Local)
   </a>
   {% for inst in remote_instances %}
-  <a href="/?instance={{ inst.slug }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
+  <a href="/assets?instance={{ inst.slug }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_instance == inst.slug %}active{% endif %}">
     <span class="dot {% if inst.status == 'online' %}dot-ok{% elif inst.status == 'stale' %}dot-warn{% else %}dot-danger{% endif %}"></span>
     {{ inst.name }}
   </a>
@@ -81,14 +33,15 @@
   {% if user_role == 'admin' %}
   <a href="/settings?tab=instances" class="pill" style="border-style:dashed;">+ Link Instance</a>
   {% endif %}
+  <span class="subtext mono" style="margin-left:auto;">{{ hosts|length }} of {{ total_hosts_count }} host(s)</span>
 </div>
 
 {% if all_tags %}
 <div class="pill-bar" style="margin-top:-6px;">
   <span class="subtext" style="margin-right:4px;">Tags:</span>
-  <a href="/?instance={{ filter_instance }}&os_filter={{ filter_os }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if not filter_tag %}active{% endif %}" style="padding:3px 10px;font-size:12px;">All</a>
+  <a href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if not filter_tag %}active{% endif %}" style="padding:3px 10px;font-size:12px;">All</a>
   {% for t in all_tags %}
-  <a href="/?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ t | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_tag == t %}active{% endif %}" style="padding:3px 10px;font-size:12px;">#{{ t }}</a>
+  <a href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ t | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}" class="pill {% if filter_tag == t %}active{% endif %}" style="padding:3px 10px;font-size:12px;">#{{ t }}</a>
   {% endfor %}
 </div>
 {% endif %}
@@ -134,7 +87,7 @@
 <!-- Filter Bar -->
 <div class="card">
   <div class="card-header">
-    <form method="get" action="/" class="filter-toolbar">
+    <form method="get" action="/assets" class="filter-toolbar">
       <input type="hidden" name="instance" value="{{ filter_instance }}" />
       <input type="hidden" name="tag" value="{{ filter_tag }}" />
       <input id="fleet-search" class="filter-search-input" type="text" name="q" value="{{ filter_q }}" placeholder="Search hostname, IP, OS, serial, tag, owner... (/)" />
@@ -149,7 +102,7 @@
       </label>
       <button type="submit" class="btn btn-sm">Filter</button>
       {% if filter_q or filter_os != 'all' or filter_attention == '1' or filter_tag %}
-        <a href="/?instance={{ filter_instance }}" class="btn btn-ghost btn-sm">Reset</a>
+        <a href="/assets?instance={{ filter_instance }}" class="btn btn-ghost btn-sm">Reset</a>
       {% endif %}
       {% if hosts %}
         <button type="button" class="btn btn-ghost btn-sm mobile-only-btn" data-expanded="0" onclick="luxToggleAllAssetRows(this)">Expand All</button>
@@ -166,12 +119,12 @@
           {% if user_role in ('admin', 'operator') %}
           <th style="width:32px;"><input type="checkbox" aria-label="Select all hosts" onchange="luxToggleAllHosts(this)" /></th>
           {% endif %}
-          <th><a class="sort-link" href="/?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=hostname&order={{ next_ord if sort_by == 'hostname' else 'asc' }}">Host {% if sort_by == 'hostname' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=hostname&order={{ next_ord if sort_by == 'hostname' else 'asc' }}">Host {% if sort_by == 'hostname' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           <th>Site / Transport</th>
-          <th><a class="sort-link" href="/?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=os&order={{ next_ord if sort_by == 'os' else 'asc' }}">OS &amp; Build {% if sort_by == 'os' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
-          <th><a class="sort-link" href="/?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=updates&order={{ next_ord if sort_by == 'updates' else 'desc' }}">Updates {% if sort_by == 'updates' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=os&order={{ next_ord if sort_by == 'os' else 'asc' }}">OS &amp; Build {% if sort_by == 'os' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=updates&order={{ next_ord if sort_by == 'updates' else 'desc' }}">Updates {% if sort_by == 'updates' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           <th>Facts &amp; Apps</th>
-          <th><a class="sort-link" href="/?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=disk&order={{ next_ord if sort_by == 'disk' else 'desc' }}">Disk {% if sort_by == 'disk' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=disk&order={{ next_ord if sort_by == 'disk' else 'desc' }}">Disk {% if sort_by == 'disk' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           <th style="text-align:right;">Actions</th>
         </tr>
       </thead>
@@ -416,7 +369,7 @@
   </div>
   <form id="edit-host-form" method="post" action="" class="card-body">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
-    <input type="hidden" name="next_url" value="/" />
+    <input type="hidden" name="next_url" value="/assets" />
     <input type="hidden" id="eh-pve-srv" name="proxmox_server_id" value="" />
     <input type="hidden" id="eh-pve-node" name="proxmox_node" value="" />
     <input type="hidden" id="eh-pve-vmid" name="proxmox_vmid" value="" />
