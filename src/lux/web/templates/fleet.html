@@ -183,6 +183,7 @@
               <div style="min-width:0;">
                 <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
                 <span class="badge badge-muted" style="margin-left:4px;">{{ server_type_labels.get(h.server_type or 'server', 'Server') }}</span>
+                {% if h.id in self_host_ids %}<span class="badge badge-info" style="margin-left:4px;" title="Hosts this Lux server — automatically skipped in fleet-wide reboots">Lux Server</span>{% endif %}
                 {% if h.maintenance_mode %}<span class="badge badge-warn" style="margin-left:4px;">Maint</span>{% endif %}
                 <div class="subtext mono truncate">{{ h.address }}{% if h.asset_tag %} &middot; {{ h.asset_tag }}{% elif h.domain_or_workgroup %} &middot; {{ h.domain_or_workgroup }}{% endif %}</div>
               </div>

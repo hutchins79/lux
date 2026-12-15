@@ -290,7 +290,7 @@ async def create_enrollment_token(
 
     reveal_key = rt.one_time_secrets.put({"kind": "enrollment", "label": label.strip(), "token": full_tok}, owner=auth)
     return RedirectResponse(
-        url=f"/networks?reveal={reveal_key}&ok={quote_plus('Agent enrollment token created.')}#net-agents",
+        url=f"/settings?tab=credentials&reveal={reveal_key}&ok={quote_plus('Agent enrollment token created.')}",
         status_code=303,
     )
 
@@ -352,7 +352,7 @@ async def rotate_enrollment_token(request: Request, enrollment_id: str, csrf_tok
         row = await session.get(AgentEnrollment, enrollment_id)
         if not row or not row.is_active:
             return RedirectResponse(
-                url=f"/networks?err={quote_plus('Enrollment token not found or already revoked.')}#net-agents",
+                url=f"/settings?tab=credentials&err={quote_plus('Enrollment token not found or already revoked.')}",
                 status_code=303,
             )
         row.token_prefix = prefix
@@ -364,7 +364,7 @@ async def rotate_enrollment_token(request: Request, enrollment_id: str, csrf_tok
 
     reveal_key = rt.one_time_secrets.put({"kind": "enrollment", "label": label, "token": full_tok}, owner=auth)
     return RedirectResponse(
-        url=f"/networks?reveal={reveal_key}&ok={quote_plus('Enrollment token rotated — Show Commands is now enabled for this token.')}#net-agents",
+        url=f"/settings?tab=credentials&reveal={reveal_key}&ok={quote_plus('Enrollment token rotated — Show Commands is now enabled for this token.')}",
         status_code=303,
     )
 
@@ -383,7 +383,7 @@ async def revoke_enrollment_token(request: Request, enrollment_id: str, csrf_tok
             row.is_active = False
             row.encrypted_token = None
             await session.commit()
-    return RedirectResponse(url=f"/networks?ok={quote_plus('Enrollment token revoked.')}#net-agents", status_code=303)
+    return RedirectResponse(url=f"/settings?tab=credentials&ok={quote_plus('Enrollment token revoked.')}", status_code=303)
 
 
 @router.post("/proxmox/add")

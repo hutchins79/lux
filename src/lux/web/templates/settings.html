@@ -18,8 +18,8 @@
     <div class="settings-nav-group">
       <div class="settings-nav-heading">Automation &amp; Access</div>
       <a href="/settings?tab=credentials" class="settings-nav-link {% if active_tab == 'credentials' %}active{% endif %}">
-        <span>Credentials</span>
-        {% if credentials %}<span class="subtext mono">{{ credentials|length }}</span>{% endif %}
+        <span>Credentials &amp; Agents</span>
+        {% if credentials or enrollments %}<span class="subtext mono">{{ credentials|length + enrollments|length }}</span>{% endif %}
       </a>
       <a href="/settings?tab=probes" class="settings-nav-link {% if active_tab == 'probes' %}active{% endif %}">
         <span>Custom Probes</span>
@@ -317,6 +317,15 @@
                 <div id="lnx-ssh-{{ c.id }}" class="code-box" data-cmd-sudo="{{ onboarding_scripts[c.id].linux }}" data-cmd-nosudo="{{ onboarding_scripts[c.id].linux_nosudo }}">{{ onboarding_scripts[c.id].linux }}</div>
               </div>
             </div>
+            {% if onboarding_scripts[c.id].linux_sudo_install %}
+            <div style="margin-bottom:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                <span class="field-label" style="margin:0;">Install <code>sudo</code> &amp; grant NOPASSWD (for Proxmox / minimal Linux &mdash; run as <code>root</code>)</span>
+                <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'lnx-sudo-{{ c.id }}')">Copy</button>
+              </div>
+              <div id="lnx-sudo-{{ c.id }}" class="code-box">{{ onboarding_scripts[c.id].linux_sudo_install }}</div>
+            </div>
+            {% endif %}
             {% else %}
               <p class="subtext" style="margin:0 0 12px;">Secret payload stored encrypted with AES-256-GCM.{% if c.description %} {{ c.description }}{% endif %}</p>
             {% endif %}
@@ -378,6 +387,189 @@
         <button type="submit" class="btn btn-primary btn-sm">Save Global Defaults</button>
       </form>
     </div>
+
+    {% if revealed and revealed.kind == 'enrollment' %}
+    <div class="card" style="border-color:var(--accent);">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Agent Enrollment Token Ready: {{ revealed.label }}</h3>
+          <div class="card-subtitle">Copy the 1-line installer for Windows or Linux below &mdash; you can also reveal these commands anytime from the token list.</div>
+        </div>
+        <span class="badge badge-ok">Ready to Deploy</span>
+      </div>
+      <div class="card-body">
+        <div class="field">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+            <label class="field-label" style="margin:0;">Windows PowerShell (Run as Administrator)</label>
+            <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-win-cmd')">Copy PowerShell</button>
+          </div>
+          <div id="agent-win-cmd" class="code-box">{{ agent_install_win }}</div>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+            <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <label class="check-label" style="font-size:12px;"><input type="checkbox" onchange="luxToggleSudo(this, 'agent-lnx-cmd')" /> No sudo (root)</label>
+              <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'agent-lnx-cmd')">Copy Bash</button>
+            </div>
+          </div>
+          <div id="agent-lnx-cmd" class="code-box" data-cmd-sudo="{{ agent_install_linux }}" data-cmd-nosudo="{{ agent_install_linux_nosudo }}">{{ agent_install_linux }}</div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="card" id="compiled-agents">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Compiled Agents ({{ branding.agent_service_name }})</h3>
+          <div class="card-subtitle">Single-binary push/pull agent for Windows workstations, roaming laptops &amp; NAT'd endpoints.</div>
+        </div>
+        {% if available_binaries %}
+          <span class="badge badge-ok">{{ available_binaries|length }} binary ready</span>
+        {% else %}
+          <span class="badge badge-muted">Build via Docker / Go</span>
+        {% endif %}
+      </div>
+      <div class="card-body">
+        <form method="post" action="/agents/enrollments/create" style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--border-subtle);">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+          <div class="form-row">
+            <div class="field"><label class="field-label">Enrollment Label</label><input type="text" name="label" placeholder="Workstations &amp; Laptops" required /></div>
+            <div class="field">
+              <label class="field-label">Assign Network</label>
+              <select name="network_id">
+                <option value="">— Optional —</option>
+                {% for n in networks %}<option value="{{ n.id }}">{{ n.name }}</option>{% endfor %}
+              </select>
+            </div>
+            <div class="field"><label class="field-label">Default Tags</label><input type="text" name="default_tags" placeholder="laptop, remote" /></div>
+          </div>
+          <div class="form-row">
+            <div class="field"><label class="field-label">Expires (hours)</label><input type="number" name="expires_hours" value="168" /></div>
+            <div class="field"><label class="field-label">Max Uses</label><input type="number" name="max_uses" placeholder="unlimited" /></div>
+            <div class="field" style="display:flex;align-items:flex-end;">
+              <button type="submit" class="btn btn-primary btn-sm">Generate Enrollment Token &amp; Installers</button>
+            </div>
+          </div>
+        </form>
+
+        {% if enrollments %}
+        <div class="table-wrap">
+          <table class="responsive-table">
+            <thead><tr><th>Label</th><th>Prefix</th><th>Uses</th><th>Status</th><th></th></tr></thead>
+            <tbody>
+              {% for e in enrollments %}
+              <tr>
+                <td class="cell-primary" style="font-weight:500;">{{ e.label }}</td>
+                <td data-label="Prefix" class="mono subtext">{{ e.token_prefix }}...</td>
+                <td data-label="Uses" class="mono subtext">{{ e.use_count }}{% if e.max_uses %}/{{ e.max_uses }}{% endif %}</td>
+                <td data-label="Status"><span class="badge {% if e.is_active %}badge-ok{% else %}badge-muted{% endif %}">{{ 'Active' if e.is_active else 'Revoked' }}</span></td>
+                <td class="cell-actions" style="text-align:right;white-space:nowrap;">
+                  {% if e.is_active %}
+                    {% if e.encrypted_token %}
+                    <button type="button" class="btn btn-sm" onclick="luxRevealEnrollmentCommands('{{ e.id }}')">Show Commands</button>
+                    {% else %}
+                    <form method="post" action="/agents/enrollments/{{ e.id }}/rotate" style="display:inline;" data-confirm="Rotate secret for {{ e.label }} to reveal install commands? Already-enrolled agents will continue working uninterrupted.">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                      <button type="submit" class="btn btn-primary btn-sm" title="Legacy token stored only as a one-way hash — rotate once to reveal and store commands">Rotate &amp; Reveal</button>
+                    </form>
+                    {% endif %}
+                  <form method="post" action="/agents/enrollments/{{ e.id }}/revoke" style="display:inline;" data-confirm="Revoke enrollment token {{ e.label }}?">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                    <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                  </form>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% else %}
+          <div class="subtext">No enrollment tokens created yet.</div>
+        {% endif %}
+      </div>
+    </div>
+
+    <!-- Reveal Compiled Agent Commands Modal -->
+    <dialog id="agent-cmd-modal" class="modal" style="max-width:720px;width:94vw;">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title" id="acm-title">Compiled Agent Install Commands</h3>
+          <div class="card-subtitle mono" id="acm-meta"></div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="this.closest('dialog').close()" aria-label="Close">&#10005;</button>
+      </div>
+      <div class="card-body">
+        <div id="acm-error" class="flash flash-err" style="display:none;margin-bottom:12px;"></div>
+        <div id="acm-body">
+          <div class="field">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+              <label class="field-label" style="margin:0;">Windows PowerShell (Run as Administrator)</label>
+              <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-win-cmd')">Copy PowerShell</button>
+            </div>
+            <div id="acm-win-cmd" class="code-box">Loading...</div>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+              <label class="field-label" style="margin:0;">Linux Bash (systemd service)</label>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <label class="check-label" style="font-size:12px;"><input type="checkbox" id="acm-nosudo" onchange="luxToggleSudo(this, 'acm-lnx-cmd')" /> No sudo (root)</label>
+                <button type="button" class="btn btn-sm" onclick="luxCopy(this, 'acm-lnx-cmd')">Copy Bash</button>
+              </div>
+            </div>
+            <div id="acm-lnx-cmd" class="code-box">Loading...</div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <script>
+    async function luxRevealEnrollmentCommands(enrId) {
+      const dlg = document.getElementById("agent-cmd-modal");
+      const title = document.getElementById("acm-title");
+      const meta = document.getElementById("acm-meta");
+      const errEl = document.getElementById("acm-error");
+      const bodyEl = document.getElementById("acm-body");
+      const winEl = document.getElementById("acm-win-cmd");
+      const lnxEl = document.getElementById("acm-lnx-cmd");
+      if (!dlg) return;
+      title.textContent = "Compiled Agent Install Commands";
+      meta.textContent = "Fetching encrypted token...";
+      errEl.style.display = "none";
+      bodyEl.style.display = "block";
+      winEl.textContent = "Loading...";
+      lnxEl.textContent = "Loading...";
+      if (!dlg.dataset.backdropBound) {
+        dlg.dataset.backdropBound = "1";
+        dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+      }
+      dlg.showModal();
+      try {
+        const resp = await fetch("/agents/enrollments/" + encodeURIComponent(enrId) + "/commands");
+        const data = await resp.json();
+        if (!resp.ok) {
+          errEl.textContent = data.error || "Could not load install commands.";
+          errEl.style.display = "flex";
+          bodyEl.style.display = "none";
+          meta.textContent = "";
+          return;
+        }
+        title.textContent = "Install Commands: " + (data.label || "Agent Enrollment");
+        meta.textContent = "Prefix: " + (data.token_prefix || "") + "... · Expires: " + (data.expires_at || "Never");
+        winEl.textContent = data.win_cmd || "";
+        lnxEl.dataset.cmdSudo = data.linux_cmd || "";
+        lnxEl.dataset.cmdNosudo = data.linux_cmd_nosudo || data.linux_cmd || "";
+        const noSudoCb = document.getElementById("acm-nosudo");
+        lnxEl.textContent = (noSudoCb && noSudoCb.checked) ? lnxEl.dataset.cmdNosudo : lnxEl.dataset.cmdSudo;
+      } catch (err) {
+        errEl.textContent = "Network error: " + err;
+        errEl.style.display = "flex";
+        bodyEl.style.display = "none";
+      }
+    }
+    </script>
 
     <dialog id="gen-ssh-modal" class="modal">
       <div class="card-header">

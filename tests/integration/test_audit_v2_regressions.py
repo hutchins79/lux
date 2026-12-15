@@ -671,15 +671,15 @@ async def test_v025_agent_reveal_server_types_and_docker_collector(tmp_path: Pat
             "/agents/enrollments/create",
             data={"csrf_token": csrf, "label": "Office Linux & Windows", "expires_hours": "72"},
         )
-        assert r_enr.status_code == 303 and "#net-agents" in r_enr.headers["location"]
+        assert r_enr.status_code == 303 and "/settings?tab=credentials" in r_enr.headers["location"]
 
         async with app.state.runtime.session_factory() as session:
             enr = (await session.execute(select(AgentEnrollment).where(AgentEnrollment.label == "Office Linux & Windows"))).scalar_one()
             assert enr.encrypted_token is not None
             enr_id = enr.id
 
-        nets_after = await client.get("/networks")
-        assert f"luxRevealEnrollmentCommands('{enr_id}')" in nets_after.text
+        creds_after = await client.get("/settings?tab=credentials")
+        assert f"luxRevealEnrollmentCommands('{enr_id}')" in creds_after.text
 
         cmd_resp = await client.get(f"/agents/enrollments/{enr_id}/commands")
         assert cmd_resp.status_code == 200
@@ -693,8 +693,8 @@ async def test_v025_agent_reveal_server_types_and_docker_collector(tmp_path: Pat
             enr = await session.get(AgentEnrollment, enr_id)
             enr.encrypted_token = None
             await session.commit()
-        nets_legacy = await client.get("/networks")
-        assert f'action="/agents/enrollments/{enr_id}/rotate"' in nets_legacy.text
+        creds_legacy = await client.get("/settings?tab=credentials")
+        assert f'action="/agents/enrollments/{enr_id}/rotate"' in creds_legacy.text
         r_rot = await client.post(f"/agents/enrollments/{enr_id}/rotate", data={"csrf_token": csrf})
         assert r_rot.status_code == 303 and "reveal=" in r_rot.headers["location"]
         assert (await client.get(f"/agents/enrollments/{enr_id}/commands")).status_code == 200
@@ -1080,6 +1080,130 @@ async def test_v027_proxmox_collector_modal_copy_and_linux_nosudo_toggle(tmp_pat
             )
             assert r_ok.status_code == 303 and r_ok.headers["location"] == "/runs/pve-run-789"
             assert "/usr/sbin/qm reboot 100" in started[-1]["config"]["script"]
+
+
+@pytest.mark.asyncio
+async def test_v028_sudo_install_cmd_credentials_agents_and_self_reboot_guard(tmp_path: Path) -> None:
+    """#69, #70, #71: Auto-install sudo & standalone sudo cmd, Credentials & Agents merge, self-aware Lux reboot guard."""
+    from lux.collectors.ingest import ingest_host_inventory
+    from lux.transport.ssh_client import build_linux_install_sudo_cmd, build_linux_openssh_bootstrap
+
+    # #69: Linux SSH bootstrap auto-installs sudo if missing, and standalone sudo installer works cleanly
+    boot = build_linux_openssh_bootstrap("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@lux", "lux-agent", use_sudo=False)
+    assert "apt-get install -y -qq sudo" in boot
+    sudo_one = build_linux_install_sudo_cmd("lux-agent")
+    assert sudo_one.startswith("sh -c ") and "apt-get install -y sudo" in sudo_one and "NOPASSWD: ALL" in sudo_one
+
+    async with _make_client(tmp_path) as (client, app):
+        await _login(client)
+        app.state.runtime.settings.public_url = "http://192.0.2.200:8080"
+
+        # #70: Settings Credentials & Agents hosts both SSH keys (with sudo installer) and Compiled Agents
+        creds_pg = await client.get("/settings?tab=credentials")
+        assert creds_pg.status_code == 200
+        assert "Credentials &amp; Agents" in creds_pg.text
+        assert 'id="compiled-agents"' in creds_pg.text
+        assert 'id="agent-cmd-modal"' in creds_pg.text
+        csrf = _extract_csrf(creds_pg.text)
+
+        await client.post(
+            "/settings/credentials/generate-ssh",
+            data={"csrf_token": csrf, "name": "linux-key", "username": "lux-agent"},
+        )
+        creds_after = await client.get("/settings?tab=credentials")
+        assert "lnx-sudo-" in creds_after.text
+
+        # #71: Self-aware Lux Server detection (by public_url IP AND by Docker container fact)
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "lux-host-ip", "address": "192.0.2.200", "os_family": "linux"},
+        )
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "lux-host-docker", "address": "192.0.2.201", "os_family": "linux"},
+        )
+        await client.post(
+            "/hosts/add",
+            data={"csrf_token": csrf, "hostname": "worker-01", "address": "192.0.2.202", "os_family": "linux"},
+        )
+
+        async with app.state.runtime.session_factory() as session:
+            h_ip = (await session.execute(select(Host).where(Host.hostname == "lux-host-ip"))).scalar_one()
+            h_dk = (await session.execute(select(Host).where(Host.hostname == "lux-host-docker"))).scalar_one()
+            h_wk = (await session.execute(select(Host).where(Host.hostname == "worker-01"))).scalar_one()
+            h_ip.reboot_required = True
+            h_dk.reboot_required = True
+            h_wk.reboot_required = True
+            await ingest_host_inventory(
+                session,
+                h_dk,
+                {
+                    "os_family": "linux",
+                    "reboot_required": True,
+                    "facts": [
+                        {
+                            "probe_slug": "docker",
+                            "summary_badge": "Docker (1 up)",
+                            "status": "ok",
+                            "data": {
+                                "containers": [
+                                    {"name": "lux", "image": "ghcr.io/hutchins79/lux:latest", "state": "running", "status": "Up 1h", "stack": "lux"}
+                                ]
+                            },
+                        }
+                    ],
+                },
+            )
+            await session.commit()
+            h_ip_id, h_dk_id, h_wk_id = h_ip.id, h_dk.id, h_wk.id
+
+        # Asset Inventory and Host Detail display Lux Server badge and single-host warning
+        assets = await client.get("/assets")
+        assert "Lux Server" in assets.text
+        detail_self = await client.get(f"/hosts/{h_ip_id}")
+        assert "Lux Server" in detail_self.text
+        assert "running Lux itself" in detail_self.text
+
+        started: list[dict] = []
+
+        async def _fake_start(**kwargs):
+            started.append(kwargs)
+            return "safe-run-999"
+
+        with patch.object(app.state.runtime.orchestrator, "create_and_start_run", side_effect=_fake_start):
+            # Reboot All skips BOTH self-detected Lux hosts and only reboots worker-01
+            r_all = await client.post(
+                "/hosts/fleet-action",
+                data={"csrf_token": csrf, "action": "reboot_all", "next_url": "/assets"},
+            )
+            assert r_all.status_code == 303
+            assert "/runs/safe-run-999?ok=" in r_all.headers["location"]
+            assert "Skipped+Lux+server" in r_all.headers["location"]
+            assert started[-1]["host_ids"] == [h_wk_id]
+
+            # Reboot Pending also skips Lux Server hosts
+            r_pend = await client.post(
+                "/hosts/fleet-action",
+                data={"csrf_token": csrf, "action": "reboot_pending", "next_url": "/assets"},
+            )
+            assert r_pend.status_code == 303 and started[-1]["host_ids"] == [h_wk_id]
+
+            # Bulk Reboot selecting ONLY Lux Server refuses safely without launching a run
+            before_cnt = len(started)
+            r_bulk_self = await client.post(
+                "/hosts/bulk",
+                data={"csrf_token": csrf, "action": "reboot", "host_ids": [h_ip_id, h_dk_id]},
+            )
+            assert r_bulk_self.status_code == 303 and "Skipped+Lux+server" in r_bulk_self.headers["location"]
+            assert len(started) == before_cnt
+
+            # Scan All still scans ALL 3 hosts including Lux Server
+            r_scan = await client.post(
+                "/hosts/fleet-action",
+                data={"csrf_token": csrf, "action": "scan_all", "next_url": "/assets"},
+            )
+            assert r_scan.status_code == 303 and set(started[-1]["host_ids"]) == {h_ip_id, h_dk_id, h_wk_id}
+
 
 
 

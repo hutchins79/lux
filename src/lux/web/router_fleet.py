@@ -5,8 +5,9 @@ from __future__ import annotations
 import csv
 import io
 import re
+import socket
 from datetime import UTC, datetime
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -47,6 +48,64 @@ from lux.web.deps import (
 
 _SAFE_SERVICE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$")
 _SAFE_CONTAINER_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+_GENERIC_LOOPBACK_HOSTS = {"", "localhost", "127.0.0.1", "::1", "0.0.0.0", "testserver", "test"}
+
+
+def _get_self_identifiers(request: Request, public_url: str) -> tuple[set[str], set[str]]:
+    """Collect IP addresses and hostnames identifying the server hosting Lux itself (works bare-metal and in Docker)."""
+    addrs: set[str] = set()
+    names: set[str] = set()
+
+    for raw_url in (public_url or "", str(request.url)):
+        try:
+            hn = (urlparse(raw_url).hostname or "").strip().lower()
+        except Exception:
+            hn = ""
+        if hn and hn not in _GENERIC_LOOPBACK_HOSTS:
+            addrs.add(hn)
+            names.add(hn)
+
+    try:
+        local_hn = socket.gethostname().strip().lower()
+        if local_hn and local_hn not in _GENERIC_LOOPBACK_HOSTS:
+            names.add(local_hn)
+            short_hn = local_hn.split(".", 1)[0]
+            if short_hn and short_hn not in _GENERIC_LOOPBACK_HOSTS:
+                names.add(short_hn)
+            for info in socket.getaddrinfo(local_hn, None):
+                ip = str(info[4][0]).strip().lower()
+                if ip and ip not in _GENERIC_LOOPBACK_HOSTS and not ip.startswith("127."):
+                    addrs.add(ip)
+    except Exception:
+        pass
+    return addrs, names
+
+
+def _is_self_lux_host(host: Host, self_addrs: set[str], self_names: set[str]) -> bool:
+    """Return True if this local Host record represents the machine running Lux itself."""
+    if host.remote_instance_id is not None:
+        return False
+    addr = (host.address or "").strip().lower()
+    if addr and addr in self_addrs:
+        return True
+    for ip in (host.ip_addresses or []):
+        if str(ip).strip().lower() in self_addrs:
+            return True
+    hn = (host.hostname or "").strip().lower()
+    if hn and hn in self_names:
+        return True
+    # Detect Docker host running the Lux container itself (even behind reverse proxy or NAT)
+    for fact in (host.facts or []):
+        if fact.probe_slug == "docker" and isinstance(fact.data, dict):
+            for c in fact.data.get("containers") or []:
+                if not isinstance(c, dict):
+                    continue
+                cname = str(c.get("name") or "").strip().lower()
+                cimg = str(c.get("image") or "").strip().lower()
+                cstate = str(c.get("state") or "").strip().lower()
+                if cstate == "running" and (cname == "lux" or "hutchins79/lux" in cimg):
+                    return True
+    return False
 
 router = APIRouter()
 
@@ -410,14 +469,25 @@ async def asset_inventory(
         else:
             filtered.sort(key=lambda h: h.hostname.lower(), reverse=rev)
 
+        self_addrs, self_names = _get_self_identifiers(request, rt.settings.public_url)
+        self_host_ids = {h.id for h in all_hosts if _is_self_lux_host(h, self_addrs, self_names)}
+
         return await render_page(
             request,
             session,
             "fleet.html",
             {
                 "hosts": filtered,
+                "self_host_ids": self_host_ids,
                 "total_hosts_count": len(all_hosts),
-                "reboot_pending_count": sum(1 for h in all_hosts if h.reboot_required and not h.remote_instance_id and not h.maintenance_mode),
+                "reboot_pending_count": sum(
+                    1
+                    for h in all_hosts
+                    if h.reboot_required
+                    and not h.remote_instance_id
+                    and not h.maintenance_mode
+                    and h.id not in self_host_ids
+                ),
                 "pending_patch_count": sum(1 for h in all_hosts if h.pending_updates_count > 0 and not h.remote_instance_id and not h.maintenance_mode),
                 "all_tags": all_tags,
                 "networks": networks,
@@ -552,10 +622,12 @@ async def fleet_wide_action(
         local_hosts = (
             await session.execute(
                 select(Host)
+                .options(selectinload(Host.facts))
                 .where(Host.remote_instance_id.is_(None), Host.status.in_(("active", "offline")))
                 .order_by(Host.hostname)
             )
         ).scalars().all()
+        self_addrs, self_names = _get_self_identifiers(request, rt.settings.public_url)
 
         if action == "scan_all":
             targets = [h.id for h in local_hosts]
@@ -588,12 +660,16 @@ async def fleet_wide_action(
             return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
         if action == "reboot_pending":
-            targets = [h.id for h in local_hosts if h.reboot_required and not h.maintenance_mode]
+            candidates = [h for h in local_hosts if h.reboot_required and not h.maintenance_mode]
+            skipped_self = [h for h in candidates if _is_self_lux_host(h, self_addrs, self_names)]
+            targets = [h.id for h in candidates if h not in skipped_self]
             if not targets:
-                return RedirectResponse(
-                    url=f"{dest_base}{sep}ok={quote_plus('No active non-maintenance hosts currently require a reboot.')}",
-                    status_code=303,
-                )
+                if skipped_self:
+                    sh = skipped_self[0]
+                    msg = f"Skipped Lux server {sh.hostname} ({sh.address}) from fleet reboot to avoid interrupting Lux — reboot it individually from its host page."
+                else:
+                    msg = "No active non-maintenance hosts currently require a reboot."
+                return RedirectResponse(url=f"{dest_base}{sep}ok={quote_plus(msg)}", status_code=303)
             run_id = await rt.orchestrator.create_and_start_run(
                 host_ids=targets,
                 job_type="reboot",
@@ -602,11 +678,21 @@ async def fleet_wide_action(
                 triggered_by=auth,
             )
             await record_audit(session, actor=auth, action="fleet_reboot_pending", summary=f"{len(targets)} host(s)")
+            if skipped_self:
+                sh = skipped_self[0]
+                note = f"Skipped Lux server {sh.hostname} ({sh.address}) so Lux does not reboot mid-run."
+                return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus(note)}", status_code=303)
             return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
         if action == "reboot_all":
-            targets = [h.id for h in local_hosts if not h.maintenance_mode]
+            candidates = [h for h in local_hosts if not h.maintenance_mode]
+            skipped_self = [h for h in candidates if _is_self_lux_host(h, self_addrs, self_names)]
+            targets = [h.id for h in candidates if h not in skipped_self]
             if not targets:
+                if skipped_self:
+                    sh = skipped_self[0]
+                    msg = f"Skipped Lux server {sh.hostname} ({sh.address}) from Reboot All to avoid interrupting Lux — reboot it individually from its host page."
+                    return RedirectResponse(url=f"{dest_base}{sep}ok={quote_plus(msg)}", status_code=303)
                 return RedirectResponse(
                     url=f"{dest_base}{sep}err={quote_plus('No active non-maintenance hosts available to reboot.')}",
                     status_code=303,
@@ -619,6 +705,10 @@ async def fleet_wide_action(
                 triggered_by=auth,
             )
             await record_audit(session, actor=auth, action="fleet_reboot_all", summary=f"{len(targets)} host(s)")
+            if skipped_self:
+                sh = skipped_self[0]
+                note = f"Skipped Lux server {sh.hostname} ({sh.address}) so Lux does not reboot mid-run."
+                return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus(note)}", status_code=303)
             return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
 
     return RedirectResponse(url=f"{dest_base}{sep}err={quote_plus('Unknown fleet action.')}", status_code=303)
@@ -659,13 +749,32 @@ async def bulk_host_action(
         )
         return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
     if action == "reboot":
+        self_addrs, self_names = _get_self_identifiers(request, rt.settings.public_url)
+        async with rt.session_factory() as session:
+            selected = (
+                await session.execute(select(Host).options(selectinload(Host.facts)).where(Host.id.in_(host_ids)))
+            ).scalars().all()
+        skipped_self = [h for h in selected if _is_self_lux_host(h, self_addrs, self_names)]
+        safe_ids = [h.id for h in selected if h not in skipped_self]
+        if not safe_ids:
+            sh = skipped_self[0] if skipped_self else None
+            msg = (
+                f"Skipped Lux server {sh.hostname} ({sh.address}) from bulk reboot — reboot it individually from its host page."
+                if sh
+                else "No eligible hosts selected."
+            )
+            return RedirectResponse(url=f"/assets?ok={quote_plus(msg)}", status_code=303)
         run_id = await rt.orchestrator.create_and_start_run(
-            host_ids=host_ids,
+            host_ids=safe_ids,
             job_type="reboot",
             job_name="Bulk Host Reboot",
             config={"verify_after_reboot": True, "reboot_initial_delay": 15},
             triggered_by=auth,
         )
+        if skipped_self:
+            sh = skipped_self[0]
+            note = f"Skipped Lux server {sh.hostname} ({sh.address}) so Lux does not reboot mid-run."
+            return RedirectResponse(url=f"/runs/{run_id}?ok={quote_plus(note)}", status_code=303)
         return RedirectResponse(url=f"/runs/{run_id}", status_code=303)
     if action == "template" and template_id:
         try:
@@ -738,14 +847,14 @@ async def command_palette_search(request: Request, q: str = ""):
         {"group": "Navigate", "title": "Jobs & Artifact Vault", "sub": "Templates, patch chains, ad-hoc runs", "url": "/jobs"},
         {"group": "Navigate", "title": "Schedules", "sub": "Cron maintenance windows", "url": "/schedules"},
         {"group": "Navigate", "title": "Software Audit", "sub": "Fleet-wide installed software search", "url": "/software"},
-        {"group": "Navigate", "title": "Networks & Agents", "sub": "CIDR discovery & compiled agents", "url": "/networks"},
+        {"group": "Navigate", "title": "Networks & Discovery", "sub": "CIDR discovery & network ranges", "url": "/networks"},
     ]
     if get_current_role(request) == "admin":
         static_nav.extend(
             [
                 {"group": "Settings", "title": "Appearance", "sub": "Brand, theme, logos & colors", "url": "/settings?tab=appearance"},
                 {"group": "Settings", "title": "Instances & Federation", "sub": "Hub & Spoke links", "url": "/settings?tab=instances"},
-                {"group": "Settings", "title": "Credentials Vault", "sub": "SSH keys, passwords & Proxmox tokens", "url": "/settings?tab=credentials"},
+                {"group": "Settings", "title": "Credentials & Agents", "sub": "SSH keys, passwords & compiled agent installers", "url": "/settings?tab=credentials"},
                 {"group": "Settings", "title": "Alerts & Digest", "sub": "Telegram, Email, Discord, Slack, ntfy, Pushover, Teams", "url": "/settings?tab=alerts"},
                 {"group": "Settings", "title": "Custom Fact Probes", "sub": "User-defined PowerShell/Bash probes", "url": "/settings?tab=probes"},
                 {"group": "Settings", "title": "AI Portal & API", "sub": "MCP tokens & human-in-the-loop approvals", "url": "/settings?tab=ai"},
@@ -929,12 +1038,16 @@ async def host_detail(request: Request, host_id: str, sw_q: str = ""):
         proxmox_servers = (await session.execute(select(ProxmoxServer).order_by(ProxmoxServer.name))).scalars().all()
         templates_list = (await session.execute(select(JobTemplate).order_by(JobTemplate.name))).scalars().all()
 
+        self_addrs, self_names = _get_self_identifiers(request, rt.settings.public_url)
+        is_self_host = _is_self_lux_host(host, self_addrs, self_names)
+
         return await render_page(
             request,
             session,
             "host_detail.html",
             {
                 "host": host,
+                "is_self_host": is_self_host,
                 "snapshot": latest_snap,
                 "security_info": latest_sec,
                 "change_history": change_history,

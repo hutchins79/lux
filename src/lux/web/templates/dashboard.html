@@ -62,7 +62,7 @@
     <div class="kpi-value" style="color:{% if kpis.reboot_required > 0 %}var(--danger){% else %}var(--ok){% endif %};">{{ kpis.reboot_required }}</div>
     <div class="kpi-sub">{% if kpis.attention_count > 0 %}{{ kpis.attention_count }} host(s) need attention{% else %}All hosts healthy{% endif %}</div>
   </a>
-  <a href="/networks" class="kpi-card">
+  <a href="{{ '/settings?tab=credentials#compiled-agents' if user_role == 'admin' else '/assets' }}" class="kpi-card">
     <div class="kpi-label">Compiled Agents Online</div>
     <div class="kpi-value">{{ kpis.agents_online }}</div>
     <div class="kpi-sub">{% if discovered_count > 0 %}{{ discovered_count }} unmanaged discovered{% else %}live push/pull stream{% endif %}</div>

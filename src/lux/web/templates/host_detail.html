@@ -16,7 +16,7 @@
     </button>
   </form>
   {% if host.reboot_required %}
-  <form method="post" action="/hosts/{{ host.id }}/reboot" style="display:inline;" data-confirm="Reboot {{ host.hostname }} now? Active sessions will be disconnected.">
+  <form method="post" action="/hosts/{{ host.id }}/reboot" style="display:inline;" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <button type="submit" class="btn btn-danger btn-sm">Reboot Now</button>
   </form>
@@ -25,7 +25,7 @@
     <summary class="btn btn-sm btn-icon" aria-label="More host actions" title="More actions">&#8943;</summary>
     <div class="action-menu-list">
       <button type="button" class="action-menu-item" onclick="this.closest('details').removeAttribute('open'); document.getElementById('host-cmd-modal').showModal();">Run Command...</button>
-      <form method="post" action="/hosts/{{ host.id }}/reboot" data-confirm="Reboot {{ host.hostname }} now? Active sessions will be disconnected.">
+      <form method="post" action="/hosts/{{ host.id }}/reboot" data-confirm="{% if is_self_host %}WARNING: {{ host.hostname }} is running Lux itself! Rebooting it will temporarily disconnect the Lux web UI until it comes back online. Proceed?{% else %}Reboot {{ host.hostname }} now? Active sessions will be disconnected.{% endif %}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
         <button type="submit" class="action-menu-item">Reboot Host</button>
       </form>
@@ -79,6 +79,7 @@
     </div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
       <span class="badge badge-info">{{ server_type_labels.get(host.server_type or 'server', 'Server') }}</span>
+      {% if is_self_host %}<span class="badge badge-warn" title="This host runs Lux itself — excluded from fleet-wide reboots">Lux Server</span>{% endif %}
       {% if host.maintenance_mode %}<span class="badge badge-warn">Maintenance Mode</span>{% endif %}
       {% if host.reboot_required %}<span class="badge badge-danger">Reboot Required</span>{% endif %}
       {% if host.pending_updates_count > 0 %}
@@ -713,6 +714,7 @@
         <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='uptime && free -h && df -h';">System Health</button>
         <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='(docker ps 2>/dev/null || sudo -n docker ps)';">Docker PS</button>
         <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='systemctl --failed';">Failed Units</button>
+        <button type="button" class="btn btn-sm" onclick="document.getElementById('hcm-script').value='apt-get update && apt-get install -y sudo && mkdir -p /etc/sudoers.d && printf \'lux-agent ALL=(ALL) NOPASSWD: ALL\\n\' > /etc/sudoers.d/lux-agent && chmod 440 /etc/sudoers.d/lux-agent';">Install sudo</button>
         {% endif %}
       </div>
     </div>

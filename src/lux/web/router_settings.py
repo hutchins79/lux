@@ -26,6 +26,7 @@ from lux.branding.service import (
     save_branding_settings,
 )
 from lux.db.models import (
+    AgentEnrollment,
     AlertChannel,
     ApiToken,
     AppSetting,
@@ -33,6 +34,7 @@ from lux.db.models import (
     Credential,
     CustomProbe,
     JobTemplate,
+    Network,
     PendingApproval,
     RemoteInstance,
     User,
@@ -55,8 +57,13 @@ from lux.security.auth import (
     hash_password,
 )
 from lux.security.vault import compute_ssh_public_key_fingerprint, generate_ed25519_keypair
+from lux.transport.agent_hub import build_agent_install_linux, build_agent_install_windows
 from lux.transport.federation import pull_remote_instance
-from lux.transport.ssh_client import build_linux_openssh_bootstrap, build_windows_openssh_bootstrap
+from lux.transport.ssh_client import (
+    build_linux_install_sudo_cmd,
+    build_linux_openssh_bootstrap,
+    build_windows_openssh_bootstrap,
+)
 from lux.web.deps import (
     get_runtime,
     record_audit,
@@ -92,6 +99,10 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
 
     async with rt.session_factory() as session:
         credentials = (await session.execute(select(Credential).order_by(Credential.name))).scalars().all()
+        enrollments = (
+            await session.execute(select(AgentEnrollment).order_by(AgentEnrollment.created_at.desc()))
+        ).scalars().all()
+        networks = (await session.execute(select(Network).order_by(Network.name))).scalars().all()
         instances = (await session.execute(select(RemoteInstance).order_by(RemoteInstance.name))).scalars().all()
         alert_channels = (await session.execute(select(AlertChannel).order_by(AlertChannel.name))).scalars().all()
         custom_probes = (await session.execute(select(CustomProbe).order_by(CustomProbe.name))).scalars().all()
@@ -127,10 +138,12 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         onboarding_scripts: dict[str, dict[str, str]] = {}
         for c in credentials:
             if c.kind == "ssh_key" and c.public_key:
+                uname = c.username or "root"
                 onboarding_scripts[c.id] = {
                     "windows": build_windows_openssh_bootstrap(c.public_key),
-                    "linux": build_linux_openssh_bootstrap(c.public_key, username=c.username or "root", use_sudo=True),
-                    "linux_nosudo": build_linux_openssh_bootstrap(c.public_key, username=c.username or "root", use_sudo=False),
+                    "linux": build_linux_openssh_bootstrap(c.public_key, username=uname, use_sudo=True),
+                    "linux_nosudo": build_linux_openssh_bootstrap(c.public_key, username=uname, use_sudo=False),
+                    "linux_sudo_install": build_linux_install_sudo_cmd(uname) if uname != "root" else "",
                 }
 
         alert_rows = [
@@ -154,6 +167,19 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         ]
 
         revealed = rt.one_time_secrets.pop(reveal, owner=auth) if reveal else None
+        agent_install_win = ""
+        agent_install_linux = ""
+        agent_install_linux_nosudo = ""
+        if revealed and revealed.get("kind") == "enrollment":
+            branding = await load_branding(session, rt.settings)
+            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding)
+            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=True)
+            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=False)
+        available_binaries = sorted(
+            [p.name for p in rt.settings.downloads_dir.glob("lux-agent*")]
+            if rt.settings.downloads_dir.exists()
+            else []
+        )
 
         return await render_page(
             request,
@@ -162,6 +188,12 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
             {
                 "active_tab": tab,
                 "credentials": credentials,
+                "enrollments": enrollments,
+                "networks": networks,
+                "available_binaries": available_binaries,
+                "agent_install_win": agent_install_win,
+                "agent_install_linux": agent_install_linux,
+                "agent_install_linux_nosudo": agent_install_linux_nosudo,
                 "onboarding_scripts": onboarding_scripts,
                 "default_windows_cred": def_win.value if def_win else "",
                 "default_linux_cred": def_lnx.value if def_lnx else "",
