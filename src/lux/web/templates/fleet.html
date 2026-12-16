@@ -163,7 +163,7 @@
           {% if user_role in ('admin', 'operator') %}
           <th style="width:32px;"><input type="checkbox" aria-label="Select all hosts" onchange="luxToggleAllHosts(this)" /></th>
           {% endif %}
-          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=hostname&order={{ next_ord if sort_by == 'hostname' else 'asc' }}">Host {% if sort_by == 'hostname' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
+          <th><a class="sort-link" href="/assets?instance={{ filter_instance }}&os_filter={{ filter_os }}&server_type={{ filter_type }}&tag={{ filter_tag | urlencode }}&q={{ filter_q | urlencode }}&attention={{ filter_attention }}&sort=hostname&order={{ next_ord if sort_by == 'hostname' else 'asc' }}">Host Name {% if sort_by == 'hostname' %}{{ '▲' if sort_order == 'asc' else '▼' }}{% endif %}</a></th>
           {% for col in active_columns %}
           <th>
             {% if col.sort_key %}
@@ -186,13 +186,7 @@
             <div style="display:flex;align-items:center;gap:9px;min-width:0;">
               <span class="dot {% if h.status == 'offline' %}dot-danger{% elif h.reboot_required %}dot-warn{% else %}dot-ok{% endif %}" title="{% if h.status == 'offline' %}Offline{% elif h.reboot_required %}Reboot required{% else %}Online{% endif %}" aria-hidden="true"></span>
               <span class="sr-only">{% if h.status == 'offline' %}Offline{% elif h.reboot_required %}Reboot required{% else %}Online{% endif %}</span>
-              <div style="min-width:0;">
-                <a href="/hosts/{{ h.id }}" class="host-link">{{ h.hostname }}</a>
-                <span class="badge badge-muted" style="margin-left:4px;">{{ server_type_labels.get(h.server_type or 'server', 'Server') }}</span>
-                {% if h.id in self_host_ids %}<span class="badge badge-info" style="margin-left:4px;" title="Hosts this Lux server — automatically skipped in fleet-wide reboots">Lux Server</span>{% endif %}
-                {% if h.maintenance_mode %}<span class="badge badge-warn" style="margin-left:4px;">Maint</span>{% endif %}
-                <div class="subtext mono truncate">{{ h.address }}{% if h.asset_tag %} &middot; {{ h.asset_tag }}{% elif h.domain_or_workgroup %} &middot; {{ h.domain_or_workgroup }}{% endif %}</div>
-              </div>
+              <a href="/hosts/{{ h.id }}" class="host-link truncate"{% if h.id in self_host_ids %} title="Lux Server — automatically skipped in fleet-wide reboots"{% endif %}>{{ h.hostname }}</a>
             </div>
             <div class="mobile-row-summary">
               {% if h.status == 'offline' %}

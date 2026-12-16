@@ -9,7 +9,7 @@ import (
 
 // Build-time customizable defaults (overridable via Go -ldflags or CLI flags).
 var (
-	Version            = "0.3.4"
+	Version            = "0.3.5"
 	DefaultServiceName = "lux-agent"
 	DefaultDisplayName = "Lux Asset Agent"
 )
@@ -23,6 +23,7 @@ type AgentConfig struct {
 	CheckinIntervalSec   int    `json:"checkin_interval_sec"`
 	InventoryIntervalSec int    `json:"inventory_interval_sec"`
 	InsecureSkipVerify   bool   `json:"insecure_skip_verify,omitempty"`
+	AllowInsecureHTTP    bool   `json:"allow_insecure_http,omitempty"`
 }
 
 func DefaultConfigPath(serviceName string) string {

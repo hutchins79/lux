@@ -36,12 +36,13 @@ func main() {
 		svcName := fs.String("service-name", config.DefaultServiceName, "Custom service identifier")
 		dispName := fs.String("display-name", config.DefaultDisplayName, "Custom display name")
 		insecure := fs.Bool("insecure", false, "Skip TLS verification (self-signed lab certs)")
+		allowHTTP := fs.Bool("allow-insecure-http", false, "Explicitly permit plain http:// server URLs (LAN/lab only)")
 		cfgPath := fs.String("config", "", "Custom config path")
 		_ = fs.Parse(os.Args[2:])
 		if *server == "" || *token == "" {
 			log.Fatal("--server and --token are required")
 		}
-		cfg, err := client.Enroll(*server, *token, *svcName, *dispName, *insecure)
+		cfg, err := client.Enroll(*server, *token, *svcName, *dispName, *insecure, *allowHTTP)
 		if err != nil {
 			log.Fatalf("enrollment failed: %v", err)
 		}
@@ -66,6 +67,9 @@ func main() {
 		cfg, err := config.Load(target)
 		if err != nil {
 			log.Fatalf("failed to load config %s: %v", target, err)
+		}
+		if strings.HasPrefix(strings.ToLower(cfg.ServerURL), "http://") {
+			log.Printf("WARNING: connecting to Lux server over unencrypted http:// (%s). Use https:// in production.", cfg.ServerURL)
 		}
 		log.Printf("Starting %s v%s (server=%s host_id=%s)", cfg.DisplayName, config.Version, cfg.ServerURL, cfg.HostID)
 		cli := client.New(cfg)

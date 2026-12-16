@@ -2412,6 +2412,225 @@ async def test_v034_phase2_reliability_cancel_and_ux(tmp_path: Path) -> None:
         assert "Patch Due Hosts" in dash_pg.text
 
 
+@pytest.mark.asyncio
+async def test_v035_phase3_inventory_federation_agent_audit_and_hostname_col(tmp_path: Path) -> None:
+    """#94-#98: Snapshot dedup, APT staleness, federation wipe guard, discovery dedup, agent manifest/rotation, audit, clean Host Name."""
+    import hashlib
+    import json
+    from datetime import UTC, datetime, timedelta
+
+    from lux.branding.service import BrandingConfig
+    from lux.collectors.ingest import ingest_host_inventory
+    from lux.db.models import AgentEnrollment, AuditEvent, HostFact, InventorySnapshot, Network
+    from lux.security.auth import generate_prefixed_token
+    from lux.transport.agent_hub import build_agent_install_linux, build_agent_install_windows
+    from lux.transport.discovery import (
+        DiscoveredEndpoint,
+        discover_network,
+        expand_targets_with_meta,
+    )
+
+    async with _make_client(tmp_path / "p3") as (client, app):
+        await _login(client)
+        csrf = _extract_csrf((await client.get("/")).text)
+
+        # --- #94 (B10 & B11): Snapshot deduplication & stale APT cache warning ---
+        async with app.state.runtime.session_factory() as session:
+            h = Host(
+                hostname="DMZ-CH",
+                address="192.0.2.80",
+                os_family="linux",
+                server_type="docker",
+                domain_or_workgroup="debian",
+            )
+            session.add(h)
+            await session.commit()
+            hid = h.id
+
+            base_inv = {
+                "os_family": "linux",
+                "os_version_summary": "Debian 13",
+                "uptime_seconds": 1000,
+                "os_info": {"caption": "Debian 13"},
+                "hardware_info": {"ram_total_mb": 4096, "ram_free_mb": 2000, "disks": [{"mount": "/", "used_pct": 40}]},
+                "security_info": {"firewall": "ufw: active"},
+                "installed_software": [{"name": "curl", "version": "8.0"}],
+                "pending_updates": [],
+                "reboot_required": False,
+                "apt_lists_age_hours": 72,
+            }
+            await ingest_host_inventory(session, h, base_inv)
+            # Second identical check-in with only volatile ram_free_mb / uptime changed -> deduplicated!
+            base_inv2 = dict(base_inv, uptime_seconds=4600, hardware_info={**base_inv["hardware_info"], "ram_free_mb": 1950})
+            await ingest_host_inventory(session, h, base_inv2)
+            snaps = (await session.execute(select(InventorySnapshot).where(InventorySnapshot.host_id == hid))).scalars().all()
+            assert len(snaps) == 1
+            apt_fact = (
+                await session.execute(select(HostFact).where(HostFact.host_id == hid, HostFact.probe_slug == "apt_freshness"))
+            ).scalar_one_or_none()
+            assert apt_fact is not None and "APT cache stale (3d)" in apt_fact.summary_badge
+
+            # Changing pending_updates creates a 2nd snapshot, and fresh apt_lists_age_hours clears stale warning!
+            base_inv3 = dict(base_inv, pending_updates=[{"id": "openssl", "title": "openssl"}], apt_lists_age_hours=1)
+            await ingest_host_inventory(session, h, base_inv3)
+            snaps2 = (await session.execute(select(InventorySnapshot).where(InventorySnapshot.host_id == hid))).scalars().all()
+            assert len(snaps2) == 2
+            apt_fact2 = (
+                await session.execute(select(HostFact).where(HostFact.host_id == hid, HostFact.probe_slug == "apt_freshness"))
+            ).scalar_one_or_none()
+            assert apt_fact2 is None
+
+        # --- #95 (B13): Federation malformed item filtering, dedup & mass-wipe guard ---
+        async with app.state.runtime.session_factory() as session:
+            inst = RemoteInstance(name="Branch-East", slug="branch-east", base_url="https://east.example.com", status="online")
+            session.add(inst)
+            await session.commit()
+
+            seed_hosts = [
+                {"remote_host_id": f"rh-{i}", "hostname": f"east-{i}", "address": f"192.0.2.{10 + i}"}
+                for i in range(6)
+            ]
+            # Include a duplicate remote_host_id and a malformed non-dict item
+            count = await ingest_remote_snapshot(
+                session,
+                inst,
+                {"version": "0.3.5", "hosts": [*seed_hosts, seed_hosts[0], "not-a-dict", None]},
+            )
+            assert count == 6
+            # Empty snapshot must trigger mass-wipe guard and preserve all 6 mirrored hosts!
+            await ingest_remote_snapshot(session, inst, {"version": "0.3.5", "hosts": []})
+            mirrored = (
+                await session.execute(select(Host).where(Host.remote_instance_id == inst.id))
+            ).scalars().all()
+            assert len(mirrored) == 6
+            assert inst.last_error and "Mass-wipe guard" in inst.last_error
+
+        # --- #95 (B14): Discovery truncation metadata & IP-only dedup with colliding PTR short names ---
+        ips_cap, truncated = expand_targets_with_meta(["198.18.0.0/20"], max_hosts=1024)
+        assert len(ips_cap) == 1024 and truncated is True
+        ips_small, trunc_small = expand_targets_with_meta(["192.0.2.0/29"], max_hosts=1024)
+        assert len(ips_small) == 6 and trunc_small is False
+
+        async with app.state.runtime.session_factory() as session:
+            net = Network(name="LabNet", cidrs=["192.0.2.0/24"])
+            session.add(net)
+            await session.commit()
+            fake_eps = [
+                DiscoveredEndpoint(ip="192.0.2.81", port=22, hostname="web", ssh_banner="OpenSSH_9.6", inferred_os="linux"),
+                DiscoveredEndpoint(ip="192.0.2.82", port=22, hostname="web", ssh_banner="OpenSSH_9.6", inferred_os="linux"),
+            ]
+            with patch("lux.transport.discovery.scan_cidrs", new=AsyncMock(return_value=fake_eps)):
+                added_eps = await discover_network(session, net)
+            assert len(added_eps) == 2
+            disc_hosts = (
+                await session.execute(select(Host).where(Host.address.in_(("192.0.2.81", "192.0.2.82"))))
+            ).scalars().all()
+            assert len(disc_hosts) == 2
+            assert {dh.hostname for dh in disc_hosts} == {"web", "web-192-0-2-82"}
+
+        # --- #96 (S5 & B15): Binary manifest version, SHA-256 install one-liners & agent token rotation ---
+        dl_dir = app.state.runtime.settings.downloads_dir
+        dl_dir.mkdir(parents=True, exist_ok=True)
+        win_bin = dl_dir / "lux-agent-windows-amd64.exe"
+        lin_bin = dl_dir / "lux-agent-linux-amd64"
+        win_bin.write_bytes(b"fake-win-agent-bytes")
+        lin_bin.write_bytes(b"fake-lin-agent-bytes")
+        win_sha = hashlib.sha256(b"fake-win-agent-bytes").hexdigest()
+        lin_sha = hashlib.sha256(b"fake-lin-agent-bytes").hexdigest()
+        (dl_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "version": "0.3.5-manifest",
+                    "binaries": {
+                        "lux-agent-windows-amd64.exe": {"sha256": win_sha},
+                        "lux-agent-linux-amd64": {"sha256": lin_sha},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        branding_cfg = BrandingConfig()
+        win_http = build_agent_install_windows("http://lux.lan:8080", "tok123", branding_cfg, downloads_dir=dl_dir)
+        assert win_sha in win_http and "--allow-insecure-http" in win_http
+        lin_https = build_agent_install_linux("https://lux.example.com", "tok123", branding_cfg, downloads_dir=dl_dir)
+        assert lin_sha in lin_https and "--allow-insecure-http" not in lin_https
+
+        # Enroll an agent -> check /version uses manifest version -> rotate token -> old token 401, new token 200
+        async with app.state.runtime.session_factory() as session:
+            raw_enr, enr_pref, enr_h = generate_prefixed_token("lux_enr")
+            session.add(AgentEnrollment(label="P3Enr", token_prefix=enr_pref, token_hash=enr_h))
+            await session.commit()
+        r_enr = await client.post(
+            "/api/v1/agent/enroll",
+            json={"enrollment_token": raw_enr, "hostname": "rot-agent-1", "os_family": "linux", "agent_version": "0.3.4"},
+        )
+        assert r_enr.status_code == 200
+        old_tok = r_enr.json()["agent_token"]
+
+        r_ver = await client.get(
+            "/api/v1/agent/version?os_name=linux&arch=amd64",
+            headers={"Authorization": f"Bearer {old_tok}"},
+        )
+        assert r_ver.status_code == 200
+        assert r_ver.json()["version"] == "0.3.5-manifest"
+        assert r_ver.json()["sha256"] == lin_sha
+
+        r_rot = await client.post("/api/v1/agent/rotate-token", headers={"Authorization": f"Bearer {old_tok}"})
+        assert r_rot.status_code == 200
+        new_tok = r_rot.json()["agent_token"]
+        assert new_tok != old_tok
+        assert (await client.get("/api/v1/agent/version", headers={"Authorization": f"Bearer {old_tok}"})).status_code == 401
+        assert (await client.get("/api/v1/agent/version", headers={"Authorization": f"Bearer {new_tok}"})).status_code == 200
+
+        # --- #97: Expanded audit trail & independent audit retention ---
+        r_scan = await client.post(
+            f"/hosts/{hid}/scan",
+            data={"csrf_token": csrf},
+            headers={"Accept": "application/json"},
+        )
+        assert r_scan.status_code == 200
+        r_exec = await client.post(
+            f"/hosts/{hid}/exec",
+            data={"csrf_token": csrf, "script": "uptime -p", "label": "Uptime Check"},
+            headers={"Accept": "application/json"},
+        )
+        assert r_exec.status_code == 200
+        async with app.state.runtime.session_factory() as session:
+            audits = (await session.execute(select(AuditEvent).where(AuditEvent.target == "DMZ-CH"))).scalars().all()
+            actions = {a.action for a in audits}
+            assert "host_scan" in actions and "host_quick_exec" in actions
+            exec_ev = next(a for a in audits if a.action == "host_quick_exec")
+            assert "uptime -p" in exec_ev.summary
+
+            # Insert a 120-day-old AuditEvent: survives 90-day retention_days because audit_retention_days=365!
+            old_audit = AuditEvent(
+                actor="admin",
+                action="retention_check",
+                target="DMZ-CH",
+                timestamp=datetime.now(UTC) - timedelta(days=120),
+            )
+            session.add(old_audit)
+            await session.commit()
+            old_audit_id = old_audit.id
+        await app.state.runtime.scheduler._prune_retention()
+        async with app.state.runtime.session_factory() as session:
+            assert await session.get(AuditEvent, old_audit_id) is not None
+
+        # --- #98: Asset Inventory Host Name column shows clean hostname only (no server type badge or IP/domain subtext) ---
+        assets_pg = await client.get("/assets")
+        assert assets_pg.status_code == 200
+        assert "Host Name" in assets_pg.text
+        m_cell = re.search(r'<td class="cell-primary"[^>]*>(.*?)</td>', assets_pg.text, re.S)
+        assert m_cell is not None
+        primary_cell = m_cell.group(1)
+        assert "DMZ-CH" in primary_cell
+        assert "Docker Host" not in primary_cell
+        assert "192.0.2.80" not in primary_cell
+        assert "debian" not in primary_cell
+
+
+
 
 
 

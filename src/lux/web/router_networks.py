@@ -15,7 +15,7 @@ from lux.db.models import AgentEnrollment, Credential, Host, Network, ProxmoxSer
 from lux.runners.offboard import build_agent_uninstall_linux, build_agent_uninstall_windows
 from lux.security.auth import generate_prefixed_token
 from lux.transport.agent_hub import build_agent_install_linux, build_agent_install_windows
-from lux.transport.discovery import parse_cidr_list, scan_cidrs
+from lux.transport.discovery import expand_targets_with_meta, parse_cidr_list, scan_cidrs
 from lux.transport.proxmox import ProxmoxClient
 from lux.web.deps import (
     get_runtime,
@@ -64,9 +64,10 @@ async def networks_page(request: Request, reveal: str = ""):
         agent_install_linux = ""
         agent_install_linux_nosudo = ""
         if revealed and revealed.get("kind") == "enrollment":
-            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding)
-            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=True)
-            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=False)
+            dl_dir = rt.settings.downloads_dir
+            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding, downloads_dir=dl_dir)
+            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=True, downloads_dir=dl_dir)
+            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=False, downloads_dir=dl_dir)
 
         available_binaries = sorted(
             [p.name for p in rt.settings.downloads_dir.glob("lux-agent*")]
@@ -176,6 +177,7 @@ async def scan_network_now(request: Request, network_id: str, csrf_token: str = 
         net = await session.get(Network, network_id)
         if not net or not net.cidrs:
             return RedirectResponse(url=f"/networks?err={quote_plus('Network has no CIDR ranges configured.')}", status_code=303)
+        _, truncated = expand_targets_with_meta(net.cidrs, net.excluded_cidrs)
         endpoints = await scan_cidrs(net.cidrs, net.excluded_cidrs, port=net.default_ssh_port or 22)
         existing_rows = (
             await session.execute(select(Host.address, Host.hostname).where(Host.remote_instance_id.is_(None)))
@@ -215,8 +217,11 @@ async def scan_network_now(request: Request, network_id: str, csrf_token: str = 
             target=net.name,
             summary=f"Found {len(endpoints)} open SSH endpoint(s), {added} new",
         )
+    msg = f"Scan complete: {len(endpoints)} SSH hosts responded, {added} added to Inbox."
+    if truncated:
+        msg += " (CIDR range truncated at 1,024-address scan cap.)"
     return RedirectResponse(
-        url=f"/networks?ok={quote_plus(f'Scan complete: {len(endpoints)} SSH hosts responded, {added} added to Inbox.')}",
+        url=f"/networks?ok={quote_plus(msg)}",
         status_code=303,
     )
 
@@ -325,9 +330,10 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
         except Exception:
             return JSONResponse({"error": "Could not decrypt stored enrollment token."}, status_code=500)
         branding = await load_branding(session, rt.settings)
-        win_cmd = build_agent_install_windows(rt.settings.public_url, raw_token, branding)
-        linux_cmd = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=True)
-        linux_cmd_nosudo = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=False)
+        dl_dir = rt.settings.downloads_dir
+        win_cmd = build_agent_install_windows(rt.settings.public_url, raw_token, branding, downloads_dir=dl_dir)
+        linux_cmd = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=True, downloads_dir=dl_dir)
+        linux_cmd_nosudo = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=False, downloads_dir=dl_dir)
         return JSONResponse(
             {
                 "id": row.id,

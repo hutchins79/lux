@@ -2105,7 +2105,14 @@ async def exec_host_command(
             )
         except ValueError as exc:
             return _host_err_response(request, f"/hosts/{host_id}", str(exc))
-        await record_audit(session, actor=auth, action="host_quick_exec", target=host.hostname, summary=job_label)
+        cmd_preview = " ".join(cmd.splitlines())[:180]
+        await record_audit(
+            session,
+            actor=auth,
+            action="host_quick_exec",
+            target=host.hostname,
+            summary=f"{job_label}: {cmd_preview}",
+        )
     return await _host_run_response(request, rt, run_id, host_id, job_label)
 
 
@@ -2134,6 +2141,7 @@ async def restart_host_service(
             if host.os_family == "windows"
             else f'if [ "$(id -u)" -eq 0 ]; then systemctl restart -- \'{svc}\'; else sudo -n systemctl restart -- \'{svc}\'; fi && systemctl is-active -- \'{svc}\''
         )
+        host_name = host.hostname
     label = f"Restart Service: {svc}"
     run_id = await rt.orchestrator.create_and_start_run(
         host_ids=[host_id],
@@ -2142,6 +2150,8 @@ async def restart_host_service(
         config={"script": script},
         triggered_by=auth,
     )
+    async with rt.session_factory() as session:
+        await record_audit(session, actor=auth, action="host_service_restart", target=host_name, summary=f"service={svc} run={run_id[:8]}")
     return await _host_run_response(request, rt, run_id, host_id, label)
 
 
@@ -2180,6 +2190,9 @@ async def trigger_host_scan(request: Request, host_id: str, csrf_token: str = Fo
         )
     except ValueError as exc:
         return _host_err_response(request, "/assets", str(exc))
+    async with rt.session_factory() as session:
+        h = await session.get(Host, host_id)
+        await record_audit(session, actor=auth, action="host_scan", target=h.hostname if h else host_id, summary=f"run={run_id[:8]}")
     return await _host_run_response(request, rt, run_id, host_id, "Inventory Scan")
 
 
@@ -2208,6 +2221,15 @@ async def trigger_host_update(
         )
     except ValueError as exc:
         return _host_err_response(request, "/assets", str(exc))
+    async with rt.session_factory() as session:
+        h = await session.get(Host, host_id)
+        await record_audit(
+            session,
+            actor=auth,
+            action="host_update",
+            target=h.hostname if h else host_id,
+            summary=f"run={run_id[:8]} snapshot={snapshot_before_run == '1'} reboot={reboot_policy}",
+        )
     return await _host_run_response(request, rt, run_id, host_id, "OS Patch Update")
 
 
@@ -2229,6 +2251,9 @@ async def trigger_host_reboot(request: Request, host_id: str, csrf_token: str = 
         )
     except ValueError as exc:
         return _host_err_response(request, f"/hosts/{host_id}", str(exc))
+    async with rt.session_factory() as session:
+        h = await session.get(Host, host_id)
+        await record_audit(session, actor=auth, action="host_reboot", target=h.hostname if h else host_id, summary=f"run={run_id[:8]}")
     return await _host_run_response(request, rt, run_id, host_id, "Host Reboot")
 
 

@@ -224,6 +224,14 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
             job_name="AI Agent Inventory Scan",
             triggered_by=f"mcp:{tok.name}",
         )
+        async with rt.session_factory() as session:
+            await record_audit(
+                session,
+                actor=f"mcp:{tok.name}",
+                action="mcp_scan_started",
+                target=f"{len(host_ids)} host(s)",
+                summary=f"run={run_id[:8]}",
+            )
         return {"status": "started", "run_id": run_id}
 
     @mcp.tool()
@@ -273,6 +281,13 @@ def build_mcp_server(rt: AppRuntime) -> FastMCP:
 
             run_id = await rt.orchestrator.start_from_template(
                 tpl.id, target_selector={"host_ids": host_ids}, triggered_by=f"mcp:{tok.name}"
+            )
+            await record_audit(
+                session,
+                actor=f"mcp:{tok.name}",
+                action="mcp_run_started",
+                target=template_name,
+                summary=f"run={run_id[:8]} hosts={len(host_ids)}",
             )
             return {"status": "started", "run_id": run_id}
 

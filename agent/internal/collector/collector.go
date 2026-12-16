@@ -370,6 +370,7 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 	}
 
 	pending := []map[string]any{}
+	aptAgeHours := -1
 	if _, err := exec.LookPath("apt"); err == nil {
 		if out, err := exec.CommandContext(tctx, "/bin/sh", "-c", "apt list --upgradable 2>/dev/null | tail -n +2").Output(); err == nil {
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -377,6 +378,17 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 					name := strings.SplitN(line, "/", 2)[0]
 					pending = append(pending, map[string]any{"id": name, "title": strings.TrimSpace(line), "severity": "Normal", "reboot_required": false})
 				}
+			}
+		}
+		var newest time.Time
+		for _, p := range []string{"/var/lib/apt/periodic/update-success-stamp", "/var/cache/apt/pkgcache.bin", "/var/lib/apt/lists"} {
+			if st, statErr := os.Stat(p); statErr == nil && st.ModTime().After(newest) {
+				newest = st.ModTime()
+			}
+		}
+		if !newest.IsZero() {
+			if hrs := int(time.Since(newest).Hours()); hrs >= 0 {
+				aptAgeHours = hrs
 			}
 		}
 	} else if _, err := exec.LookPath("dnf"); err == nil {
@@ -420,6 +432,9 @@ func collectLinux(ctx context.Context, hostname string) (map[string]any, error) 
 		},
 		"reboot_required": rebootReq,
 		"pending_updates": pending,
+	}
+	if aptAgeHours >= 0 {
+		payload["apt_lists_age_hours"] = aptAgeHours
 	}
 
 	facts := collectLinuxFacts(tctx)

@@ -15,7 +15,6 @@ _HASHER = PasswordHasher(time_cost=2, memory_cost=65536, parallelism=2)
 _DUMMY_HASH = _HASHER.hash("lux-dummy-timing-guard-password")
 
 VALID_API_SCOPES = frozenset({"fleet:read", "fleet:scan", "fleet:run", "fleet:breakglass"})
-VALID_FED_SCOPES = frozenset({"fed:read", "fed:scan", "fed:run"})
 
 
 def hash_password(password: str) -> str:

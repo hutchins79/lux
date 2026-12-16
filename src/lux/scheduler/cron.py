@@ -449,9 +449,10 @@ class BackgroundScheduler:
 
     async def _prune_retention(self) -> None:
         cutoff = datetime.now(UTC) - timedelta(days=self._settings.retention_days)
+        audit_cutoff = datetime.now(UTC) - timedelta(days=self._settings.audit_retention_days)
         async with self._session_factory() as session:
             await session.execute(delete(InventorySnapshot).where(InventorySnapshot.collected_at < cutoff))
             await session.execute(delete(JobRun).where(JobRun.started_at < cutoff))
-            await session.execute(delete(AuditEvent).where(AuditEvent.timestamp < cutoff))
+            await session.execute(delete(AuditEvent).where(AuditEvent.timestamp < audit_cutoff))
             await session.execute(delete(FleetMetricSample).where(FleetMetricSample.sampled_at < cutoff))
             await session.commit()

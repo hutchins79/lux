@@ -100,3 +100,9 @@ func TestPatchChainPostScriptRunsBeforeComplete(t *testing.T) {
 		t.Fatalf("expected post_script log before complete, got order %v", events)
 	}
 }
+
+func TestEnrollRequiresAllowInsecureHTTPForPlainHTTP(t *testing.T) {
+	if _, err := Enroll("http://127.0.0.1:8080", "tok", "lux-agent", "Lux Agent", false, false); err == nil {
+		t.Fatal("expected Enroll to reject plain http:// when allowInsecureHTTP=false")
+	}
+}

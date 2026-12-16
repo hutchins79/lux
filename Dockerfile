@@ -1,7 +1,7 @@
 # ---- Stage 1: Cross-compile zero-dependency Go lux-agent binaries ----
 FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS agent-builder
 
-ARG AGENT_VERSION=0.3.4
+ARG AGENT_VERSION=0.3.5
 ARG AGENT_SERVICE_NAME=lux-agent
 ARG AGENT_DISPLAY_NAME="Lux Asset Agent"
 
@@ -14,7 +14,18 @@ RUN LDFLAGS="-s -w -X github.com/hutchins79/lux/agent/internal/config.Version=${
     GOOS=windows GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o /out/lux-agent-windows-amd64.exe ./cmd/lux-agent && \
     GOOS=windows GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o /out/lux-agent-windows-arm64.exe ./cmd/lux-agent && \
     GOOS=linux   GOARCH=amd64 go build -ldflags "${LDFLAGS}" -o /out/lux-agent-linux-amd64 ./cmd/lux-agent && \
-    GOOS=linux   GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o /out/lux-agent-linux-arm64 ./cmd/lux-agent
+    GOOS=linux   GOARCH=arm64 go build -ldflags "${LDFLAGS}" -o /out/lux-agent-linux-arm64 ./cmd/lux-agent && \
+    { \
+      printf '{"version":"%s","binaries":{' "${AGENT_VERSION}"; \
+      SEP=""; \
+      for f in /out/lux-agent-*; do \
+        bn=$(basename "$f"); \
+        sha=$(sha256sum "$f" | awk '{print $1}'); \
+        printf '%s"%s":{"sha256":"%s"}' "$SEP" "$bn" "$sha"; \
+        SEP=","; \
+      done; \
+      printf '}}\n'; \
+    } > /out/manifest.json
 
 # ---- Stage 2: Python Control Plane + Bundled Agent Downloads ----
 FROM python:3.12-slim AS runtime

@@ -6,7 +6,7 @@ LINUX_INVENTORY_SH = r"""
 set -eu
 if command -v python3 >/dev/null 2>&1; then
 python3 - <<'PY'
-import json, os, platform, shutil, subprocess
+import json, os, platform, shutil, subprocess, time
 
 os.environ["PATH"] = os.environ.get("PATH", "/usr/bin:/bin") + ":/usr/sbin:/sbin:/usr/local/sbin"
 
@@ -84,12 +84,22 @@ if not reboot_required and shutil.which("needs-restarting"):
     reboot_required = (r.returncode == 1)
 
 pending = []
+apt_lists_age_hours = None
 if shutil.which("apt"):
     out = run("apt list --upgradable 2>/dev/null | tail -n +2")
     for line in out.splitlines():
         if "/" in line:
             name = line.split("/", 1)[0].strip()
             pending.append({"id": name, "title": line.strip(), "severity": "Normal", "reboot_required": False})
+    mtimes = []
+    for p in ("/var/lib/apt/periodic/update-success-stamp", "/var/cache/apt/pkgcache.bin", "/var/lib/apt/lists"):
+        try:
+            if os.path.exists(p):
+                mtimes.append(os.path.getmtime(p))
+        except Exception:
+            pass
+    if mtimes:
+        apt_lists_age_hours = max(0, int((time.time() - max(mtimes)) // 3600))
 elif shutil.which("dnf"):
     out = run("dnf -q check-update 2>/dev/null || true")
     for line in out.splitlines():
@@ -436,6 +446,7 @@ payload = {
     },
     "reboot_required": reboot_required,
     "pending_updates": pending,
+    "apt_lists_age_hours": apt_lists_age_hours,
     "installed_software": software,
     "facts": facts,
 }
@@ -781,13 +792,29 @@ else
 
   FACTS_JSON="${FACTS_JSON}]"
 
-  printf '{"os_family":"linux","hostname":"%s","domain_or_workgroup":"%s","os_version_summary":"%s (%s)","uptime_seconds":%s,"os_info":{"caption":"%s","kernel":"%s","architecture":"%s"},"hardware_info":{"cpu_model":"%s","cpu_cores":%s,"ram_total_mb":%s,"ram_free_mb":%s,"manufacturer":"%s","model":"%s","serial_number":"%s","bios_version":"%s","mac_address":"%s","ip_addresses":%s,"last_logged_in_user":"%s","disks":%s},"security_info":{"disk_encryption":"%s","antivirus":{"product":"Linux","enabled":%s},"firewall":"%s","local_admins":%s,"listening_ports":%s,"services":%s},"reboot_required":%s,"pending_updates":%s,"installed_software":%s,"facts":%s}\n' \
+  APT_AGE_JSON="null"
+  if command -v apt >/dev/null 2>&1; then
+    _now_ts=$(date +%s 2>/dev/null || echo 0)
+    _best_mt=0
+    for _ap in /var/lib/apt/periodic/update-success-stamp /var/cache/apt/pkgcache.bin /var/lib/apt/lists; do
+      if [ -e "$_ap" ]; then
+        _mt=$(stat -c %Y "$_ap" 2>/dev/null || echo 0)
+        case "$_mt" in *[!0-9]*|"") _mt=0;; esac
+        if [ "$_mt" -gt "$_best_mt" ]; then _best_mt="$_mt"; fi
+      fi
+    done
+    if [ "$_now_ts" -gt 0 ] && [ "$_best_mt" -gt 0 ] && [ "$_now_ts" -ge "$_best_mt" ]; then
+      APT_AGE_JSON=$(( (_now_ts - _best_mt) / 3600 ))
+    fi
+  fi
+
+  printf '{"os_family":"linux","hostname":"%s","domain_or_workgroup":"%s","os_version_summary":"%s (%s)","uptime_seconds":%s,"os_info":{"caption":"%s","kernel":"%s","architecture":"%s"},"hardware_info":{"cpu_model":"%s","cpu_cores":%s,"ram_total_mb":%s,"ram_free_mb":%s,"manufacturer":"%s","model":"%s","serial_number":"%s","bios_version":"%s","mac_address":"%s","ip_addresses":%s,"last_logged_in_user":"%s","disks":%s},"security_info":{"disk_encryption":"%s","antivirus":{"product":"Linux","enabled":%s},"firewall":"%s","local_admins":%s,"listening_ports":%s,"services":%s},"reboot_required":%s,"pending_updates":%s,"apt_lists_age_hours":%s,"installed_software":%s,"facts":%s}\n' \
     "$(jesc "$HOST")" "$(jesc "$OS_ID")" "$(jesc "$PRETTY")" "$(jesc "$KERN")" "$UPTIME_SEC" \
     "$(jesc "$PRETTY")" "$(jesc "$KERN")" "$(jesc "$ARCH")" \
     "$(jesc "$CPU_MODEL")" "$CPU_CORES" "$RAM_TOTAL" "$RAM_FREE" \
     "$(jesc "$MANUF")" "$(jesc "$MODEL")" "$(jesc "$SERIAL")" "$(jesc "$BIOS")" \
     "$(jesc "$MAC_ADDR")" "$IP_JSON" "$(jesc "$LAST_USER")" "$DISKS_JSON" \
     "$(jesc "$DISK_ENC")" "$AV_ENABLED" "$(jesc "$FW_STATE")" "$ADMINS_JSON" "$PORTS_JSON" "$SVCS_JSON" \
-    "$REBOOT_REQ" "$PENDING_JSON" "$SOFTWARE_JSON" "$FACTS_JSON"
+    "$REBOOT_REQ" "$PENDING_JSON" "$APT_AGE_JSON" "$SOFTWARE_JSON" "$FACTS_JSON"
 fi
 """

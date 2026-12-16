@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,6 +14,8 @@ from lux import __version__
 from lux.db.models import Host, HostFact, InstalledSoftware, RemoteInstance
 from lux.security.vault import SecretVault
 
+log = logging.getLogger("lux.federation")
+
 
 async def build_local_federation_snapshot(session: AsyncSession, instance_name: str) -> dict[str, Any]:
     """Export all local (non-federated) hosts, facts, and compact software for hub ingestion."""
@@ -22,12 +25,23 @@ async def build_local_federation_snapshot(session: AsyncSession, instance_name: 
         )
     ).scalars().all()
 
+    host_ids = [h.id for h in hosts]
+    facts_by_host: dict[str, list[HostFact]] = {}
+    sw_by_host: dict[str, list[InstalledSoftware]] = {}
+    if host_ids:
+        for f in (await session.execute(select(HostFact).where(HostFact.host_id.in_(host_ids)))).scalars().all():
+            facts_by_host.setdefault(f.host_id, []).append(f)
+        for s in (
+            await session.execute(select(InstalledSoftware).where(InstalledSoftware.host_id.in_(host_ids)))
+        ).scalars().all():
+            bucket = sw_by_host.setdefault(s.host_id, [])
+            if len(bucket) < 500:
+                bucket.append(s)
+
     exported_hosts: list[dict[str, Any]] = []
     for h in hosts:
-        facts = (await session.execute(select(HostFact).where(HostFact.host_id == h.id))).scalars().all()
-        sw = (
-            await session.execute(select(InstalledSoftware).where(InstalledSoftware.host_id == h.id).limit(500))
-        ).scalars().all()
+        facts = facts_by_host.get(h.id, [])
+        sw = sw_by_host.get(h.id, [])
         exported_hosts.append(
             {
                 "remote_host_id": h.id,
@@ -86,8 +100,18 @@ async def ingest_remote_snapshot(
     session: AsyncSession,
     instance: RemoteInstance,
     snapshot: dict[str, Any],
+    *,
+    allow_mass_delete: bool = False,
 ) -> int:
     """Mirror/update hosts received from a federated remote Lux instance (Direct Pull or Spoke Relay)."""
+    if not isinstance(snapshot, dict):
+        raise ValueError("Federation snapshot payload must be a JSON object.")
+    raw_incoming = snapshot.get("hosts")
+    if raw_incoming is None:
+        raw_incoming = []
+    if not isinstance(raw_incoming, list):
+        raise ValueError("Federation snapshot 'hosts' must be a list.")
+
     now = datetime.now(UTC)
     existing_hosts = {
         h.remote_host_id: h
@@ -97,35 +121,57 @@ async def ingest_remote_snapshot(
         if h.remote_host_id
     }
 
-    seen_remote_ids: set[str] = set()
-    incoming = snapshot.get("hosts") or []
-    incoming_ids = {str(item.get("remote_host_id") or "") for item in incoming if item.get("remote_host_id")}
-
-    # Remove hosts deleted on the remote site BEFORE inserting new ones so recreated hostnames never collide.
-    removed_any = False
-    for rid, old_host in list(existing_hosts.items()):
-        if rid not in incoming_ids:
-            await session.delete(old_host)
-            existing_hosts.pop(rid, None)
-            removed_any = True
-    if removed_any:
-        await session.flush()
-
-    for item in incoming:
-        rid = str(item.get("remote_host_id") or "")
+    # B13: Ignore malformed non-dict items and deduplicate repeated remote_host_ids cleanly.
+    deduped_incoming: dict[str, dict[str, Any]] = {}
+    for raw_item in raw_incoming:
+        if not isinstance(raw_item, dict):
+            continue
+        rid = str(raw_item.get("remote_host_id") or "").strip()[:128]
         if not rid:
             continue
+        deduped_incoming[rid] = raw_item
+
+    incoming_ids = set(deduped_incoming.keys())
+    to_remove = [rid for rid in existing_hosts if rid not in incoming_ids]
+
+    # B13 Mass-wipe safety guard: refuse to delete >75% of >=5 existing mirrored hosts in a single sync.
+    mass_delete_blocked = (
+        not allow_mass_delete
+        and len(existing_hosts) >= 5
+        and len(to_remove) / len(existing_hosts) > 0.75
+    )
+    if mass_delete_blocked:
+        msg = (
+            f"Mass-wipe guard triggered: snapshot from '{instance.name}' would remove "
+            f"{len(to_remove)}/{len(existing_hosts)} mirrored hosts; skipping deletions."
+        )
+        log.warning(msg)
+        instance.last_error = msg
+    else:
+        # Remove hosts deleted on the remote site BEFORE inserting new ones so recreated hostnames never collide.
+        removed_any = False
+        for rid in to_remove:
+            old_host = existing_hosts.pop(rid, None)
+            if old_host is not None:
+                await session.delete(old_host)
+                removed_any = True
+        if removed_any:
+            await session.flush()
+
+    seen_remote_ids: set[str] = set()
+    for rid, item in deduped_incoming.items():
         seen_remote_ids.add(rid)
         host = existing_hosts.get(rid)
         if host is None:
             host = Host(
                 remote_instance_id=instance.id,
                 remote_host_id=rid,
-                hostname=str(item.get("hostname") or rid),
-                address=str(item.get("address") or ""),
+                hostname=str(item.get("hostname") or rid)[:255],
+                address=str(item.get("address") or "")[:255],
             )
             session.add(host)
             await session.flush()
+            existing_hosts[rid] = host
 
         host.hostname = str(item.get("hostname") or host.hostname)[:255]
         host.address = str(item.get("address") or host.address)[:255]
@@ -197,7 +243,8 @@ async def ingest_remote_snapshot(
     instance.status = "online"
     instance.remote_version = str(snapshot.get("version") or "")
     instance.last_sync_at = now
-    instance.last_error = None
+    if not mass_delete_blocked:
+        instance.last_error = None
     await session.commit()
     return len(seen_remote_ids)
 

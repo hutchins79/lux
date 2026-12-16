@@ -278,6 +278,26 @@ async def agent_download_artifact(
     return FileResponse(path=full_path, filename=art.filename, headers={"X-Lux-SHA256": art.sha256})
 
 
+@router.post("/rotate-token")
+async def agent_rotate_token(
+    request: Request,
+    host: Host = Depends(_authenticate_agent),
+    session: AsyncSession = Depends(_get_session),
+) -> dict[str, str]:
+    """Rotate an enrolled compiled agent's static Bearer token (S5)."""
+    _ = request
+    new_token, _, new_hash = generate_prefixed_token("lux_agt")
+    host.agent_token_hash = new_hash
+    await session.commit()
+    await record_audit(
+        session,
+        actor=f"agent:{host.hostname}",
+        action="agent_token_rotated",
+        target=host.hostname,
+    )
+    return {"agent_token": new_token}
+
+
 @router.get("/version")
 async def agent_latest_version(
     request: Request,
@@ -285,7 +305,9 @@ async def agent_latest_version(
     arch: str = "amd64",
     host: Host = Depends(_authenticate_agent),
 ) -> dict[str, Any]:
-    """Return latest server-bundled lux-agent version, download path, and SHA-256 for self-update."""
+    """Return latest server-bundled lux-agent version, download path, and SHA-256 from build manifest (B15)."""
+    from lux.transport.agent_hub import load_agent_manifest
+
     _ = host
     rt = get_runtime(request)
     os_clean = "windows" if os_name.lower() == "windows" else "linux"
@@ -293,17 +315,21 @@ async def agent_latest_version(
     ext = ".exe" if os_clean == "windows" else ""
     filename = f"lux-agent-{os_clean}-{arch_clean}{ext}"
     binary = (rt.settings.downloads_dir / filename).resolve()
+    manifest = load_agent_manifest(rt.settings.downloads_dir)
+    manifest_ver = str(manifest.get("version") or "").strip() or __version__
     sha256 = ""
     available = False
     if binary.is_file() and binary.is_relative_to(rt.settings.downloads_dir.resolve()):
         available = True
-        h = hashlib.sha256()
-        with binary.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-                h.update(chunk)
-        sha256 = h.hexdigest()
+        sha256 = str((manifest.get("binaries") or {}).get(filename, {}).get("sha256") or "")
+        if not sha256:
+            h = hashlib.sha256()
+            with binary.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+            sha256 = h.hexdigest()
     return {
-        "version": __version__,
+        "version": manifest_ver,
         "filename": filename,
         "download_path": f"/downloads/{filename}",
         "sha256": sha256,

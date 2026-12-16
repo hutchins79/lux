@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -25,6 +26,29 @@ def parse_collector_json(raw_output: str) -> dict[str, Any]:
         if start != -1 and end != -1 and end > start:
             return json.loads(text[start : end + 1])
         raise
+
+
+def _snapshot_content_hash(
+    *,
+    os_info: dict[str, Any],
+    hardware_info: dict[str, Any],
+    security_info: dict[str, Any],
+    software_digest: list[dict[str, str]],
+    pending_updates: list[Any],
+    reboot_required: bool,
+) -> str:
+    """Compute a deterministic content hash ignoring volatile per-second telemetry like ram_free_mb (B10)."""
+    stable_hw = {k: v for k, v in (hardware_info or {}).items() if k != "ram_free_mb"}
+    canonical = {
+        "os_info": os_info or {},
+        "hardware_info": stable_hw,
+        "security_info": security_info or {},
+        "software_digest": software_digest or [],
+        "pending_updates": pending_updates or [],
+        "reboot_required": bool(reboot_required),
+    }
+    raw = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 async def ingest_host_inventory(
@@ -107,20 +131,55 @@ async def ingest_host_inventory(
                     {"name": str(item.get("name", ""))[:256], "version": str(item.get("version", ""))[:128]}
                 )
 
-    snapshot = InventorySnapshot(
-        host_id=host.id,
-        collected_at=now,
-        os_info=payload.get("os_info") or {},
+    os_info_dict = payload.get("os_info") if isinstance(payload.get("os_info"), dict) else {}
+    incoming_hash = _snapshot_content_hash(
+        os_info=os_info_dict,
         hardware_info=hw,
         security_info=sec_info,
         software_digest=sw_digest,
         pending_updates=pending_updates,
         reboot_required=host.reboot_required,
     )
-    session.add(snapshot)
+    latest_snap = (
+        await session.execute(
+            select(InventorySnapshot)
+            .where(InventorySnapshot.host_id == host.id)
+            .order_by(InventorySnapshot.collected_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    unchanged = False
+    if latest_snap is not None:
+        latest_hash = _snapshot_content_hash(
+            os_info=latest_snap.os_info or {},
+            hardware_info=latest_snap.hardware_info or {},
+            security_info=latest_snap.security_info or {},
+            software_digest=latest_snap.software_digest or [],
+            pending_updates=latest_snap.pending_updates or [],
+            reboot_required=bool(latest_snap.reboot_required),
+        )
+        if latest_hash == incoming_hash:
+            unchanged = True
 
-    # Refresh installed software table when supplied
-    if isinstance(software_list, list):
+    if unchanged and latest_snap is not None:
+        latest_snap.collected_at = now
+        latest_snap.hardware_info = hw
+        snapshot = latest_snap
+    else:
+        snapshot = InventorySnapshot(
+            host_id=host.id,
+            collected_at=now,
+            os_info=os_info_dict,
+            hardware_info=hw,
+            security_info=sec_info,
+            software_digest=sw_digest,
+            pending_updates=pending_updates,
+            reboot_required=host.reboot_required,
+        )
+        session.add(snapshot)
+
+    # Refresh installed software table only when supplied AND snapshot content changed (or no rows exist)
+    if isinstance(software_list, list) and not unchanged:
         await session.execute(delete(InstalledSoftware).where(InstalledSoftware.host_id == host.id))
         for item in software_list[:2500]:
             if not isinstance(item, dict) or not item.get("name"):
@@ -137,11 +196,11 @@ async def ingest_host_inventory(
 
     # Upsert custom fact probes (e.g. QBD, Docker) with deduplication
     facts_list = payload.get("facts")
+    existing_facts = {
+        f.probe_slug: f
+        for f in (await session.execute(select(HostFact).where(HostFact.host_id == host.id))).scalars().all()
+    }
     if isinstance(facts_list, list):
-        existing_facts = {
-            f.probe_slug: f
-            for f in (await session.execute(select(HostFact).where(HostFact.host_id == host.id))).scalars().all()
-        }
         for fact in facts_list:
             if not isinstance(fact, dict) or not fact.get("probe_slug"):
                 continue
@@ -163,6 +222,34 @@ async def ingest_host_inventory(
                 )
                 session.add(new_fact)
                 existing_facts[slug] = new_fact
+
+    # B11: Surface stale APT metadata warning (>48h) so Debian/Proxmox hosts without apt-daily don't read falsely green
+    apt_age = payload.get("apt_lists_age_hours")
+    if isinstance(apt_age, (int, float)) and apt_age >= 0:
+        age_h = int(apt_age)
+        stale_fact = existing_facts.get("apt_freshness")
+        if age_h >= 48:
+            days = age_h // 24
+            badge = f"APT cache stale ({days}d)"
+            data = {"age_hours": age_h, "hint": "Run 'apt-get update' or enable apt-daily to refresh package metadata."}
+            if stale_fact:
+                stale_fact.summary_badge = badge
+                stale_fact.status = "warning"
+                stale_fact.data = data
+                stale_fact.updated_at = now
+            else:
+                session.add(
+                    HostFact(
+                        host_id=host.id,
+                        probe_slug="apt_freshness",
+                        summary_badge=badge,
+                        status="warning",
+                        data=data,
+                        updated_at=now,
+                    )
+                )
+        elif stale_fact is not None:
+            await session.delete(stale_fact)
 
     await session.commit()
     return snapshot

@@ -202,9 +202,10 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         agent_install_linux = ""
         agent_install_linux_nosudo = ""
         if revealed and revealed.get("kind") == "enrollment":
-            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding_cfg)
-            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=True)
-            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=False)
+            dl_dir = rt.settings.downloads_dir
+            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding_cfg, downloads_dir=dl_dir)
+            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=True, downloads_dir=dl_dir)
+            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=False, downloads_dir=dl_dir)
         agent_uninstall_win = build_agent_uninstall_windows(branding_cfg.agent_service_name)
         agent_uninstall_linux = build_agent_uninstall_linux(branding_cfg.agent_service_name, use_sudo=True)
         agent_uninstall_linux_nosudo = build_agent_uninstall_linux(branding_cfg.agent_service_name, use_sudo=False)

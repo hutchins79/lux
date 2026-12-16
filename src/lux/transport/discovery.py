@@ -29,13 +29,13 @@ def parse_cidr_list(raw_text: str) -> list[str]:
     return results
 
 
-def expand_targets(
+def expand_targets_with_meta(
     cidrs: list[str],
     excluded_cidrs: list[str] | None = None,
     *,
     max_hosts: int = 1024,
-) -> list[str]:
-    """Expand editable CIDR blocks into individual IP strings while respecting exclusions."""
+) -> tuple[list[str], bool]:
+    """Expand editable CIDR blocks into IP strings and report whether max_hosts cap truncated the range (B14)."""
     exclusions = [ipaddress.ip_network(c, strict=False) for c in (excluded_cidrs or []) if c.strip()]
     seen: set[str] = set()
     ips: list[str] = []
@@ -50,10 +50,21 @@ def expand_targets(
                 continue
             ip_s = str(addr)
             if ip_s not in seen:
+                if len(ips) >= max_hosts:
+                    return ips, True
                 seen.add(ip_s)
                 ips.append(ip_s)
-                if len(ips) >= max_hosts:
-                    return ips
+    return ips, False
+
+
+def expand_targets(
+    cidrs: list[str],
+    excluded_cidrs: list[str] | None = None,
+    *,
+    max_hosts: int = 1024,
+) -> list[str]:
+    """Expand editable CIDR blocks into individual IP strings while respecting exclusions."""
+    ips, _ = expand_targets_with_meta(cidrs, excluded_cidrs, max_hosts=max_hosts)
     return ips
 
 
@@ -146,11 +157,17 @@ async def discover_network(session, network) -> list[DiscoveredEndpoint]:
     newly_added: list[DiscoveredEndpoint] = []
     now = datetime.now(UTC)
     for ep in found:
-        if ep.ip in known_ips or ep.hostname.lower() in known_names:
+        # B14: Deduplicate strictly on IP; disambiguate colliding PTR short names across subnets.
+        if ep.ip in known_ips:
+            continue
+        cand_name = ep.hostname
+        if cand_name.lower() in known_names:
+            cand_name = f"{ep.hostname}-{ep.ip.replace('.', '-')}"
+        if cand_name.lower() in known_names:
             continue
         session.add(
             Host(
-                hostname=ep.hostname,
+                hostname=cand_name,
                 address=ep.ip,
                 ssh_port=ep.port,
                 os_family=ep.inferred_os,
@@ -161,7 +178,7 @@ async def discover_network(session, network) -> list[DiscoveredEndpoint]:
             )
         )
         known_ips.add(ep.ip)
-        known_names.add(ep.hostname.lower())
+        known_names.add(cand_name.lower())
         newly_added.append(ep)
 
     network.last_scanned_at = now

@@ -107,7 +107,15 @@ type EnrollResponse struct {
 	AgentToken string `json:"agent_token"`
 }
 
-func Enroll(serverURL, enrollmentToken, serviceName, displayName string, insecure bool) (*config.AgentConfig, error) {
+func Enroll(serverURL, enrollmentToken, serviceName, displayName string, insecure, allowInsecureHTTP bool) (*config.AgentConfig, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") && !allowInsecureHTTP {
+		return nil, fmt.Errorf("refusing plain http:// server URL without --allow-insecure-http (use https:// in production)")
+	}
+	if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+		return nil, fmt.Errorf("server URL must start with https:// or http://")
+	}
 	hostname, _ := os.Hostname()
 	osFam := "linux"
 	if runtime.GOOS == "windows" {
@@ -121,8 +129,8 @@ func Enroll(serverURL, enrollmentToken, serviceName, displayName string, insecur
 	})
 	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure}}
 	hc := &http.Client{Transport: tr, Timeout: 30 * time.Second}
-	url := strings.TrimRight(serverURL, "/") + "/api/v1/agent/enroll"
-	resp, err := hc.Post(url, "application/json", bytes.NewReader(body))
+	enrollURL := trimmed + "/api/v1/agent/enroll"
+	resp, err := hc.Post(enrollURL, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +147,7 @@ func Enroll(serverURL, enrollmentToken, serviceName, displayName string, insecur
 		return nil, err
 	}
 	return &config.AgentConfig{
-		ServerURL:            strings.TrimRight(serverURL, "/"),
+		ServerURL:            trimmed,
 		HostID:               er.HostID,
 		AgentToken:           er.AgentToken,
 		ServiceName:          serviceName,
@@ -147,6 +155,7 @@ func Enroll(serverURL, enrollmentToken, serviceName, displayName string, insecur
 		CheckinIntervalSec:   60,
 		InventoryIntervalSec: 3600,
 		InsecureSkipVerify:   insecure,
+		AllowInsecureHTTP:    allowInsecureHTTP,
 	}, nil
 }
 

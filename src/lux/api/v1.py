@@ -288,4 +288,11 @@ async def api_trigger_job(
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    await record_audit(
+        session,
+        actor=f"api:{token.name}",
+        action="api_run_started",
+        target=body.template_name or body.job_type,
+        summary=f"run={run_id[:8]} hosts={len(body.host_ids)}",
+    )
     return {"status": "started", "run_id": run_id}

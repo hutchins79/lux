@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     # Background Tasks & Retention
     scheduler_enabled: bool = Field(default=True)
     retention_days: int = Field(default=90, ge=1, le=3650)
+    audit_retention_days: int = Field(default=365, ge=7, le=3650)
 
     # Customizable Appearance Boot Defaults (overridable live in Settings -> Appearance)
     brand_name: str = Field(default="Lux")

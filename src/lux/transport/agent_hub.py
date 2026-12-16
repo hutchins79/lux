@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shlex
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from lux.branding.service import BrandingConfig
@@ -173,6 +175,34 @@ class AgentGateway:
                     self._offline_queues.pop(job.host_id, None)
 
 
+def load_agent_manifest(downloads_dir: Path | None) -> dict[str, Any]:
+    """Load bundled agent binary version & SHA-256 map from downloads/manifest.json, falling back to live hashing (B15)."""
+    result: dict[str, Any] = {"version": "", "binaries": {}}
+    if downloads_dir is None or not downloads_dir.exists():
+        return result
+    manifest_file = downloads_dir / "manifest.json"
+    if manifest_file.is_file():
+        try:
+            raw = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                result["version"] = str(raw.get("version") or "").strip()
+                bins = raw.get("binaries")
+                if isinstance(bins, dict):
+                    for name, meta in bins.items():
+                        if isinstance(meta, dict) and meta.get("sha256"):
+                            result["binaries"][str(name)] = {"sha256": str(meta["sha256"]).lower()}
+        except Exception:
+            pass
+    for p in downloads_dir.glob("lux-agent-*"):
+        if p.is_file() and p.name not in result["binaries"]:
+            h = hashlib.sha256()
+            with p.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+            result["binaries"][p.name] = {"sha256": h.hexdigest()}
+    return result
+
+
 def _ps_lit(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
@@ -181,18 +211,30 @@ def build_agent_install_windows(
     public_url: str,
     enrollment_token: str,
     branding: BrandingConfig,
+    *,
+    downloads_dir: Path | None = None,
 ) -> str:
-    """Generate a 1-liner PowerShell installer downloading the compiled Go agent from this Lux server."""
+    """Generate a 1-liner PowerShell installer with optional SHA-256 pinning and HTTP opt-in (S5)."""
     base = public_url.rstrip("/")
     svc = branding.agent_service_name
     disp = branding.agent_display_name
     dl_url = f"{base}/downloads/lux-agent-windows-amd64.exe"
+    manifest = load_agent_manifest(downloads_dir)
+    win_sha = (manifest.get("binaries") or {}).get("lux-agent-windows-amd64.exe", {}).get("sha256", "")
+    verify_ps = ""
+    if win_sha:
+        verify_ps = (
+            f"if ((Get-FileHash -Algorithm SHA256 $bin).Hash.ToLower() -ne {_ps_lit(win_sha)}) "
+            "{ Remove-Item -Force $bin; throw 'Lux agent binary SHA-256 verification failed!' }; "
+        )
+    http_flag = " --allow-insecure-http" if base.lower().startswith("http://") else ""
     return (
         "$ErrorActionPreference='Stop'; "
         f"$dir=Join-Path 'C:\\Program Files' {_ps_lit(svc)}; New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
         f"$bin=Join-Path $dir {_ps_lit(svc + '.exe')}; "
         f"Invoke-WebRequest -Uri {_ps_lit(dl_url)} -OutFile $bin; "
-        f"& $bin enroll --server {_ps_lit(base)} --token {_ps_lit(enrollment_token)} --service-name {_ps_lit(svc)} --display-name {_ps_lit(disp)}; "
+        f"{verify_ps}"
+        f"& $bin enroll --server {_ps_lit(base)} --token {_ps_lit(enrollment_token)} --service-name {_ps_lit(svc)} --display-name {_ps_lit(disp)}{http_flag}; "
         f"& $bin install --service-name {_ps_lit(svc)} --display-name {_ps_lit(disp)}; "
         f"Write-Host {_ps_lit(disp + ' enrolled and running.')} -ForegroundColor Green"
     )
@@ -204,19 +246,34 @@ def build_agent_install_linux(
     branding: BrandingConfig,
     *,
     use_sudo: bool = True,
+    downloads_dir: Path | None = None,
 ) -> str:
-    """Generate a 1-liner Bash installer downloading the compiled Go agent from this Lux server."""
-    base = shlex.quote(public_url.rstrip("/"))
-    base_prefix = shlex.quote(public_url.rstrip("/") + "/downloads/lux-agent-linux-")
+    """Generate a 1-liner Bash installer with optional SHA-256 pinning and HTTP opt-in (S5)."""
+    base_raw = public_url.rstrip("/")
+    base = shlex.quote(base_raw)
+    base_prefix = shlex.quote(base_raw + "/downloads/lux-agent-linux-")
     tok = shlex.quote(enrollment_token)
     svc = shlex.quote(branding.agent_service_name)
     disp = shlex.quote(branding.agent_display_name)
     su = "sudo " if use_sudo else ""
+    manifest = load_agent_manifest(downloads_dir)
+    bins = manifest.get("binaries") or {}
+    sha_amd64 = bins.get("lux-agent-linux-amd64", {}).get("sha256", "")
+    sha_arm64 = bins.get("lux-agent-linux-arm64", {}).get("sha256", "")
+    verify_sh = ""
+    if sha_amd64 or sha_arm64:
+        verify_sh = (
+            f"case $GOARCH in amd64) EXP_SHA={shlex.quote(sha_amd64)};; arm64) EXP_SHA={shlex.quote(sha_arm64)};; esac; "
+            f'if [ -n "$EXP_SHA" ]; then GOT_SHA=$(sha256sum /usr/local/bin/{svc} | awk \'{{print $1}}\'); '
+            f'[ "$GOT_SHA" = "$EXP_SHA" ] || {{ {su}rm -f /usr/local/bin/{svc}; echo "SHA-256 mismatch!" >&2; exit 1; }}; fi && '
+        )
+    http_flag = " --allow-insecure-http" if base_raw.lower().startswith("http://") else ""
     return (
         "ARCH=$(uname -m); "
         "case $ARCH in x86_64) GOARCH=amd64;; aarch64|arm64) GOARCH=arm64;; *) echo 'Unsupported arch'; exit 1;; esac; "
         f"{su}curl -fsSL {base_prefix}\"$GOARCH\" -o /usr/local/bin/{svc} && "
+        f"{verify_sh}"
         f"{su}chmod +x /usr/local/bin/{svc} && "
-        f"{su}/usr/local/bin/{svc} enroll --server {base} --token {tok} --service-name {svc} --display-name {disp} && "
+        f"{su}/usr/local/bin/{svc} enroll --server {base} --token {tok} --service-name {svc} --display-name {disp}{http_flag} && "
         f"{su}/usr/local/bin/{svc} install --service-name {svc} --display-name {disp}"
     )
