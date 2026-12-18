@@ -198,7 +198,7 @@
       </div>
 
       {% set docker_fact = (host.facts | selectattr('probe_slug', 'equalto', 'docker') | list | first) %}
-      {% if docker_fact %}
+      {% if docker_fact and (host.server_type == 'docker' or (docker_fact.status == 'ok' and (docker_fact.data or {}).get('total_containers', 0) > 0)) %}
       {% set ddata = docker_fact.data or {} %}
       <div class="card">
         <div class="card-header">

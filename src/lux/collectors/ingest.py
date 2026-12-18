@@ -205,19 +205,32 @@ async def ingest_host_inventory(
             if not isinstance(fact, dict) or not fact.get("probe_slug"):
                 continue
             slug = str(fact["probe_slug"])[:64]
+            f_status = str(fact.get("status", "ok"))[:32]
+            f_data = fact.get("data") if isinstance(fact.get("data"), dict) else {}
+            # Do not report Docker socket/daemon errors or 0-container noise on hosts not designated as Docker Hosts.
+            if slug == "docker" and (host.server_type or "server") != "docker":
+                has_err = f_status != "ok" or bool(f_data.get("error"))
+                raw_cnt = f_data.get("total_containers")
+                containers_len = len(f_data.get("containers") or []) if isinstance(f_data.get("containers"), list) else 0
+                total_c = (int(raw_cnt) if isinstance(raw_cnt, (int, float)) else 0) or containers_len
+                if has_err or total_c == 0:
+                    old_df = existing_facts.pop("docker", None)
+                    if old_df is not None:
+                        await session.delete(old_df)
+                    continue
             row = existing_facts.get(slug)
             if row:
                 row.summary_badge = str(fact.get("summary_badge", ""))[:128]
-                row.status = str(fact.get("status", "ok"))[:32]
-                row.data = fact.get("data") if isinstance(fact.get("data"), dict) else {}
+                row.status = f_status
+                row.data = f_data
                 row.updated_at = now
             else:
                 new_fact = HostFact(
                     host_id=host.id,
                     probe_slug=slug,
                     summary_badge=str(fact.get("summary_badge", ""))[:128],
-                    status=str(fact.get("status", "ok"))[:32],
-                    data=fact.get("data") if isinstance(fact.get("data"), dict) else {},
+                    status=f_status,
+                    data=f_data,
                     updated_at=now,
                 )
                 session.add(new_fact)

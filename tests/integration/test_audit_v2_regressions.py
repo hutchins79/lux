@@ -2630,6 +2630,95 @@ async def test_v035_phase3_inventory_federation_agent_audit_and_hostname_col(tmp
         assert "debian" not in primary_cell
 
 
+@pytest.mark.asyncio
+async def test_v036_docker_noise_suppression_ucs_bootstrap_and_public_url_fallback(tmp_path: Path) -> None:
+    """v0.3.6: Suppress Docker errors on non-Docker servers, numeric UID:GID bootstrap, localhost public_url fallback."""
+    from lux.collectors.ingest import ingest_host_inventory
+    from lux.db.models import AgentEnrollment, HostFact
+    from lux.transport.ssh_client import build_linux_openssh_bootstrap
+
+    # Numeric UID:GID ownership in Linux SSH bootstrap works for AD/LDAP/UCS users whose group isn't $U
+    cmd = build_linux_openssh_bootstrap("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAtest", "domadmin")
+    assert 'UG="$(id -u "$U"):$(id -g "$U")"' in cmd
+    assert 'chown -R "$U:$U"' not in cmd
+
+    # public_url=http://localhost:8080 falls back to browser request base_url (http://testserver)
+    async with _make_client(tmp_path / "v036", public_url="http://localhost:8080") as (client, app):
+        await _login(client)
+        csrf = _extract_csrf((await client.get("/")).text)
+
+        # Reveal commands on enrollment token must use http://testserver, NOT http://localhost:8080
+        await client.post(
+            "/agents/enrollments/create",
+            data={"csrf_token": csrf, "label": "FallbackTest", "expires_hours": "24", "max_uses": "5"},
+        )
+        async with app.state.runtime.session_factory() as session:
+            enr = (await session.execute(select(AgentEnrollment).where(AgentEnrollment.label == "FallbackTest"))).scalar_one()
+            enr_id = enr.id
+        r_rev = await client.get(f"/agents/enrollments/{enr_id}/commands")
+        assert r_rev.status_code == 200
+        j = r_rev.json()
+        assert "http://testserver/downloads/" in j["win_cmd"]
+        assert "localhost:8080" not in j["win_cmd"]
+
+        # General Server with Docker socket permission denied -> error fact NOT stored & Docker card NOT rendered
+        docker_err_inv = {
+            "os_family": "linux",
+            "os_version_summary": "Debian 12 (UCS)",
+            "facts": [
+                {
+                    "probe_slug": "docker",
+                    "summary_badge": "Docker (no socket access)",
+                    "status": "warning",
+                    "data": {"error": "permission denied", "total_containers": 0, "running_containers": 0},
+                }
+            ],
+        }
+        async with app.state.runtime.session_factory() as session:
+            gen_srv = Host(hostname="ucs-dc02", address="192.0.2.91", os_family="linux", server_type="server")
+            doc_srv = Host(hostname="docker-01", address="192.0.2.92", os_family="linux", server_type="docker")
+            session.add_all([gen_srv, doc_srv])
+            await session.commit()
+            gen_id, doc_id = gen_srv.id, doc_srv.id
+
+            await ingest_host_inventory(session, gen_srv, docker_err_inv)
+            await ingest_host_inventory(session, doc_srv, docker_err_inv)
+
+            gen_fact = (
+                await session.execute(select(HostFact).where(HostFact.host_id == gen_id, HostFact.probe_slug == "docker"))
+            ).scalar_one_or_none()
+            doc_fact = (
+                await session.execute(select(HostFact).where(HostFact.host_id == doc_id, HostFact.probe_slug == "docker"))
+            ).scalar_one_or_none()
+            assert gen_fact is None
+            assert doc_fact is not None and "no socket access" in doc_fact.summary_badge
+
+        pg_gen = await client.get(f"/hosts/{gen_id}")
+        assert pg_gen.status_code == 200 and "Docker &amp; Stacks" not in pg_gen.text
+        pg_doc = await client.get(f"/hosts/{doc_id}")
+        assert pg_doc.status_code == 200 and "Docker &amp; Stacks" in pg_doc.text and "no socket access" in pg_doc.text
+
+        # Switching docker-01 from Docker Host -> General Server immediately clears stale Docker warning fact
+        r_ed = await client.post(
+            f"/hosts/{doc_id}/edit",
+            data={
+                "csrf_token": csrf,
+                "hostname": "docker-01",
+                "address": "192.0.2.92",
+                "os_family": "linux",
+                "server_type": "server",
+                "transport_mode": "ssh",
+            },
+        )
+        assert r_ed.status_code == 303
+        async with app.state.runtime.session_factory() as session:
+            cleared = (
+                await session.execute(select(HostFact).where(HostFact.host_id == doc_id, HostFact.probe_slug == "docker"))
+            ).scalar_one_or_none()
+            assert cleared is None
+
+
+
 
 
 

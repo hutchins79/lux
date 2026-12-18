@@ -510,6 +510,21 @@ async def render_page(
     return templates.TemplateResponse(request=request, name=template_name, context=base_ctx)
 
 
+def effective_public_url(request: Request, settings: Settings) -> str:
+    """Return configured public_url, falling back to browser request base_url if public_url is still localhost."""
+    raw = (settings.public_url or "").strip().rstrip("/")
+    try:
+        parsed = urlparse(raw)
+        host = (parsed.hostname or "").lower()
+    except Exception:
+        host = ""
+    if not raw or host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        req_base = str(request.base_url).strip().rstrip("/")
+        if req_base:
+            return req_base
+    return raw or str(request.base_url).strip().rstrip("/")
+
+
 async def build_approval_payload(
     session: AsyncSession,
     *,

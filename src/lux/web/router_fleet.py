@@ -22,6 +22,7 @@ from lux.db.models import (
     Credential,
     FleetMetricSample,
     Host,
+    HostFact,
     HostRunResult,
     InstalledSoftware,
     InventorySnapshot,
@@ -1569,6 +1570,19 @@ async def edit_host(
         host.os_family = os_family if os_family in ("windows", "linux") else host.os_family
         if server_type and server_type in SERVER_TYPE_LABELS:
             host.server_type = server_type
+        if host.server_type != "docker":
+            # Clear any stale Docker socket/daemon error fact when host is not designated as a Docker Host
+            stale_df = (
+                await session.execute(
+                    select(HostFact).where(
+                        HostFact.host_id == host.id,
+                        HostFact.probe_slug == "docker",
+                        HostFact.status != "ok",
+                    )
+                )
+            ).scalar_one_or_none()
+            if stale_df is not None:
+                await session.delete(stale_df)
         host.transport_mode = transport_mode if transport_mode in ("ssh", "agent", "hybrid") else host.transport_mode
         host.network_id = network_id or None
         host.credential_id = credential_id or None

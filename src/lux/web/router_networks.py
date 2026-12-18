@@ -18,6 +18,7 @@ from lux.transport.agent_hub import build_agent_install_linux, build_agent_insta
 from lux.transport.discovery import expand_targets_with_meta, parse_cidr_list, scan_cidrs
 from lux.transport.proxmox import ProxmoxClient
 from lux.web.deps import (
+    effective_public_url,
     get_runtime,
     record_audit,
     render_page,
@@ -64,10 +65,11 @@ async def networks_page(request: Request, reveal: str = ""):
         agent_install_linux = ""
         agent_install_linux_nosudo = ""
         if revealed and revealed.get("kind") == "enrollment":
+            pub_url = effective_public_url(request, rt.settings)
             dl_dir = rt.settings.downloads_dir
-            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding, downloads_dir=dl_dir)
-            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=True, downloads_dir=dl_dir)
-            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding, use_sudo=False, downloads_dir=dl_dir)
+            agent_install_win = build_agent_install_windows(pub_url, revealed["token"], branding, downloads_dir=dl_dir)
+            agent_install_linux = build_agent_install_linux(pub_url, revealed["token"], branding, use_sudo=True, downloads_dir=dl_dir)
+            agent_install_linux_nosudo = build_agent_install_linux(pub_url, revealed["token"], branding, use_sudo=False, downloads_dir=dl_dir)
 
         available_binaries = sorted(
             [p.name for p in rt.settings.downloads_dir.glob("lux-agent*")]
@@ -330,10 +332,11 @@ async def get_enrollment_commands(request: Request, enrollment_id: str):
         except Exception:
             return JSONResponse({"error": "Could not decrypt stored enrollment token."}, status_code=500)
         branding = await load_branding(session, rt.settings)
+        pub_url = effective_public_url(request, rt.settings)
         dl_dir = rt.settings.downloads_dir
-        win_cmd = build_agent_install_windows(rt.settings.public_url, raw_token, branding, downloads_dir=dl_dir)
-        linux_cmd = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=True, downloads_dir=dl_dir)
-        linux_cmd_nosudo = build_agent_install_linux(rt.settings.public_url, raw_token, branding, use_sudo=False, downloads_dir=dl_dir)
+        win_cmd = build_agent_install_windows(pub_url, raw_token, branding, downloads_dir=dl_dir)
+        linux_cmd = build_agent_install_linux(pub_url, raw_token, branding, use_sudo=True, downloads_dir=dl_dir)
+        linux_cmd_nosudo = build_agent_install_linux(pub_url, raw_token, branding, use_sudo=False, downloads_dir=dl_dir)
         return JSONResponse(
             {
                 "id": row.id,

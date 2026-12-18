@@ -74,6 +74,7 @@ from lux.transport.ssh_client import (
     build_windows_openssh_bootstrap,
 )
 from lux.web.deps import (
+    effective_public_url,
     get_runtime,
     record_audit,
     render_page,
@@ -201,11 +202,12 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
         agent_install_win = ""
         agent_install_linux = ""
         agent_install_linux_nosudo = ""
+        pub_url = effective_public_url(request, rt.settings)
         if revealed and revealed.get("kind") == "enrollment":
             dl_dir = rt.settings.downloads_dir
-            agent_install_win = build_agent_install_windows(rt.settings.public_url, revealed["token"], branding_cfg, downloads_dir=dl_dir)
-            agent_install_linux = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=True, downloads_dir=dl_dir)
-            agent_install_linux_nosudo = build_agent_install_linux(rt.settings.public_url, revealed["token"], branding_cfg, use_sudo=False, downloads_dir=dl_dir)
+            agent_install_win = build_agent_install_windows(pub_url, revealed["token"], branding_cfg, downloads_dir=dl_dir)
+            agent_install_linux = build_agent_install_linux(pub_url, revealed["token"], branding_cfg, use_sudo=True, downloads_dir=dl_dir)
+            agent_install_linux_nosudo = build_agent_install_linux(pub_url, revealed["token"], branding_cfg, use_sudo=False, downloads_dir=dl_dir)
         agent_uninstall_win = build_agent_uninstall_windows(branding_cfg.agent_service_name)
         agent_uninstall_linux = build_agent_uninstall_linux(branding_cfg.agent_service_name, use_sudo=True)
         agent_uninstall_linux_nosudo = build_agent_uninstall_linux(branding_cfg.agent_service_name, use_sudo=False)
@@ -318,7 +320,7 @@ async def settings_page(request: Request, tab: str = "appearance", reveal: str =
                 "audit_rows": audit_rows,
                 "revealed": revealed,
                 "default_tz": rt.settings.default_timezone,
-                "public_url": rt.settings.public_url.rstrip("/"),
+                "public_url": pub_url,
             },
             active_nav="settings",
             username=auth,
